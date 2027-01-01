@@ -57,13 +57,15 @@ final class OhmMobileDelegate: NSObject, UIApplicationDelegate, @preconcurrency 
 
     // MARK: - Actions - Notifications
 
-    /// A chat the person has in front of them needs no banner over it.
+    /// A chat the person has in front of them needs no banner over it, and one the window asks about needs no second.
     func userNotificationCenter(_: UNUserNotificationCenter, willPresent notification: UNNotification) async
         -> UNNotificationPresentationOptions
     {
         guard OhmAIFeatures.shared.isEnabled else { return [] }
-        let run = AgentNotice.run(of: notification.request.content)
-        return run.map { MobileAgentRuns.current?.isShowing($0) == true } == true ? [] : [.banner, .list, .sound]
+        guard let run = AgentNotice.run(of: notification.request.content), let agentRuns = MobileAgentRuns.current
+        else { return [.banner, .list, .sound] }
+        if agentRuns.isShowing(run) { return [] }
+        return agentRuns.isAsking(run) ? [.list, .sound] : [.banner, .list, .sound]
     }
 
     func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

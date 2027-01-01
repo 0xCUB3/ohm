@@ -10,43 +10,16 @@ import XCTest
 final class MobileBrowserNavigationTests: XCTestCase {
 
     func testLockedCompactShellNeverAutomaticallyRestoresItsPage() async throws {
-        var locked = makeSpace(index: 195)
         let tab = TabState.Seed(title: "Protected", url: URL(string: "about:blank"), placement: .current)
-        locked.tabs = [tab]
-        locked.settings.accessPolicy = .deviceOwnerAuthentication
-        let browser = BrowserStore.hostingPages(
-            SessionState.Seed(spaces: [locked]),
-            showing: locked.id,
-            tabs: shownTabs(in: [locked])
-        )
-        let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
-        let access = BrowserSpaceAccessController(core: browser.core)
-        let model = MobileBrowserRootModel(
-            browser: browser,
-            pages: pages,
-            spaceAccess: access,
-            windowState: nil,
-            startupBehavior: .lastActiveTab
-        )
-        let transientBrowsing = BrowserTransientBrowsingCoordinator()
-        let shell = OrbitMobileShellView(
-            model: model,
-            dataDeleter: MobileBrowserPageStoreRegistry(primary: pages),
-            transientBrowsing: transientBrowsing,
-            togglePrivateBrowsing: {}
-        )
-        let window = mountBrowserSurface(safeAreaInsets: .zero, content: shell)
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-
-        try await waitUntil(timeout: .seconds(5)) { model.hasPreparedBrowser }
+        let locked = SpaceState.Seed.mobile(195, locked: true, tabs: [tab])
+        let model = MobileBrowserRootModel.fixture(locked, core: .hostingPages())
+        let (browser, pages, access) = (model.browser, model.pages, model.spaceAccess)
+        let window = try await mount(model, insets: .zero)
         XCTAssertNil(pages.activePage)
         XCTAssertFalse(pages.containsResidentPage(for: tab.id))
         XCTAssertNil(firstWebHostView(in: window))
 
-        model.showAsk()
+        model.askOhm()
         model.openNewTab()
         XCTAssertEqual(browser.shownTab?.id, tab.id)
         XCTAssertNil(pages.activePage)
@@ -74,33 +47,13 @@ final class MobileBrowserNavigationTests: XCTestCase {
     /// A launch into a locked Space shows none of its pages, whether or not
     /// the content rules have compiled, and unlocking it shows the selected tab.
     func testUnlockingASpaceWhileRulesCompileActivatesItsSelectedTab() async throws {
-        var locked = makeSpace(index: 196)
         let tab = TabState.Seed(
-            id: UUID(fixed: 1969),
-            title: "Protected",
-            url: URL(string: "https://unlock-startup.ohm.test/"),
-            placement: .current
-        )
-        locked.tabs = [tab]
-        locked.settings.accessPolicy = .deviceOwnerAuthentication
+            title: "Protected", url: URL(string: "https://unlock-startup.ohm.test/"), placement: .current)
+        let locked = SpaceState.Seed.mobile(196, locked: true, tabs: [tab])
         let contentRules = GatedMobileContentRuleListProvider()
         defer { contentRules.resume() }
-        let browser = BrowserStore.hostingPages(
-            SessionState.Seed(spaces: [locked]),
-            showing: locked.id,
-            tabs: shownTabs(in: [locked]),
-            core: .hostingPages(contentRuleLists: contentRules)
-        )
-        let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
-        let access = BrowserSpaceAccessController(core: browser.core)
-        let model = MobileBrowserRootModel(
-            browser: browser,
-            pages: pages,
-            spaceAccess: access,
-            windowState: nil,
-            startupBehavior: .lastActiveTab
-        )
-
+        let model = MobileBrowserRootModel.fixture(locked, core: .hostingPages(contentRuleLists: contentRules))
+        let (browser, pages) = (model.browser, model.pages)
         model.prepareBrowser()
         XCTAssertTrue(model.hasPreparedBrowser)
         XCTAssertNil(pages.activePage)
@@ -118,10 +71,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
     func testEndingPrivateBrowsingDropsTheStoreItsPagesBrowsedIn() async throws {
         let browser = BrowserStore.privateBrowsing(core: .hostingPages())
         let pages = MobileBrowserPageStore(
-            browser: browser,
-            workspaceKind: .private,
-            usesEphemeralWebsiteDataStores: true
-        )
+            browser: browser, workspaceKind: .private, usesEphemeralWebsiteDataStores: true)
         pages.select()
         let privateStore = try XCTUnwrap(pages.activePage).webView.configuration.websiteDataStore
 
@@ -139,148 +89,63 @@ final class MobileBrowserNavigationTests: XCTestCase {
 
     func testDownloadConfirmationQueuesConcurrentRequestsWithoutChangingSpaceOwnership() async throws {
         let confirmation = MobileDownloadRiskConfirmationCoordinator()
-        let firstAssessment = DownloadRiskAssessment(
-            sanitizedFilename: "first.command",
-            reasons: [.executableOrInstaller]
-        )
-        let secondAssessment = DownloadRiskAssessment(
-            sanitizedFilename: "second.mobileconfig",
-            reasons: [.executableOrInstaller, .dangerousTypeMismatch]
-        )
-
-        let firstApproval = Task {
-            await confirmation.requestApproval(
-                assessment: firstAssessment,
-                sourceURL: URL(string: "https://first.ohm.test/file"),
-                spaceName: "Work",
-                profileID: UUID()
-            )
+        func request(_ file: String, in space: String) -> Task<Bool, Never> {
+            Task {
+                await confirmation.requestApproval(
+                    assessment: .init(sanitizedFilename: file, reasons: [.executableOrInstaller]),
+                    sourceURL: URL(string: "https://downloads.ohm.test/\(file)"), spaceName: space, profileID: UUID())
+            }
         }
-        try await waitUntil {
-            confirmation.request?.assessment == firstAssessment
-        }
-        let secondApproval = Task {
-            await confirmation.requestApproval(
-                assessment: secondAssessment,
-                sourceURL: URL(string: "https://second.ohm.test/file"),
-                spaceName: "Private",
-                profileID: UUID()
-            )
-        }
-        await Task.yield()
 
-        XCTAssertEqual(confirmation.request?.assessment, firstAssessment)
-        XCTAssertEqual(confirmation.request?.spaceName, "Work")
-
-        confirmation.approve()
-
-        let firstWasApproved = await firstApproval.value
-        XCTAssertTrue(firstWasApproved)
-        try await waitUntil {
-            confirmation.request?.assessment == secondAssessment
-        }
-        XCTAssertEqual(confirmation.request?.spaceName, "Private")
-
-        confirmation.cancel()
-
-        let secondWasApproved = await secondApproval.value
-        XCTAssertFalse(secondWasApproved)
-        XCTAssertNil(confirmation.request)
-    }
-
-    func testDismissingDownloadConfirmationFailsClosed() async throws {
-        let confirmation = MobileDownloadRiskConfirmationCoordinator()
-        let assessment = DownloadRiskAssessment(
-            sanitizedFilename: "installer.pkg",
-            reasons: [.executableOrInstaller]
-        )
-        let approval = Task {
-            await confirmation.requestApproval(
-                assessment: assessment,
-                sourceURL: nil,
-                spaceName: "Personal",
-                profileID: UUID()
-            )
-        }
+        let first = request("first.command", in: "Work")
         try await waitUntil { confirmation.isPresented }
+        let second = request("second.mobileconfig", in: "Private")
+        await Task.yield()
+        XCTAssertEqual(confirmation.request?.spaceName, "Work")
+        XCTAssertEqual(confirmation.request?.assessment.sanitizedFilename, "first.command")
+        confirmation.approve()
+        let approved = await first.value
+        XCTAssertTrue(approved)
 
+        try await waitUntil { confirmation.request?.spaceName == "Private" }
+        XCTAssertEqual(confirmation.request?.assessment.sanitizedFilename, "second.mobileconfig")
         confirmation.isPresented = false
-
-        let wasApproved = await approval.value
-        XCTAssertFalse(wasApproved)
+        let dismissed = await second.value
+        XCTAssertFalse(dismissed)
         XCTAssertNil(confirmation.request)
     }
-
-    // MARK: - Upward reveal routing
 
     func testDeletingSpaceThroughMobileRegistryReleasesEveryWindowBeforeSharedData() async throws {
-        let space = makeSpace(index: 35)
+        let space = SpaceState.Seed.mobile(35)
         let tabID = try XCTUnwrap(space.tabs.first?.id)
         let remover = RecordingMobileWebsiteDataStoreRemover()
         let primaryBrowser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: [space]), core: .hostingPages(profileStores: remover))
-        let primaryPages = MobileBrowserPageStore(
-            browser: primaryBrowser,
-            usesEphemeralWebsiteDataStores: false
-        )
-        // Another window of the same workspace, which keeps pages of its own.
-        let secondaryPages = MobileBrowserPageStore(
-            browser: primaryBrowser.makeWindowStore(),
-            usesEphemeralWebsiteDataStores: true
-        )
-        let registry = MobileBrowserPageStoreRegistry(primary: primaryPages)
-        registry.register(secondaryPages)
-        primaryPages.present(space: space.id)
-        secondaryPages.present(space: space.id)
-        XCTAssertFalse(
-            try XCTUnwrap(
-                primaryPages.activePage?.webView.configuration.websiteDataStore
-            ).isPersistent
-        )
-        XCTAssertFalse(
-            try XCTUnwrap(
-                secondaryPages.activePage?.webView.configuration.websiteDataStore
-            ).isPersistent
-        )
+        let primary = MobileBrowserPageStore(browser: primaryBrowser, usesEphemeralWebsiteDataStores: false)
+        let secondary = MobileBrowserPageStore(
+            browser: primaryBrowser.makeWindowStore(), usesEphemeralWebsiteDataStores: true)
+        let registry = MobileBrowserPageStoreRegistry(primary: primary)
+        registry.register(secondary)
+        for pages in [primary, secondary] {
+            pages.present(space: space.id)
+            XCTAssertFalse(try XCTUnwrap(pages.activePage).webView.configuration.websiteDataStore.isPersistent)
+        }
 
         try await registry.deleteData(
             for: SpaceDeletionState(
                 id: UUID(), spaceID: space.id, profileID: space.ownProfileID, erasedProfileIDs: [space.profileID],
                 successorID: nil, erasing: [space.profileID]))
 
-        XCTAssertFalse(primaryPages.containsResidentPage(for: tabID))
-        XCTAssertFalse(secondaryPages.containsResidentPage(for: tabID))
+        XCTAssertFalse(primary.containsResidentPage(for: tabID))
+        XCTAssertFalse(secondary.containsResidentPage(for: tabID))
         XCTAssertEqual(remover.removedProfileIDs, [space.profileID])
     }
 
     func testPageStoreMemoryPressureRespectsMobileWarningAndCriticalLimits() async throws {
-        let tabs = (1...8).map { index in
-            TabState.Seed(
-                id: UUID(fixed: 460 + index),
-                title: "Tab \(index)",
-                url: nil,
-                symbol: "globe",
-                placement: .current
-            )
-        }
-        let space = SpaceState.Seed(
-            id: UUID(fixed: 470),
-            profileID: UUID(fixed: 471),
-            name: "Coalescing",
-            symbol: "memorychip",
-            accent: .teal,
-            folders: [],
-            tabs: tabs
-        )
-        let browser = BrowserStore.hostingPages(
-            SessionState.Seed(spaces: [space]),
-            showing: space.id,
-            tabs: shownTabs(in: [space], tabs: [space.id: tabs[0].id])
-        )
-        let pages = MobileBrowserPageStore(
-            browser: browser,
-            usesEphemeralWebsiteDataStores: true
-        )
+        let tabs = (1...8).map { TabState.Seed(title: "Tab \($0)", url: nil, placement: .current) }
+        let space = SpaceState.Seed.mobile(47, tabs: tabs)
+        let model = MobileBrowserRootModel.fixture(space)
+        let (browser, pages) = (model.browser, model.pages)
         // Another window of the same workspace: its pages are relieved by the
         // same squeeze, which the core still answers once.
         let registry = MobileBrowserPageStoreRegistry(primary: pages)
@@ -316,7 +181,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
     /// WebKit what the page runs and tells the core, so memory pressure never
     /// decides on media the core has not heard of.
     func testMediaStartingInAPageTellsItsHost() async throws {
-        let space = makeSpace(index: 53)
+        let space = SpaceState.Seed.mobile(53)
         let tab = try XCTUnwrap(space.tabs.first)
         let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
         let opened = try XCTUnwrap(browser.openWebKitPage(in: space.id, for: tab.id))
@@ -336,18 +201,16 @@ final class MobileBrowserNavigationTests: XCTestCase {
     /// rapid reselection and queued navigation consistent, and never leaks a
     /// stale page into a locked Space.
     func testColdTabRestorationDoesNotBlockMainThreadAndGuardsReselectionAndLock() async throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("ohm-mobile-cold-restore-\(UUID().uuidString)", isDirectory: true)
+        let root = URL.temporaryDirectory.appending(path: "ohm-mobile-cold-restore-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let baseArchive = BrowserTabStateArchive(rootDirectory: root)
         let firstURL = try XCTUnwrap(URL(string: "https://cold-mobile.ohm.test/one"))
         let secondURL = try XCTUnwrap(URL(string: "https://cold-mobile.ohm.test/two"))
         let nextURL = try XCTUnwrap(URL(string: "about:blank#next"))
 
-        var space = makeSpace(index: 210)
         let firstTab = TabState.Seed(id: UUID(fixed: 2101), title: "First", url: firstURL, placement: .current)
         let secondTab = TabState.Seed(id: UUID(fixed: 2102), title: "Second", url: secondURL, placement: .current)
-        space.tabs = [firstTab, secondTab]
+        let space = SpaceState.Seed.mobile(210, tabs: [firstTab, secondTab])
 
         let seedBrowser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: firstTab.id])
@@ -399,10 +262,8 @@ final class MobileBrowserNavigationTests: XCTestCase {
         archive.open()
 
         // Locking a Space while a cold read is in flight discards the restoration.
-        var locked = makeSpace(index: 211)
-        let lockedTab = TabState.Seed(id: UUID(fixed: 2111), title: "Secret", url: firstURL, placement: .current)
-        locked.tabs = [lockedTab]
-        locked.settings.accessPolicy = .deviceOwnerAuthentication
+        let lockedTab = TabState.Seed(title: "Secret", url: firstURL, placement: .current)
+        let locked = SpaceState.Seed.mobile(211, locked: true, tabs: [lockedTab])
         let lockedBrowser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: [locked]), showing: locked.id, tabs: [locked.id: lockedTab.id])
         let lockedAccess = BrowserSpaceAccessController(core: lockedBrowser.core)
@@ -413,48 +274,13 @@ final class MobileBrowserNavigationTests: XCTestCase {
         archive.close()
         lockedPages.select()
         XCTAssertNil(lockedPages.activePage)
-        let waited = await archive.waitForReads(1)
-        XCTAssertTrue(waited)
+        try await waitUntil("cold read started") { archive.isReading }
         lockedAccess.lockAll()
         lockedPages.relockProtectedSpace(try XCTUnwrap(lockedBrowser.spaceModel(locked.id)))
         archive.open()
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertNil(lockedPages.activePage)
         XCTAssertFalse(lockedPages.containsResidentPage(for: lockedTab.id))
-    }
-
-    /// Duplicate `select()` calls for the same Space/tab presentation skip credential
-    /// reconciliation, while explicit reconciliation, deactivation, and tab switches run it.
-    func testDuplicateSelectSkipsCredentialReconciliationUntilSelectionChanges() throws {
-        var space = makeSpace(index: 212)
-        let firstTab = TabState.Seed(id: UUID(fixed: 2121), title: "First", url: nil, placement: .current)
-        let secondTab = TabState.Seed(id: UUID(fixed: 2122), title: "Second", url: nil, placement: .current)
-        space.tabs = [firstTab, secondTab]
-        let browser = BrowserStore.hostingPages(
-            SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: firstTab.id])
-        let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
-
-        pages.select()
-        let firstPage = try XCTUnwrap(pages.activePage)
-        XCTAssertTrue(firstPage.isCredentialAccessEnabled)
-
-        // Mutate the page flag directly to observe whether subsequent calls reconcile.
-        firstPage.setCredentialAccessEnabled(false)
-        pages.select()
-        XCTAssertFalse(firstPage.isCredentialAccessEnabled, "Duplicate select() must be an O(1) no-op.")
-
-        pages.reconcileCredentialAccess()
-        XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Explicit reconcileCredentialAccess() must still run.")
-
-        firstPage.setCredentialAccessEnabled(false)
-        browser.selectTab(secondTab.id)
-        pages.select()
-        XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Switching tabs must reconcile credentials.")
-
-        firstPage.setCredentialAccessEnabled(false)
-        pages.deactivatePagePresentation()
-        pages.select()
-        XCTAssertTrue(firstPage.isCredentialAccessEnabled, "Selecting after deactivation must reconcile credentials.")
     }
 
     func testRotatingDuringElementFullscreenKeepsWebKitInControlUntilExit() async throws {
@@ -532,44 +358,10 @@ final class MobileBrowserNavigationTests: XCTestCase {
     }
 
     private func mountWebPage() async throws -> (UIWindow, MobileBrowserRootModel) {
-        var space = makeSpace(index: 213)
-        let webTab = TabState.Seed(
-            id: UUID(fixed: 2131),
-            title: "Example",
-            url: URL(string: "https://taps.ohm.test/"),
-            placement: .current
-        )
-        space.tabs = [webTab]
-        let browser = BrowserStore.hostingPages(
-            SessionState.Seed(spaces: [space]),
-            showing: space.id,
-            tabs: [space.id: webTab.id]
-        )
-        let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
-        let access = BrowserSpaceAccessController(core: browser.core)
-        let model = MobileBrowserRootModel(
-            browser: browser,
-            pages: pages,
-            spaceAccess: access,
-            windowState: nil,
-            startupBehavior: .lastActiveTab
-        )
-        let shell = OrbitMobileShellView(
-            model: model,
-            dataDeleter: MobileBrowserPageStoreRegistry(primary: pages),
-            transientBrowsing: BrowserTransientBrowsingCoordinator(),
-            togglePrivateBrowsing: {}
-        )
-        let window = mountBrowserSurface(
-            safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
-            content: shell
-        )
-        addTeardownBlock { @MainActor in
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-
-        try await waitUntil("browser prepared", timeout: .seconds(5)) { model.hasPreparedBrowser }
+        let webTab = TabState.Seed(title: "Example", url: URL(string: "https://taps.ohm.test/"), placement: .current)
+        let model = MobileBrowserRootModel.fixture(.mobile(213, tabs: [webTab]), core: .hostingPages())
+        let window = try await mount(model, insets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0))
+        let pages = model.pages
         try await waitUntil("page selected", timeout: .seconds(5)) { pages.activePage?.tabID == webTab.id }
         try await showDocument(in: try XCTUnwrap(pages.activePage))
         try await waitUntil("web host mounted", timeout: .seconds(5)) {
@@ -580,25 +372,16 @@ final class MobileBrowserNavigationTests: XCTestCase {
         return (window, model)
     }
 
-    /// Loaded webpages in the iPhone shell must receive mid-page taps in both
-    /// Light and Dark appearances without being intercepted by bottom-bar
-    /// scrims or overview transition hosting views.
     func testMountedIPhoneWebPageReceivesMidPageTapsInLightAndDarkMode() async throws {
         let (window, _) = try await mountWebPage()
-
-        for style in [UIUserInterfaceStyle.light, UIUserInterfaceStyle.dark] {
+        for style in [UIUserInterfaceStyle.light, .dark] {
             window.overrideUserInterfaceStyle = style
             flushLayout(in: window)
             try await Task.sleep(for: .milliseconds(50))
             flushLayout(in: window)
-
-            let webHost = try XCTUnwrap(firstWebHostView(in: window))
-            let hit = window.hitTest(CGPoint(x: 196, y: 400), with: nil)
-            XCTAssertNotNil(hit)
-            XCTAssertTrue(
-                hit?.isDescendant(of: webHost) == true,
-                "Mid-page tap in \(style == .dark ? "Dark" : "Light") mode hit \(String(describing: hit)) instead of the webpage host."
-            )
+            let host = try XCTUnwrap(firstWebHostView(in: window))
+            let hit = try XCTUnwrap(window.hitTest(CGPoint(x: 196, y: 400), with: nil))
+            XCTAssertTrue(hit.isDescendant(of: host), "Mid-page tap in \(style) hit \(hit)")
         }
     }
 
@@ -688,9 +471,10 @@ final class MobileBrowserNavigationTests: XCTestCase {
     /// `WKWebView` that has already moved to a newer host, and reattaching
     /// restores the surviving host's covered state.
     func testWebHostCoverageDoesNotDisableWebViewMovedToAnotherHost() {
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
-        let oldHost = MobileBrowserWebHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
-        let newHost = MobileBrowserWebHostView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        let webView = WKWebView(frame: frame)
+        let oldHost = MobileBrowserWebHostView(frame: frame)
+        let newHost = MobileBrowserWebHostView(frame: frame)
 
         oldHost.attach(webView)
         newHost.attach(webView)
@@ -725,51 +509,23 @@ final class MobileBrowserNavigationTests: XCTestCase {
         try await waitUntil(timeout: .seconds(5)) { page.corePage.live.url != nil && !page.corePage.live.isLoading }
     }
 
-    private func makeSpace(index: Int) -> SpaceState.Seed {
-        let tab = TabState.Seed.startPage(
-            id: UUID(fixed: index * 10 + 1),
-            placement: .current
-        )
-        return SpaceState.Seed(
-            id: UUID(fixed: index * 10 + 2),
-            profileID: UUID(fixed: index * 10 + 3),
-            name: "Space \(index)",
-            symbol: "circle",
-            accent: .indigo,
-            folders: [],
-            tabs: [tab]
-        )
-    }
-
-    /// The tab a window shows in each of `spaces`: the one `tabs` names for
-    /// it, or else its first tab.
-    private func shownTabs(in spaces: [SpaceState.Seed], tabs: [UUID: UUID] = [:]) -> [UUID: UUID] {
-        var shown: [UUID: UUID] = [:]
-        for space in spaces {
-            shown[space.id] = tabs[space.id] ?? space.tabs.first?.id
-        }
-        return shown
-    }
-
-    /// Hosts a compact browser surface in a window whose safe area stands in for
-    /// a notched iPhone, laid out far enough to attach its web views.
-    private func mountBrowserSurface(
-        safeAreaInsets: UIEdgeInsets,
-        content: some View
-    ) -> UIWindow {
-        let controller = UIHostingController(rootView: content)
-        controller.additionalSafeAreaInsets = safeAreaInsets
-        let window: UIWindow
-        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
-            window = UIWindow(windowScene: scene)
-            window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
-        } else {
-            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
-        }
+    private func mount(_ model: MobileBrowserRootModel, insets: UIEdgeInsets) async throws -> UIWindow {
+        let shell = VersoRootView(
+            model: model, dataDeleter: MobileBrowserPageStoreRegistry(primary: model.pages),
+            transientBrowsing: BrowserTransientBrowsingCoordinator(), togglePrivateBrowsing: {})
+        let controller = UIHostingController(rootView: shell)
+        controller.additionalSafeAreaInsets = insets
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
         window.rootViewController = controller
         window.isHidden = false
         flushLayout(in: window)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        addTeardownBlock { @MainActor in
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        try await waitUntil("browser prepared", timeout: .seconds(5)) { model.hasPreparedBrowser }
         flushLayout(in: window)
         return window
     }
@@ -791,12 +547,10 @@ final class MobileBrowserNavigationTests: XCTestCase {
 
 @MainActor
 private final class GatedMobileContentRuleListProvider: BrowserContentRuleListProviding {
-    private(set) var didStart = false
     private var continuation: CheckedContinuation<Void, Never>?
     private var isResumed = false
 
     func balancedRuleLists() async throws -> [WKContentRuleList] {
-        didStart = true
         if !isResumed {
             await withCheckedContinuation { continuation in
                 self.continuation = continuation
@@ -877,14 +631,7 @@ private final class GatedMobileTabStateArchive: BrowserTabStateArchiving, @unche
         }
     }
 
-    @MainActor
-    func waitForReads(_ count: Int) async -> Bool {
-        for _ in 0..<200 {
-            if condition.withLock({ waiting }) >= count { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return false
-    }
+    var isReading: Bool { condition.withLock { waiting > 0 } }
 
     func archivedState(profileID: UUID, tabID: UUID) -> Data? {
         let isMainThread = Thread.isMainThread

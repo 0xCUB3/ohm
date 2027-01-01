@@ -108,10 +108,10 @@ struct MobileBrowserCommand {
         // offers it.
         .toggleAskPanel: .init(
             isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled },
-            run: { if $0.model.shownAskTab != nil { $0.model.leaveAsk() } else { $0.model.showAsk(focus: true) } }),
+            run: { if $0.model.isAtAgents { $0.model.go(.page) } else { $0.model.askOhm() } }),
         .openAsk: .init(
             isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled },
-            run: { $0.model.showAsk(focus: true) }),
+            run: { $0.model.askOhm() }),
         .askAboutPage: .init(
             isAvailable: { !$0.isPrivate && OhmAIFeatures.shared.isEnabled }, isEnabled: hasTabPage,
             run: { $0.model.askAboutPage() }),

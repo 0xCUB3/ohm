@@ -22,7 +22,12 @@ struct OrbitSidebarStream<Tabs: View, Closed: View, Agents: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var count: Int {
-        space.tabs.models.count { $0.placement == .current && (!offersAgents || $0.nativeView != .ask) }
+        #if os(macOS)
+            let hidesAgents = offersAgents
+        #else
+            let hidesAgents = true
+        #endif
+        return space.tabs.models.count { $0.placement == .current && !(hidesAgents && $0.nativeView == .ask) }
     }
 
     // MARK: - Body

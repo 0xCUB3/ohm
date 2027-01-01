@@ -808,7 +808,7 @@ final class TakeoverUIView: UIView, UITextFieldDelegate, UIGestureRecognizerDele
     /// Drags on the other Mac, moves the relative cursor in touchpad mode, or moves a magnified picture while watching.
     @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
         if gesture.state == .began {
-            dragsPicture = isFinger && state?.isHandoff == true && canvas.zoom > 1
+            dragsPicture = isFinger && !usesTouchpad && state?.isHandoff == true && canvas.zoom > 1
             lastDragPlace = gesture.location(in: self)
             lastDragTime = ProcessInfo.processInfo.systemUptime
         }

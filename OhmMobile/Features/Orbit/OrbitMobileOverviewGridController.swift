@@ -21,13 +21,14 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     private struct Listing: Equatable {
         let place: MobileTabsPlace
-        let isLocked: Bool
         let query: String
     }
 
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    /// What flies a page into its card and out of it.
+    let host: VersoTabsZoom
     var sync: BrowserSync?
     var query = "" { didSet { if query != oldValue { setNeedsUpdateProperties() } } }
     var insets = EdgeInsets() { didSet { if insets != oldValue { inset() } } }
@@ -35,19 +36,12 @@ final class OrbitMobileOverviewGridController: UIViewController {
     private(set) lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
     private(set) lazy var dataSource = makeDataSource()
     private(set) var openTabs: [TabStateModel] = [] {
-        didSet {
-            var byID: [UUID: TabStateModel] = [:]
-            byID.reserveCapacity(openTabs.count)
-            for tab in openTabs where byID[tab.id] == nil { byID[tab.id] = tab }
-            openTabsByID = byID
-        }
+        didSet { openTabsByID = Dictionary(openTabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
     }
     private var openTabsByID: [UUID: TabStateModel] = [:]
     private var savedEntries: [UUID: OrbitMobileTabListRow.Entry] = [:]
     private var devices: [UUID: DeviceTabs] = [:]
     private var listing: Listing?
-    private var lastVisibilityPhase: OrbitMobileOverviewTransition.Phase?
-    private var lastVisibilityLocked: Bool?
     private var hasLaidOut = false
     private lazy var backgroundTap = UITapGestureRecognizer(target: self, action: #selector(closeOverview))
     private lazy var spaceSwipe = UIPanGestureRecognizer(target: self, action: #selector(stepSpace))
@@ -56,6 +50,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     init(model: MobileBrowserRootModel) {
         self.model = model
+        host = model.zoom
         super.init(nibName: nil, bundle: nil)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -81,7 +76,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
             recognizer.delegate = self
             collectionView.addGestureRecognizer(recognizer)
         }
-        applyVisibility(for: model.overview.phase)
+        applyVisibility()
     }
 
     override func viewDidLayoutSubviews() {
@@ -89,6 +84,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
         guard !hasLaidOut, collectionView.bounds.width > 0, collectionView.numberOfSections > 0 else { return }
         hasLaidOut = true
         model.browser.shownTab.map { scroll(to: $0.id) }
+        Task { [host] in host.cardsDidLayOut() }
     }
 
     private func inset() {
@@ -99,38 +95,24 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     // MARK: - Actions - Tabs
 
-    /// Keeps the tabs in the window only while the overview shows them. A
-    /// hidden view stays in the accessibility tree that automation reads, so
-    /// a closed overview's tabs, or a locked Space's, leave the window.
-    func applyVisibility(for phase: OrbitMobileOverviewTransition.Phase) {
+    /// A hidden view stays in the accessibility tree that automation reads, so a locked Space's tabs leave the window.
+    func applyVisibility() {
         guard isViewLoaded else { return }
-        let isLocked = model.selectedSpaceIsLocked
-        let expectedAttached = !isLocked && phase != .closed
-        if lastVisibilityPhase == phase, lastVisibilityLocked == isLocked,
-            (collectionView.superview != nil) == expectedAttached
-        {
-            return
-        }
-        lastVisibilityPhase = phase
-        lastVisibilityLocked = isLocked
-        if isLocked {
+        if model.selectedSpaceIsLocked {
+            guard collectionView.superview != nil else { return }
             clearSnapshot()
             collectionView.removeFromSuperview()
             return
         }
-        guard phase != .closed else {
-            // Removing the collection view keeps a closed overview out of the
-            // window and accessibility tree while retaining its snapshot for instant reopen.
-            collectionView.removeFromSuperview()
-            return
-        }
+        let hidesAX = host.isLeaving
         if collectionView.superview == nil {
-            // Placed by bounds and centre, as the overview's motion may have it scaled.
+            // Placed by bounds and centre, as the zoom may have it scaled.
             collectionView.bounds.size = view.bounds.size
             collectionView.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
             view.addSubview(collectionView)
+        } else if view.accessibilityElementsHidden == hidesAX {
+            return
         }
-        let hidesAX = phase == .closing
         view.isUserInteractionEnabled = !hidesAX
         view.accessibilityElementsHidden = hidesAX
         for cell in collectionView.visibleCells {
@@ -143,24 +125,20 @@ final class OrbitMobileOverviewGridController: UIViewController {
         }
     }
 
-    func clearSnapshot() {
+    private func clearSnapshot() {
         listing = nil
         openTabs = []
         savedEntries = [:]
         devices = [:]
-        if dataSource.snapshot().numberOfItems > 0 || dataSource.snapshot().numberOfSections > 0 {
-            dataSource.apply(NSDiffableDataSourceSnapshot<Section, Item>(), animatingDifferences: false)
-        }
+        dataSource.apply(.init(), animatingDifferences: false)
     }
 
     override func updateProperties() {
         super.updateProperties()
-        let phase = model.overview.phase
-        applyVisibility(for: phase)
-        guard phase != .closed, !model.selectedSpaceIsLocked else { return }
-        guard !isDragging else { return }
+        applyVisibility()
+        guard !model.selectedSpaceIsLocked, !isDragging else { return }
         let next = Listing(
-            place: model.place, isLocked: model.selectedSpaceIsLocked,
+            place: model.place,
             query: query.trimmingCharacters(in: .whitespacesAndNewlines))
         let previous = listing
         listing = next
@@ -198,7 +176,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
             snapshot.appendSections([section])
             snapshot.appendItems(items)
         }
-        guard let space = model.browser.shownSpace, !listing.isLocked else {
+        guard let space = model.browser.shownSpace else {
             openTabs = []
             return snapshot
         }
@@ -228,24 +206,21 @@ final class OrbitMobileOverviewGridController: UIViewController {
                 return
             }
             cell.show(tab, in: model) { [weak self] step in self?.moving(id, by: step) }
-            if model.overview.phase == .closed || model.overview.phase == .closing {
-                cell.setPrivacyHidden(true)
-            }
         }
         let row = UICollectionView.CellRegistration<UICollectionViewCell, Item> { [unowned self] cell, path, item in
-            let hidesContent = model.selectedSpaceIsLocked || model.overview.phase == .closed
+            let hidesContent = model.selectedSpaceIsLocked
             cell.contentConfiguration =
                 hidesContent
                 ? nil
                 : UIHostingConfiguration {
                     self.row(for: item, in: dataSource.sectionIdentifier(for: path.section))
                 }.margins(.all, 0)
-            cell.accessibilityElementsHidden = hidesContent || model.overview.phase == .closing
+            cell.accessibilityElementsHidden = hidesContent || host.isLeaving
         }
         let header = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(
             elementKind: UICollectionView.elementKindSectionHeader
         ) { [unowned self] header, _, path in
-            let hidesContent = model.selectedSpaceIsLocked || model.overview.phase == .closed
+            let hidesContent = model.selectedSpaceIsLocked
             if hidesContent {
                 header.contentConfiguration = nil
                 header.accessibilityElementsHidden = true
@@ -256,7 +231,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
                 Text(device?.heading ?? "Saved").font(.title3.bold())
                     .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
             }.margins(.horizontal, 6).margins(.vertical, 6)
-            header.accessibilityElementsHidden = model.overview.phase == .closing
+            header.accessibilityElementsHidden = host.isLeaving
         }
         let source = UICollectionViewDiffableDataSource<Section, Item>(collectionView: collectionView) {
             collection, path, item in
@@ -270,21 +245,22 @@ final class OrbitMobileOverviewGridController: UIViewController {
     }
 
     @ViewBuilder private func row(for item: Item, in section: Section?) -> some View {
-        let show = { [model] (id: UUID) in model.overview.close(to: id) }
         switch item {
-        case .favorites: OrbitFavoritesGridView(model: model, onSelect: show)
+        case .favorites: OrbitFavoritesGridView(model: model, onSelect: { [host] in host.close(to: $0) })
         case .saved(let id):
             if let entry = savedEntries[id], let space = model.browser.shownSpace {
-                OrbitMobileTabListRow(entry: entry, model: model, space: space, onSelectTab: show)
+                OrbitMobileTabListRow(entry: entry, model: model, space: space, placement: .overview)
+                    .frame(maxWidth: OrbitMobileAskConversation.readingWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity)
             }
         case .deviceTab(let id):
             if let sync, let device = section.flatMap(device(in:)), let tab = device.tabs.first(where: { $0.id == id })
             {
                 BrowserDeviceTabRow(
                     tab: tab, deviceName: device.device.name, sync: sync, card: OrbitMobileDeviceTabCard()
-                ) { [model] url in
+                ) { [model, host] url in
                     model.open(url.absoluteString, inNewTab: true)
-                    model.overview.close()
+                    host.close(to: nil)
                 }
             }
         case .tab: EmptyView()
@@ -312,9 +288,6 @@ final class OrbitMobileOverviewGridController: UIViewController {
         collectionView.scrollToItem(at: path, at: .centeredVertically, animated: false)
     }
 
-    func face(of tabID: UUID) -> OrbitMobileCardFace? {
-        dataSource.indexPath(for: .tab(tabID)).flatMap(card(at:))?.face
-    }
     func card(at path: IndexPath) -> OrbitMobileOverviewCell? {
         collectionView.cellForItem(at: path) as? OrbitMobileOverviewCell
     }
@@ -324,10 +297,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
     }
 
     private func slideIn(forward: Bool) {
-        guard !UIAccessibility.isReduceMotionEnabled,
-            model.overview.phase == .open,
-            !model.overview.isTransitioning
-        else { return }
+        guard !UIAccessibility.isReduceMotionEnabled, host.isAtRest else { return }
         let sign: CGFloat = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
         collectionView.transform = CGAffineTransform(
             translationX: view.bounds.width * (forward ? 0.3 : -0.3) * sign, y: 0)
@@ -340,7 +310,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     // MARK: - Actions - Gestures
 
-    @objc private func closeOverview() { model.overview.close() }
+    @objc private func closeOverview() { host.close(to: nil) }
     @objc private func stepSpace() {
         guard spaceSwipe.state == .ended, query.isEmpty else { return }
         let sign: CGFloat = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1 : 1
@@ -357,7 +327,7 @@ extension OrbitMobileOverviewGridController: UICollectionViewDelegate, UICollect
     }
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: false)
-        tab(at: indexPath).map { model.overview.close(to: $0.id) }
+        tab(at: indexPath).map { host.close(to: $0.id) }
     }
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
         model.tabPictures.prefetch(indexPaths.compactMap { tab(at: $0)?.id })

@@ -15,6 +15,8 @@ struct MobileBrowserWindowScene: View {
     @State private var workspaceKind: WorkspaceKind = .persistent
     /// Whether the window came to this workspace from the other one's tabs, to its own.
     @State private var startsInOverview = false
+    /// Counts the pages that something outside the window asked it to show.
+    @State private var shownPages = 0
     @State private var pendingPairInviteURL: URL?
 
     init(
@@ -129,14 +131,10 @@ struct MobileBrowserWindowScene: View {
             ) { _ in
                 memoryPressure.relieve(.critical)
             }
-            .onChange(of: ohm.intelligence?.ask.notificationDestination, initial: true) {
-                _, destination in
-                guard destination != nil else { return }
-                startsInOverview = false
-                workspaceKind = .persistent
-            }
-            .onChange(of: ohm.intelligence?.ask.requestedChatID, initial: true) { _, chatID in
-                guard chatID != nil else { return }
+            // A run that isn't here yet leaves Private Browsing up, and so does one that never comes.
+            .onChange(of: scenePhase == .active ? ohm.intelligence?.ask.requestedRun?.id : nil, initial: true) {
+                _, run in
+                guard run != nil else { return }
                 startsInOverview = false
                 workspaceKind = .persistent
             }
@@ -162,40 +160,24 @@ struct MobileBrowserWindowScene: View {
             }
     }
 
-    @ViewBuilder
     private var browserSurface: some View {
-        if workspaceKind.isPrivate {
-            MobileBrowserRootView(
-                browser: model.privateBrowser,
-                pages: model.privatePages,
-                dataDeleter: model.privatePages,
-                transientBrowsing: model.privateTransientBrowsing,
-                spaceAccess: model.spaceAccess,
-                windowState: model.windowState,
-                startupBehavior: .lastActiveTab,
-                window: windowContext,
-                togglePrivateBrowsing: togglePrivateBrowsing
-            )
-        } else {
-            MobileBrowserRootView(
-                browser: model.browser,
-                pages: model.pages,
-                dataDeleter: model.pageStoreRegistry,
-                transientBrowsing: model.transientBrowsing,
-                spaceAccess: model.spaceAccess,
-                windowState: model.windowState,
-                startupBehavior: model.startupBehavior,
-                window: windowContext,
-                togglePrivateBrowsing: togglePrivateBrowsing,
-                openInPrivateBrowsing: openInPrivateBrowsing
-            )
-        }
-    }
-
-    private var windowContext: MobileBrowserWindowContext {
-        MobileBrowserWindowContext(
-            spaces: model.browser, tabPictures: model.tabPictures, startsInOverview: startsInOverview,
-            showTabs: showTabs)
+        let isPrivate = workspaceKind.isPrivate
+        return MobileBrowserRootView(
+            model: MobileBrowserRootModel(
+                browser: isPrivate ? model.privateBrowser : model.browser,
+                pages: isPrivate ? model.privatePages : model.pages,
+                spaceAccess: model.spaceAccess, windowState: model.windowState,
+                startupBehavior: isPrivate ? .lastActiveTab : model.startupBehavior,
+                window: MobileBrowserWindowContext(
+                    spaces: model.browser, tabPictures: model.tabPictures, startsInOverview: startsInOverview,
+                    showTabs: showTabs)),
+            dataDeleter: isPrivate ? model.privatePages : model.pageStoreRegistry,
+            transientBrowsing: isPrivate ? model.privateTransientBrowsing : model.transientBrowsing,
+            shownPages: shownPages, togglePrivateBrowsing: togglePrivateBrowsing,
+            openInPrivateBrowsing: isPrivate ? nil : { openInPrivateBrowsing($0) }
+        )
+        // Each workspace owns a separate root model, including its presentation and page selection.
+        .id(isPrivate)
     }
 
     /// Goes from one workspace's tabs to the other's. The tab overview is the
@@ -226,6 +208,7 @@ struct MobileBrowserWindowScene: View {
     private func show(_ kind: WorkspaceKind) {
         if kind.isPrivate { ohm.intelligence?.ask.clearRequestedChat() }
         startsInOverview = false
+        shownPages += 1
         withAnimation(modeAnimation) { workspaceKind = kind }
     }
 
@@ -240,11 +223,7 @@ struct MobileBrowserWindowScene: View {
             let ask = ohm.activate().ask
             ask.notificationDestination = nil
             ask.requestedChatID = chatID
-            if ask.chat(of: chatID) == nil {
-                Task { await MobileAgentRuns.current?.syncMissingChat(chatID) }
-            }
-            startsInOverview = false
-            workspaceKind = .persistent
+            if ask.requestedRun == nil { Task { await MobileAgentRuns.current?.syncMissingChat(chatID) } }
             return
         }
         let link = BrowserSharedLink(handOffURL: url)?.url ?? url

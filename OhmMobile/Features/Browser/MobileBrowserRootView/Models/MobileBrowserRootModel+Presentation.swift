@@ -24,14 +24,12 @@ extension MobileBrowserRootModel {
     /// What the address bar calls `tab` before its page is the shown one.
     func addressTitle(for tab: TabStateModel) -> String {
         if OrbitMobileTokens.isStartSurface(tab) { return String(localized: "Search or enter website") }
-        if tab.nativeView != .ask, let host = OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:))) {
-            return host
-        }
-        return tab.nativeView == .ask ? shellTabTitle(for: tab) : OrbitMobileTokens.title(for: tab, chat: nil)
+        let host = OrbitMobileTokens.displayHost(for: tab.url.flatMap(URL.init(string:)))
+        return host ?? OrbitMobileTokens.title(for: tab)
     }
 
     /// Whether what the person types opens in the shown tab: a page or the
-    /// Start Page gives way to it, and a native tab such as Ask stays.
+    /// Start Page gives way to it, and a native tab stays.
     var opensInShownTab: Bool {
         guard let tab = browser.shownTab else { return false }
         return tab.surface == .webPage || OrbitMobileTokens.isStartSurface(tab)
@@ -56,105 +54,59 @@ extension MobileBrowserRootModel {
         send(.search(address: "", inNewTab: !opensInShownTab))
     }
 
-    /// The tabs a swipe along the address goes through, placing the Space's Agents tab
-    /// immediately after the page it was entered from so swiping back and forth feels native.
-    var neighboringTabs: [TabStateModel] {
+    /// The Space's web tabs in order, which the address goes through on `VersoStage.web`.
+    var webTabs: [TabStateModel] {
         guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return [] }
-        var tabs = OrbitUnboxedTabListView.orderedTabs(in: space)
-        guard OhmAIFeatures.shared.isEnabled, !browser.isPrivateBrowsing,
-            let askTab = space.tabs.models.first(where: { $0.nativeView == .ask })
-        else { return tabs }
-        tabs.removeAll { $0.id == askTab.id }
-        if let originID = agentsOriginTabID {
-            if let index = tabs.firstIndex(where: { $0.id == originID }) {
-                tabs.insert(askTab, at: index + 1)
-            } else if let pinnedOrigin = space.shownTab(originID),
-                browser.shownTab?.id == askTab.id || browser.shownTab?.id == originID
-            {
-                tabs.append(pinnedOrigin)
-                tabs.append(askTab)
-            } else if browser.shownTab?.id == askTab.id {
-                tabs.append(askTab)
-            }
-        } else if browser.shownTab?.id == askTab.id {
-            tabs.append(askTab)
-        }
-        return tabs
+        return OrbitUnboxedTabListView.orderedTabs(in: space)
     }
 
-    /// Whether past the last of `tabs` comes a new one, unless that one is empty or Agents.
+    /// The tab before (-1) or after (1) the shown one in `tabs`. One that isn't among them lies past both ends.
+    func neighbor(_ direction: Int, in tabs: [TabStateModel]) -> TabStateModel? {
+        guard let shown = browser.shownTab, let index = tabs.firstIndex(where: { $0.id == shown.id }) else {
+            return direction > 0 ? tabs.first : tabs.last
+        }
+        return tabs.indices.contains(index + direction) ? tabs[index + direction] : nil
+    }
+
+    /// Whether past the last of `tabs` comes a new one, unless that one is empty.
     func canAddTab(after tabs: [TabStateModel]) -> Bool {
         guard let shown = browser.shownTab, !selectedSpaceIsLocked else { return false }
-        return !OrbitMobileTokens.isStartSurface(shown) && shown.nativeView != .ask && tabs.last?.id == shown.id
+        return !OrbitMobileTokens.isStartSurface(shown) && tabs.last?.id == shown.id
     }
 
-    /// Whether the unified Back action (toolbar button, keyboard shortcut, or edge swipe) has a destination.
+    /// Whether Back leads anywhere: on the page, or from what lies over it.
     var canStepBack: Bool {
         guard !selectedSpaceIsLocked else { return false }
-        if isOnAgentsStage { return true }
-        return selectedPage?.live.canGoBack == true
+        return showsPage ? selectedPage?.live.canGoBack == true : stage.after(.back, in: self) != stage
     }
 
-    /// Whether the leading-edge back gesture should handle Back instead of WebKit's native history swipe.
-    /// WebKit keeps exclusive ownership whenever `webView.canGoBack` is true on a live webpage.
-    var canEdgeStepBack: Bool {
-        guard !selectedSpaceIsLocked, isSceneActive else { return false }
-        if isOnAgentsStage { return true }
-        guard let page = selectedPage else { return false }
-        return page.live.canGoBack && (page.live.failure != nil || !page.webView.canGoBack)
-    }
-
-    /// Visible parent or origin chat of the currently shown Agents thread (covering delegated subagents,
-    /// cross-device delegations, and side chats, but not forks, which stand by themselves), used by both `stepBack()` and interactive edge-back gating.
-    var agentsParentChat: BrowserAskThread? {
-        guard isOnAgentsStage, let chat = shownChat, !chat.isFork, let ask = askStore,
-            let parent = ask.origin(of: chat)?.chat
-        else { return nil }
-        return ask.visibleThread(parent.id)
-    }
-
-    /// Steps back along Ohm's unified navigation chain: subagent to parent chat, full-screen Agents back to its
-    /// origin page, or webpage back through core `StepHistory(-1)` (history, failure recovery, or close to opener).
     func stepBack() {
-        guard !selectedSpaceIsLocked else { return }
-        if isOnAgentsStage {
-            if let parent = agentsParentChat, let ask = askStore {
-                if ask.spaceID(of: parent) == browser.shownSpace?.id {
-                    goTo(.chat(parent.id))
-                } else {
-                    showAsk(.chat(parent.id))
-                }
-            } else {
-                leaveAsk()
-            }
-            return
-        }
-        selectedPage?.goBack()
+        guard canStepBack else { return }
+        if showsPage { selectedPage?.goBack() } else { go(.back) }
     }
 
     /// Shows the tab before (-1) or after (1) the shown one, or a new one
     /// after the last, and answers whether the window does. A Settings tab
     /// opens as a sheet over the shown one.
     func showNeighbor(_ direction: Int) -> Bool {
-        let tabs = neighboringTabs
-        let canAddTab = canAddTab(after: tabs)
-        guard let target = OrbitMobilePageDrag.neighbor(direction, of: browser.shownTab, in: tabs) else {
-            guard direction > 0, canAddTab else { return false }
-            openNewTab()
-            // Wherever new tabs go, this one is where the finger went for it.
-            let moved = browser.shownTab.map { browser.moveTab($0.id, to: .current) } == true
-            followSelection()
-            return moved
+        let tabs = webTabs
+        let target = neighbor(direction, in: tabs)
+        guard target != nil || direction > 0 && canAddTab(after: tabs) else { return false }
+        defer { followSelection() }
+        if let target {
+            showInPlace(target.id)
+            return browser.shownTab?.id == target.id
         }
-        showInPlace(target.id)
-        followSelection()
-        return browser.shownTab?.id == target.id
+        openNewTab()
+        // Wherever new tabs go, this one is where the finger went for it.
+        return browser.shownTab.map { browser.moveTab($0.id, to: .current) } == true
     }
 
     /// Brings up the find bar, looking for `text` when given.
     func findOnPage(_ text: String? = nil) {
         guard let page = selectedPage else { return }
         send(.close)
+        if !showsPage { go(.page) }
         page.find.present(searchingFor: text)
     }
 
@@ -170,6 +122,7 @@ extension MobileBrowserRootModel {
     func hideElements() {
         guard canHideElements, let page = selectedPage else { return }
         send(.close)
+        if !showsPage { go(.page) }
         Task { await page.pickElementToBlock() }
     }
 
@@ -210,6 +163,7 @@ extension MobileBrowserRootModel {
             guard pages.selectAndNavigate(to: input) else { return false }
         }
         pages.select()
+        if inNewTab || !showsPage { go(.page) }
         return true
     }
 }

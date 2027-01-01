@@ -69,16 +69,15 @@ enum OrbitMobileTokens {
     // MARK: - Tab Filtering & Titles
 
     @MainActor static func isVisibleMobileTab(_ tab: TabStateModel) -> Bool {
-        tab.nativeView != .gettingStarted && !(OhmAIFeatures.shared.isEnabled && tab.nativeView == .ask)
+        // The Mac shows its agents in a tab, which a Space may still hold.
+        !(tab.nativeView == .ask || tab.nativeView == .gettingStarted)
     }
     @MainActor static func isStartSurface(_ tab: TabStateModel) -> Bool {
         tab.surface == .startPage || tab.nativeView == .gettingStarted
     }
 
-    /// Reads `chat` only for Ask tabs so unrelated tabs skip streaming observation updates.
-    @MainActor static func title(for tab: TabStateModel, chat: @autoclosure () -> BrowserAskThread?) -> String {
+    @MainActor static func title(for tab: TabStateModel) -> String {
         if isStartSurface(tab) { return String(localized: "Start Page") }
-        if tab.nativeView == .ask { return chat()?.title ?? AgentTerminology.shared.title }
         if tab.nativeView == .settings { return String(localized: "Settings") }
         if !tab.displayTitle.isEmpty { return tab.displayTitle }
         return displayHost(for: tab.url.flatMap(URL.init(string:))) ?? String(localized: "New Tab")
@@ -101,9 +100,7 @@ struct OrbitMobileWebHostRepresentable: UIViewRepresentable {
     // MARK: - Variables
 
     let page: MobileBrowserPage
-    var bottomOverlayInset: CGFloat = 0
-    var systemSafeAreaTop: CGFloat = 0
-    var systemSafeAreaBottom: CGFloat = 0
+    var viewport: MobileBrowserPageViewport = .inline
     var onFocusTap: (() -> Void)? = nil
     @Environment(\.orbitPageIsCovered) private var isCovered
 
@@ -123,14 +120,7 @@ struct OrbitMobileWebHostRepresentable: UIViewRepresentable {
     }
 
     private func update(_ host: MobileBrowserWebHostView, coordinator: Coordinator) {
-        let hasInsets = bottomOverlayInset > 0 || systemSafeAreaBottom > 0 || systemSafeAreaTop > 0
-        let insets = UIEdgeInsets(top: systemSafeAreaTop, left: 0, bottom: systemSafeAreaBottom, right: 0)
-        host.configureViewport(
-            hasInsets
-                ? .init(
-                    obscuresSystemSafeAreas: true, systemSafeAreaInsets: insets,
-                    bottomChromeHeight: bottomOverlayInset)
-                : .inline)
+        host.configureViewport(viewport)
         host.attach(page.webView) { [weak page] in page?.updateElementFullscreen() }
         // Coverage is tracked per host and applied only while this host owns the web view.
         host.setCovered(isCovered)
@@ -164,11 +154,7 @@ struct OrbitMobilePageCardView: View {
     let tab: TabStateModel?
     let page: MobileBrowserPage?
     var cornerRadius: CGFloat = 0
-    var bottomOverlayInset: CGFloat = 0
-    var systemSafeAreaTop: CGFloat = 0
-    var systemSafeAreaBottom: CGFloat = 0
-    /// The room beside a phone on its side, which Ask's navigation bar reaches into.
-    var systemSafeAreaSides = EdgeInsets()
+    var viewport: MobileBrowserPageViewport = .inline
     var onFocusTap: (() -> Void)? = nil
 
     // MARK: - Body
@@ -180,25 +166,12 @@ struct OrbitMobilePageCardView: View {
             } else if tab?.surface == .webPage, let page {
                 webSurface(for: page)
             } else {
-                Group {
-                    switch tab?.nativeView {
-                    case .ask? where OhmAIFeatures.shared.isEnabled:
-                        OrbitMobileAskView(
-                            model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
-                            onComposerFocus: onFocusTap
-                        )
-                        .safeAreaPadding(.leading, systemSafeAreaSides.leading)
-                        .safeAreaPadding(.trailing, systemSafeAreaSides.trailing)
-                    case .settings?:
-                        OrbitMobileEmptyView(
-                            model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
-                            onTap: onFocusTap ?? { model.openSettings() })
-                    default:
-                        OrbitMobileEmptyView(
-                            model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
-                            onTap: onFocusTap ?? model.editAddress)
-                    }
-                }
+                OrbitMobileEmptyView(
+                    model: model,
+                    bottomOverlayInset: viewport.bottomChromeHeight + viewport.systemSafeAreaInsets.bottom,
+                    onTap: onFocusTap
+                        ?? { if tab?.nativeView == .settings { model.openSettings() } else { model.editAddress() } }
+                )
                 .simultaneousGesture(focusTap, including: onFocusTap == nil ? .subviews : .all)
             }
         }
@@ -220,14 +193,12 @@ struct OrbitMobilePageCardView: View {
         } else {
             ZStack {
                 Color(uiColor: page.underPageColor ?? .systemBackground)
-                OrbitMobileWebHostRepresentable(
-                    page: page, bottomOverlayInset: bottomOverlayInset,
-                    systemSafeAreaTop: systemSafeAreaTop, systemSafeAreaBottom: systemSafeAreaBottom,
-                    onFocusTap: onFocusTap
-                )
-                .modifier(BrowserSitePermissionHost(page: page))
-                .modifier(BrowserPageTranslationHost(translation: page.translation) { model.pages.notices.show($0) })
-                .id(page.tabID)
+                OrbitMobileWebHostRepresentable(page: page, viewport: viewport, onFocusTap: onFocusTap)
+                    .modifier(BrowserSitePermissionHost(page: page))
+                    .modifier(
+                        BrowserPageTranslationHost(translation: page.translation) { model.pages.notices.show($0) }
+                    )
+                    .id(page.tabID)
             }
         }
     }
@@ -257,14 +228,11 @@ struct OrbitMobileLockedSpaceView: View {
 struct OrbitMobilePeekOverlay: View {
     // MARK: - Variables
 
-    let browser: BrowserStore
-    let pages: MobileBrowserPageStore
+    let model: MobileBrowserRootModel
     let coordinator: BrowserTransientBrowsingCoordinator
-    let spaceAccess: BrowserSpaceAccessController
-    let supportsSplit: Bool
-    let onPromoted: () -> Void
-    /// Asks about the page once it is a tab.
-    let onAsk: () -> Void
+    private var browser: BrowserStore { model.browser }
+    private var pages: MobileBrowserPageStore { model.pages }
+    private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var activeLease: BrowserTransientPageLease?
@@ -346,13 +314,13 @@ struct OrbitMobilePeekOverlay: View {
                 if let clean = copiedLink?.url {
                     peekButton("Share…", symbol: "square.and.arrow.up") { share(clean) }
                 }
-                if supportsSplit {
+                if model.isWide {
                     peekButton("Open in Split", symbol: "rectangle.split.2x1") {
                         promote(request, in: space, split: true)
                     }
                 }
             }
-            if url != nil {
+            if let url {
                 peekMoreMenu(request: request, space: space, url: url, copiedLink: copiedLink, isCompact: isCompact)
             }
             peekOpenButton(request: request, space: space, isCompact: isCompact)
@@ -417,13 +385,15 @@ struct OrbitMobilePeekOverlay: View {
     private func peekOpenButton(request: BrowserPeekRequest, space: SpaceModel, isCompact: Bool) -> some View {
         let open = { promote(request, in: space, split: false, haptic: true) }
         return Button(action: open) {
-            Label("Open in \(space.settings.name)", systemImage: "arrow.up.left.and.arrow.down.right")
-                .labelStyle(OrbitPeekOpenLabelStyle(showsTitle: !isCompact))
-                .font(.footnote.weight(.semibold)).lineLimit(1)
-                .padding(.horizontal, 10).frame(minWidth: 40, minHeight: 32)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .frame(minWidth: OrbitMobileTokens.peekBarHeight, minHeight: OrbitMobileTokens.peekBarHeight)
-                .contentShape(.rect)
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                if !isCompact { Text("Open in \(space.settings.name)") }
+            }
+            .font(.footnote.weight(.semibold)).lineLimit(1)
+            .padding(.horizontal, 10).frame(minWidth: 40, minHeight: 32)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .frame(minWidth: OrbitMobileTokens.peekBarHeight, minHeight: OrbitMobileTokens.peekBarHeight)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Open in \(space.settings.name)"))
@@ -437,7 +407,7 @@ struct OrbitMobilePeekOverlay: View {
     }
 
     private func peekMoreMenu(
-        request: BrowserPeekRequest, space: SpaceModel, url: URL?, copiedLink: BrowserCopiedLink?, isCompact: Bool
+        request: BrowserPeekRequest, space: SpaceModel, url: URL, copiedLink: BrowserCopiedLink?, isCompact: Bool
     ) -> some View {
         let otherSpaces = browser.availableTabMoveDestinationSpaces(
             from: BrowserSpaceRuntimeAssignment(space: space), accessController: spaceAccess)
@@ -455,22 +425,20 @@ struct OrbitMobilePeekOverlay: View {
                     }
                     Divider()
                 }
-                if let url {
-                    Button("Open in Background Tab", systemImage: "plus.square.on.square") {
-                        openInBackgroundTab(url, request: request, in: space)
-                    }
-                    if !otherSpaces.isEmpty {
-                        Menu("Open in Other Space", systemImage: "square.stack") {
-                            ForEach(otherSpaces) { destination in
-                                Button(
-                                    destination.settings.name,
-                                    systemImage: OrbitSpacePicker.symbolName(for: destination, isLocked: false)
-                                ) {
-                                    openInOtherSpace(destination, url: url, request: request, from: space)
-                                }
+                Button("Open in Background Tab", systemImage: "plus.square.on.square") {
+                    openInBackgroundTab(url, request: request, in: space)
+                }
+                if !otherSpaces.isEmpty {
+                    Menu("Open in Other Space", systemImage: "square.stack") {
+                        ForEach(otherSpaces) { destination in
+                            Button(
+                                destination.settings.name,
+                                systemImage: OrbitSpacePicker.symbolName(for: destination, isLocked: false)
+                            ) {
+                                openInOtherSpace(destination, url: url, request: request, from: space)
                             }
-                            .labelStyle(.titleAndIcon)
                         }
+                        .labelStyle(.titleAndIcon)
                     }
                 }
             }
@@ -492,7 +460,7 @@ struct OrbitMobilePeekOverlay: View {
 
     private func ask(about request: BrowserPeekRequest, in space: SpaceModel) {
         promote(request, in: space, split: false)
-        onAsk()
+        model.askAboutPage()
     }
 
     private func currentURL(for request: BrowserPeekRequest) -> URL? {
@@ -591,7 +559,6 @@ struct OrbitMobilePeekOverlay: View {
                 joining: sourceTabID, at: nil)
         }
         pages.select()
-        onPromoted()
     }
 
     /// Keeps the Peek's page as a tab, with its scroll position and whatever was typed into it.
@@ -609,18 +576,6 @@ struct OrbitMobilePeekOverlay: View {
             kept.adopt(tabID: tabID, tab: BrowserPageTab(tab, images: browser.core.state.favicons))
             pages.host.retain(kept, for: tabID)
             return true
-        }
-    }
-}
-
-/// A Space's name beside the symbol where there is room for it.
-private struct OrbitPeekOpenLabelStyle: LabelStyle {
-    let showsTitle: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 6) {
-            configuration.icon
-            if showsTitle { configuration.title }
         }
     }
 }

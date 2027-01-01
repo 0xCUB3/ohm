@@ -5,15 +5,23 @@ import OhmPageProbe
 extension MobileBrowserRootModel {
     // MARK: - Actions - Links
 
-    /// Opens `link`, from a reply about `page`: a place in a page this Space shows in its tab, and any other web page in
-    /// a new tab next to the one shown, which goes back to the chat. False for what only the system opens.
-    func openLink(_ link: URL, from page: BrowserAskReadPage?) -> Bool {
-        if let reference = PageReference(link: link, in: page.flatMap { URL(string: $0.address) }),
-            openPlace(reference, from: page)
-        {
-            return true
+    /// Opens `link` of run `run` in the run's own Space and turns to the page, whose ✦ leads back to the run.
+    func openLink(_ link: URL, from page: BrowserAskReadPage?, of run: UUID) -> Bool {
+        let reference = PageReference(link: link, in: page.flatMap { URL(string: $0.address) })
+        guard offersAgents, reference != nil || link.webScheme != nil, let askStore,
+            let chat = askStore.visibleThreadMetadata(run), !askStore.touchesPrivateSpace(chat)
+        else { return false }
+        let (space, home) = (shownSpaceID, askStore.spaceID(of: chat))
+        if let home, home != space { selectSpace(home) }
+        guard !selectedSpaceIsLocked, home == nil || shownSpaceID == home,
+            reference.map({ openPlace($0, from: page) }) == true || (link.webScheme != nil && pages.openFromAsk(link))
+        else {
+            if shownSpaceID != space { selectSpace(space) }
+            return false
         }
-        return link.webScheme != nil && !selectedSpaceIsLocked && pages.openFromAsk(link)
+        if let tabID = shownWebTabID { askStore.chatsBesideTabs[tabID] = run }
+        go(.page)
+        return true
     }
 
     // MARK: - Actions - Places
@@ -37,11 +45,12 @@ extension MobileBrowserRootModel {
                 pages.openFromAsk(reference.page)
             else { return false }
         }
-        Task { await showPlace(reference) }
+        let tabID = shownWebTabID
+        Task { await showPlace(reference, in: space.id, tabID: tabID) }
         return true
     }
 
-    private func showPlace(_ reference: PageReference) async {
+    private func showPlace(_ reference: PageReference, in spaceID: UUID, tabID: UUID?) async {
         let deadline = ContinuousClock.now + .seconds(12)
         while ContinuousClock.now < deadline,
             selectedPage.map({ $0.live.documentURL == nil || $0.live.isLoading }) ?? true
@@ -49,7 +58,9 @@ extension MobileBrowserRootModel {
             try? await Task.sleep(for: .milliseconds(100))
         }
         // The tab may have gone elsewhere while it loaded; another page is never acted on.
-        guard let shown = selectedPage, let live = shown.live.documentURL, isPage(live, of: reference) else {
+        guard shownSpaceID == spaceID, shownWebTabID == tabID, let shown = selectedPage,
+            let live = shown.live.documentURL, isPage(live, of: reference)
+        else {
             pages.notices.show(.failure(String(localized: "The tab shows another page now")))
             return
         }

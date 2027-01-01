@@ -308,6 +308,16 @@
         }
       }
     },
+    "%@ on %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ on %2$@"
+          }
+        }
+      }
+    },
     "%@ per second": {},
     "%@ ran into a problem and stopped.": {},
     "%@ refused the connection or isn’t accepting connections.": {
@@ -1604,7 +1614,6 @@
     "1 step": {},
     "1 subagent": {},
     "1 suggestion": {},
-    "1 tab": {},
     "1 week": {},
     "1 year": {},
     "15 min": {},
@@ -1665,6 +1674,7 @@
     "A tab names a folder in another Space.": {},
     "A worktree needs a folder to make it from.": {},
     "Add Header": {},
+    "Add Picture": {},
     "Add one here, or from the servers your agents use below.": {},
     "Add Server…": {},
     "Add Variable": {},
@@ -1932,6 +1942,7 @@
         }
       }
     },
+    "All Chats": {},
     "All Done": {},
     "All Extensions": {},
     "All Folders": {},
@@ -2054,6 +2065,7 @@
     },
     "Also show": {},
     "Alt": {},
+    "Alternate Send": {},
     "Always Allow": {},
     "Always Allow %@": {},
     "Always Allow in %@": {},
@@ -2140,6 +2152,8 @@
     "Applies to:": {},
     "Apply Custom Viewport": {},
     "Approve": {},
+    "Approve control in Ohm on %@ with Touch ID or its password.": {},
+    "Approved": {},
     "Apps": {
       "extractionState": "manual"
     },
@@ -2306,10 +2320,8 @@
     "Attach Current Page": {},
     "Attach Current Page by Default": {},
     "Attach Files…": {},
-    "Attach Page": {},
     "Attach Tab": {},
     "Attach files, folder, or current page": {},
-    "Attached": {},
     "Audio visualizer": {},
     "Authenticate to commit the password import into %@.": {},
     "Authenticate to export passwords from %@.": {
@@ -2838,6 +2850,7 @@
     "Camera": {},
     "Camera & Microphone": {},
     "Camera Access Is Off for Ohm": {},
+    "Camera access is turned off in Settings.": {},
     "Can be undone": {},
     "Cancel": {
       "localizations": {
@@ -2932,7 +2945,9 @@
     "Chart": {},
     "Chart can’t be read": {},
     "Chat": {},
+    "Chat About This Page": {},
     "Chat Titles": {},
+    "Chat actions": {},
     "Chat compacted": {},
     "Chat moved": {},
     "Chat title": {},
@@ -3085,6 +3100,7 @@
     "Choose a search engine or an AI assistant.": {},
     "Choose a shape to color its field": {},
     "Choose a simulator or emulator from the menu above.": {},
+    "Choose a source above to continue.": {},
     "Choose a source to continue.": {},
     "Choose an emblem to color it": {},
     "Choose an emoji": {},
@@ -3112,6 +3128,7 @@
     "Cinder": {},
     "Citrus": {},
     "City": {},
+    "Clankers aren’t available in Private Browsing.": {},
     "Claude Code": {},
     "Claude follows CLAUDE.md, and most other agents AGENTS.md.": {},
     "Clear": {
@@ -3303,7 +3320,6 @@
     "Close Tab There": {},
     "Close Tabs Below": {},
     "Close Tabs to the Right": {},
-    "Close This Tab": {},
     "Close Window": {
       "localizations": {
         "ar": {
@@ -3483,6 +3499,7 @@
     "Connect Ohm to Detected Agents": {},
     "Connect a Mac for Agents": {},
     "Connect a Mac for Ask": {},
+    "Connect a Mac for Clankers": {},
     "Connect to a Mac": {},
     "Connect to a Mac to sync.": {},
     "Connect to a Mac…": {},
@@ -3631,6 +3648,7 @@
     "Couldn’t Sync": {},
     "Couldn’t add %@": {},
     "Couldn’t add %lld extensions": {},
+    "Couldn’t attach that picture.": {},
     "Couldn’t change the default browser. %@": {},
     "Couldn’t change the lock on “%@”": {},
     "Couldn’t clear everything": {},
@@ -3643,11 +3661,13 @@
     "Couldn’t open that item.": {},
     "Couldn’t open that page again": {},
     "Couldn’t open this chat. Check your Mac and try again.": {},
+    "Couldn’t open this chat. Try again.": {},
     "Couldn’t open “%@”. It may have been moved or removed.": {},
     "Couldn’t prepare screen capture.": {},
     "Couldn’t reach %@. Nothing changed there.": {},
     "Couldn’t reach your Mac.": {},
     "Couldn’t read the selected text.": {},
+    "Couldn’t read “%@”.": {},
     "Couldn’t refresh the source list. Try again.": {},
     "Couldn’t relaunch Ohm. %@": {},
     "Couldn’t save simulator screenshot.": {},
@@ -3659,6 +3679,7 @@
     "Couldn’t switch to that Space.": {},
     "Couldn’t update": {},
     "Couldn’t update blocking on this page": {},
+    "Couldn’t use the microphone.": {},
     "Couldn’t verify your identity on this device. Try again.": {},
     "Country": {},
     "Country or region": {},
@@ -4053,7 +4074,6 @@
     },
     "Destination Space": {},
     "Detach Current Page": {},
-    "Detach Page": {},
     "Details": {
       "localizations": {
         "ar": {
@@ -4120,6 +4140,7 @@
     "Diagram": {},
     "Diagram can’t be drawn": {},
     "Dialog": {},
+    "Dictate": {},
     "Differs from this Mac: %@.": {},
     "Dim Space colors in dark": {},
     "Dim the page behind Peek": {},
@@ -4127,6 +4148,7 @@
     "Diners Club": {
       "comment": "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."
     },
+    "Direct Touch": {},
     "Direction": {},
     "Direwolf": {
       "extractionState": "manual",
@@ -4281,7 +4303,6 @@
     "Download…": {},
     "Draft": {},
     "Draft Replaced": {},
-    "Draft a note": {},
     "Drafts": {
       "extractionState": "manual"
     },
@@ -4560,7 +4581,6 @@
     "Expands this Split View": {},
     "Experimental": {},
     "Expires": {},
-    "Explain a concept": {},
     "Explain what I picked.": {},
     "Explore": {},
     "Export": {},
@@ -4675,7 +4695,6 @@
       }
     },
     "Extensions (%lld)": {},
-    "Extensions active": {},
     "Extensions aren’t available on this device.": {},
     "Extensions can’t be changed in a private window.": {},
     "Extensions need macOS 15.4 or later.": {},
@@ -5058,6 +5077,7 @@
     "Full Desktop": {},
     "Full Desktop shows this Mac’s screen as it is.": {},
     "Full Disk Access": {},
+    "Full Screen": {},
     "Full Size": {},
     "Full Swipe": {},
     "Full URL": {},
@@ -5156,6 +5176,7 @@
     "Grove Moss": {},
     "Gules": {},
     "Gunmetal": {},
+    "Hand Back": {},
     "Headers": {},
     "HTTP": {},
     "HTTP Basic": {},
@@ -5190,7 +5211,6 @@
     "Heard from an agent": {},
     "Height": {},
     "Help": {},
-    "Help me plan something": {},
     "Heraldic": {},
     "Heraldic (Full)": {},
     "Heraldry": {
@@ -5584,6 +5604,7 @@
         }
       }
     },
+    "In Use in Another Window": {},
     "In a page from %@": {},
     "In slot %@": {},
     "In slot %lld": {},
@@ -5926,7 +5947,6 @@
     "Listing files": {},
     "Listing skills": {},
     "Listing tabs": {},
-    "Live": {},
     "Live Page permission was turned off on %@.": {},
     "Live Page timed out.": {},
     "Load %@ from %@": {
@@ -5963,6 +5983,7 @@
       }
     },
     "Loading models…": {},
+    "Loading picture": {},
     "Loading…": {},
     "Local Page": {},
     "Local pages are localhost, private network addresses, .local, .test and files.": {},
@@ -6136,6 +6157,48 @@
     "Memory remember recall forget facts preferences routines learned history Ask AI personal context review edit delete clear": {},
     "Mentions paying or sending something": {},
     "Menu": {},
+    "Microphone or speech recognition is turned off in Settings.": {},
+    "Mini-Clankers, %lld complete": {},
+    "Mini-Clankers, %lld of %lld complete, %lld active": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Mini-Clankers, %1$lld of %2$lld complete, %3$lld active"
+          }
+        }
+      }
+    },
+    "New Line": {},
+    "No Agents": {},
+    "No Clankers": {},
+    "No picture on the clipboard.": {},
+    "Not Approved": {},
+    "Not allowed": {},
+    "Only pictures can go along to %@.": {},
+    "Paste Image": {},
+    "Photos": {},
+    "Runs On": {},
+    "Screen Recording is off on %@. Turn it on and reopen Ohm there to see displays and windows.": {},
+    "Skipped concealed clipboard item.": {},
+    "Stop Dictating": {},
+    "Touchpad": {},
+    "Up to %lld pictures can go along to %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "Up to %1$lld pictures can go along to %2$@."
+          }
+        }
+      }
+    },
+    "View %@": {},
+    "View picture": {},
+    "Waiting for someone at %@…": {},
+    "Waiting on you": {},
+    "Watch Only": {},
+    "macOS blocks typing into this password field from Screen Sharing. Type it on that Mac.": {},
     "message": {},
     "Messaged chat": {},
     "Messages": {},
@@ -6756,7 +6819,6 @@
     "Not allowed on %@. Nothing changed there.": {},
     "Not allowed on the host Mac. To allow it, set this device to Run Agents & Tabs there in Settings → Devices.": {},
     "Not allowed on the host Mac. To allow it, set this device to Run Ask & Tabs there in Settings → Devices.": {},
-    "Not attached": {},
     "Not downloaded yet": {},
     "Not found": {},
     "Not in PATH": {},
@@ -8357,7 +8419,6 @@
         }
       }
     },
-    "Reader, Extensions active": {},
     "Reading": {},
     "Reading browser data…": {
       "localizations": {
@@ -10484,7 +10545,6 @@
     "Suggestions": {},
     "Suggestions URL": {},
     "Summarize this page": {},
-    "Summarize “%@”": {},
     "Summit": {},
     "Sun": {
       "localizations": {
@@ -11595,7 +11655,6 @@
     "Unlock to view your tabs.": {},
     "Unlock your first Space to open Getting Started.": {},
     "Unlocking…": {},
-    "Unlocks Space": {},
     "Unlocks the Space to show its passwords": {},
     "Unlock…": {},
     "Unmute": {},
@@ -11842,7 +11901,6 @@
     },
     "View All": {},
     "View Original": {},
-    "View Page": {},
     "View Password": {
       "localizations": {
         "ar": {

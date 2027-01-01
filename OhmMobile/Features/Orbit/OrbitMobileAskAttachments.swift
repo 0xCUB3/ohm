@@ -1,6 +1,5 @@
 import AVFoundation
 import ImageIO
-import ObjectiveC
 import OhmCore
 import OhmDeviceLink
 import PhotosUI
@@ -36,7 +35,6 @@ final class OrbitMobileAskAttachmentImporter {
             "On-device Apple Intelligence doesn’t support file or image attachments. Pair a Mac to attach files."
     )
 
-    private static var associationKey: UInt8 = 0
     nonisolated private static let passthroughTypes: [(type: UTType, ext: String)] = [
         (.heic, "heic"), (.heif, "heif"), (.jpeg, "jpg"), (.png, "png"), (.gif, "gif"), (.webP, "webp"),
     ]
@@ -45,15 +43,6 @@ final class OrbitMobileAskAttachmentImporter {
         let fm = FileManager.default
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
         return support.appending(path: "Ohm/Ask/Attachments", directoryHint: .isDirectory)
-    }
-
-    static func state(for model: MobileBrowserRootModel) -> OrbitMobileAskAttachmentImporter {
-        if let existing = objc_getAssociatedObject(model, &associationKey) as? OrbitMobileAskAttachmentImporter {
-            return existing
-        }
-        let created = OrbitMobileAskAttachmentImporter()
-        objc_setAssociatedObject(model, &associationKey, created, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        return created
     }
 
     // MARK: - Variables
@@ -495,7 +484,7 @@ struct OrbitMobileAskAddButton: View {
     // MARK: - Body
 
     var body: some View {
-        let importer = OrbitMobileAskAttachmentImporter.state(for: model)
+        let importer = model.askWindow.attachments
         Menu {
             Group {
                 Button("Photos", systemImage: "photo.on.rectangle") {
@@ -546,7 +535,6 @@ struct OrbitMobileDraftImageStrip: View {
 
     let pictures: [BrowserAskAttachment]
     let loading: [OrbitMobileAskAttachmentImporter.LoadingItem]
-    var edgeInset: CGFloat = 0
     let onRemove: (BrowserAskAttachment) -> Void
 
     @Environment(\.orbitQuickLookPreview) private var picturePreview
@@ -565,7 +553,6 @@ struct OrbitMobileDraftImageStrip: View {
                     }
                 }
             }
-            .contentMargins(.horizontal, edgeInset, for: .scrollContent)
             .scrollClipDisabled()
         }
     }

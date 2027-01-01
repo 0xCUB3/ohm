@@ -49,8 +49,6 @@ final class OrbitIPadToolbarArrangement {
         let shown: [String]
         let overflow: [String]
         let historyInOverflow: Bool
-        let leadingWidth: CGFloat
-        let trailingWidth: CGFloat
         let principalWidth: CGFloat
     }
 
@@ -101,15 +99,11 @@ final class OrbitIPadToolbarArrangement {
         itemID.hasPrefix(extensionPrefix) ? String(itemID.dropFirst(extensionPrefix.count)) : nil
     }
 
-    static func builtIn(for itemID: String) -> BuiltIn? {
-        BuiltIn(rawValue: itemID)
-    }
-
     // MARK: - Actions - Order
 
     /// Items currently in the toolbar, in saved order. Pinned extensions not
     /// yet recorded are inserted before the closing built-in buttons.
-    func toolbarItems(pinnedExtensionIDs: [String]) -> [String] {
+    func toolbarItems(pinnedExtensionIDs: [String], showsSidebar: Bool = false) -> [String] {
         let pinnedItems = pinnedExtensionIDs.map(Self.extensionItemID(for:))
         let pinnedSet = Set(pinnedItems)
         var shown = order.filter { id in
@@ -121,6 +115,7 @@ final class OrbitIPadToolbarArrangement {
             let index = shown.firstIndex(where: Self.closingIDs.contains) ?? shown.count
             shown.insert(contentsOf: added, at: index)
         }
+        if showsSidebar { shown.removeAll(where: Self.closingIDs.contains) }
         return shown
     }
 
@@ -199,18 +194,12 @@ final class OrbitIPadToolbarArrangement {
         items: [String],
         totalWidth: CGFloat,
         leadingWidth: CGFloat,
-        extraTrailingWidth: CGFloat = 0,
-        leadingWidthWithoutHistory: CGFloat? = nil,
-        itemWidth: CGFloat = buttonWidth,
-        overflowWidth: CGFloat = buttonWidth,
-        groupPadding: CGFloat = 12,
-        preferredPrincipalWidth: CGFloat = OrbitMobileTokens.ipadFieldWidth,
-        minPrincipalWidth: CGFloat = 240
+        extraTrailingWidth: CGFloat, leadingWidthWithoutHistory: CGFloat,
+        preferredPrincipalWidth: CGFloat, minPrincipalWidth: CGFloat
     ) -> Layout {
         func width(count: Int, hasOverflow: Bool) -> CGFloat {
-            let controls = CGFloat(count) * itemWidth + (hasOverflow ? overflowWidth : 0)
-            let glass = controls > 0 ? controls + groupPadding : 0
-            return extraTrailingWidth + glass
+            let controls = CGFloat(count + (hasOverflow ? 1 : 0)) * buttonWidth
+            return extraTrailingWidth + (controls > 0 ? controls + 12 : 0)
         }
 
         guard totalWidth > 0 else {
@@ -218,17 +207,15 @@ final class OrbitIPadToolbarArrangement {
                 shown: items,
                 overflow: [],
                 historyInOverflow: false,
-                leadingWidth: leadingWidth,
-                trailingWidth: width(count: items.count, hasOverflow: false),
                 principalWidth: preferredPrincipalWidth)
         }
 
         // Move history into More only after the other items have yielded and
         // there still isn't room for the page menu, address and reload button.
-        let compactLeading = leadingWidthWithoutHistory ?? leadingWidth
         let minimumTrailing = width(count: 0, hasOverflow: !items.isEmpty)
-        let historyInOverflow = compactLeading < leadingWidth && totalWidth < leadingWidth + 120 + minimumTrailing
-        let leading = min(totalWidth, historyInOverflow ? compactLeading : leadingWidth)
+        let historyInOverflow =
+            leadingWidthWithoutHistory < leadingWidth && totalWidth < leadingWidth + 120 + minimumTrailing
+        let leading = min(totalWidth, historyInOverflow ? leadingWidthWithoutHistory : leadingWidth)
         let remaining = totalWidth - leading
         let targetPrincipal = min(preferredPrincipalWidth, max(minPrincipalWidth, totalWidth - 2 * leading))
         let maxTrailing = min(remaining - minPrincipalWidth, (totalWidth - targetPrincipal) / 2)
@@ -248,8 +235,6 @@ final class OrbitIPadToolbarArrangement {
             shown: Array(items.prefix(count)),
             overflow: Array(items.dropFirst(count)),
             historyInOverflow: historyInOverflow,
-            leadingWidth: leading,
-            trailingWidth: trailing,
             principalWidth: min(remaining - trailing, max(minPrincipalWidth, centered)))
     }
 }

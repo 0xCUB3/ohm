@@ -12,6 +12,7 @@ enum MobileTabsPlace: Hashable {
 struct MobileBrowserWindowContext {
     let spaces: BrowserStore
     let tabPictures: MobileTabPictures
+    /// Whether it opens at its tabs, as when it came from another browser's.
     var startsInOverview = false
     var showTabs: (MobileTabsPlace) -> Void = { _ in }
 }
@@ -30,27 +31,27 @@ final class MobileBrowserRootModel {
     private(set) var hasPreparedBrowser = false
     private(set) var hasPreparedContentBlocking = false
     var isBrowserPrepared: Bool { hasPreparedBrowser && hasPreparedContentBlocking }
+    /// What the window shows. Until its first move, that is its page, or its tabs when it came from another's.
+    var stage: VersoStage {
+        lastStage ?? VersoStage.tabs(shownSpaceID).after(startsInOverview ? .follow : .page, in: self)
+    }
+    /// Nil until the first move. Reading the browser in `init` would redraw the scene, which makes a model each time.
+    private var lastStage: VersoStage?
     private(set) var presentation = BrowserPresentation()
-    private(set) var switcherSide: BrowserPresentation.Side?
-    private(set) var isOnAgentsStage = false
-    private(set) var showsAgentsBeside = false
-    private(set) var isLockedStage = false
     @ObservationIgnored private let window: MobileBrowserWindowContext
-    @ObservationIgnored private(set) lazy var overview = OrbitMobileOverviewTransition(model: self)
+    @ObservationIgnored private(set) lazy var zoom = VersoTabsZoom(model: self)
     var tabPictures: MobileTabPictures { window.tabPictures }
     var startsInOverview: Bool { window.startsInOverview }
     let askFinder = OrbitAskFinder()
     let askQuoting = OrbitAskQuoting()
     var isWide = false
+    /// A hidden leaf cannot display approvals on behalf of the tab overview.
+    var isAgentsPaneCollapsed = false
     @ObservationIgnored weak var barField: UIView?
     var barScheme: ColorScheme?
     var tabStripHeight: CGFloat = 0
     weak var ohm: OhmIntelligenceHost?
     private(set) var isSceneActive = false
-    /// The web tab from which Agents was entered, so swiping back and forth stays paired with it.
-    var agentsOriginTabID: UUID?
-    /// Whether leaving full-screen Agents on iPad should reopen the Agents side panel.
-    var restoresAgentsBesideOnLeave = false
 
     // MARK: - Initializers
 
@@ -66,8 +67,44 @@ final class MobileBrowserRootModel {
         self.startupBehavior = startupBehavior
         self.window = window ?? MobileBrowserWindowContext(spaces: browser, tabPictures: MobileTabPictures())
         showsSidebar = windowState?.sidebarIsPresented == true
-        if startsInOverview { _ = presentation.send(.showOverview) }
-        syncPresentationFlags()
+    }
+}
+
+// MARK: - Stage
+
+extension MobileBrowserRootModel {
+    /// Moves the window. A move to another tab or Space changes the core first, and the stage follows it.
+    func go(_ move: VersoStage.Move) {
+        let next = stage.after(move, in: self)
+        if next != lastStage { lastStage = next }
+    }
+
+    var showsTabs: Bool { if case .tabs = stage { true } else { false } }
+
+    /// Whether the page is on screen, alone or beside its agents.
+    var showsPage: Bool {
+        switch stage {
+        case .web: true
+        case .agents, .chat: isWide
+        case .tabs, .drive: false
+        }
+    }
+
+    /// What the right leaf of an open book shows: the run or the list the person turned to, or else the page's run.
+    var agentsLeaf: VersoStage {
+        guard !isAgentsPaneCollapsed else { return stage }
+        return switch stage {
+        case .agents, .chat: stage
+        case .web, .tabs, .drive: pageRunID.map(VersoStage.chat) ?? .agents
+        }
+    }
+
+    /// Whether the window turned from the page to its agents.
+    var isAtAgents: Bool {
+        switch stage {
+        case .agents, .chat, .drive: true
+        case .web, .tabs: false
+        }
     }
 }
 
@@ -79,100 +116,27 @@ extension MobileBrowserRootModel {
         apply(event)
     }
 
+    /// What the field, the find bar and the sheets lie over.
+    var presentationPlace: BrowserPresentation.Place {
+        .init(
+            spaceID: shownSpaceID, tabID: shownWebTabID, isLocked: selectedSpaceIsLocked,
+            canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)
+    }
+
     func followSelection() {
-        let spaceID = browser.shownSpace?.id ?? browser.selectedSpaceID
-        if let left = presentation.place.spaceID, left != spaceID, !browser.isPrivateBrowsing {
-            askStore?.clearRequestedChatIfLeaving(to: spaceID)
+        let place = presentationPlace
+        if let left = presentation.place.spaceID, left != place.spaceID, !browser.isPrivateBrowsing {
+            askStore?.clearRequestedChatIfLeaving(to: place.spaceID)
         }
-        apply(
-            .moved(
-                to: .init(
-                    spaceID: spaceID, tabID: browser.shownTab?.id, isLocked: selectedSpaceIsLocked,
-                    canAsk: !browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled,
-                    isAgents: browser.shownTab?.nativeView == .ask)))
-    }
-
-    var askDraftKey: UUID? {
-        (!browser.isPrivateBrowsing && OhmAIFeatures.shared.isEnabled)
-            ? (presentation.threadID ?? browser.shownSpace?.id) : nil
-    }
-
-    /// The current chat's draft, owned by `AskSessionStore` when available.
-    var askDraft: String {
-        if let askStore, !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled {
-            return askStore.draft(for: askDraftKey)
-        }
-        return presentation.draft
+        apply(.moved(to: place))
+        go(.follow)
     }
 
     private func apply(_ event: BrowserPresentation.Event) {
-        let previousKey = askDraftKey
-        let searchTyped = presentation.search?.typed ?? ""
         var next = presentation
         let effects = next.send(event)
-        if next != presentation {
-            presentation = next
-            syncPresentationFlags()
-        }
-        if !browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled {
-            switch event {
-            case .typedPrompt(let text): askStore?.setDraft(text, for: askDraftKey)
-            case .accepted(_, let threadID):
-                if let previousKey, previousKey != threadID { askStore?.setDraft("", for: previousKey) }
-                askStore?.setDraft("", for: threadID)
-                if let spaceID = browser.shownSpace?.id { askStore?.setDraft("", for: spaceID) }
-            case .refused:
-                if !presentation.draft.isEmpty { askStore?.setDraft(presentation.draft, for: askDraftKey) }
-            case .ask(_, _, let takesKeyboard):
-                syncDraftAfterAsk(handedOff: takesKeyboard ? searchTyped : "")
-            case .goTo: syncDraftShim()
-            default: if askDraftKey != previousKey { syncDraftShim() }
-            }
-        }
+        if next != presentation { presentation = next }
         for effect in effects { perform(effect) }
-    }
-
-    /// Keeps `askStore` and `presentation.draft` aligned when Ask opens from the address field or another thread.
-    private func syncDraftAfterAsk(handedOff searchTyped: String) {
-        guard let key = askDraftKey else { return }
-        let saved = askStore?.draft(for: key) ?? ""
-        if !searchTyped.isEmpty, !presentation.draft.isEmpty {
-            let merged: String
-            if saved.isEmpty || presentation.draft.hasPrefix(saved) {
-                merged = presentation.draft
-            } else {
-                let separator = saved.last?.isWhitespace == true ? "" : " "
-                merged = "\(saved)\(separator)\(searchTyped)"
-            }
-            askStore?.setDraft(merged, for: key)
-            if presentation.draft != merged {
-                var restored = presentation
-                _ = restored.send(.typedPrompt(merged))
-                presentation = restored
-            }
-        } else {
-            syncDraftShim()
-        }
-    }
-
-    /// Keeps `presentation.draft` in sync with `askStore` when switching chats or Spaces.
-    private func syncDraftShim() {
-        guard let key = askDraftKey, let saved = askStore?.draft(for: key), presentation.draft != saved else { return }
-        var restored = presentation
-        _ = restored.send(.typedPrompt(saved))
-        presentation = restored
-    }
-
-    private func syncPresentationFlags() {
-        let nextSwitcherSide: BrowserPresentation.Side? =
-            if case .switcher(let side) = presentation.layer { side } else { nil }
-        let nextIsOnAgentsStage = presentation.stage == .agents
-        let nextShowsAgentsBeside = presentation.showsAgentsBeside
-        let nextIsLockedStage = presentation.stage == .locked
-        if switcherSide != nextSwitcherSide { switcherSide = nextSwitcherSide }
-        if isOnAgentsStage != nextIsOnAgentsStage { isOnAgentsStage = nextIsOnAgentsStage }
-        if showsAgentsBeside != nextShowsAgentsBeside { showsAgentsBeside = nextShowsAgentsBeside }
-        if isLockedStage != nextIsLockedStage { isLockedStage = nextIsLockedStage }
     }
 }
 
@@ -189,6 +153,10 @@ extension MobileBrowserRootModel {
     func prepareBrowser() {
         guard !hasPreparedBrowser else { return }
         hasPreparedBrowser = true
+        // The Agents tab a Mac left open here is no page. It stays open, as the Mac may be showing it.
+        if let tab = browser.shownTab, tab.nativeView == .ask {
+            browser.selectDismissalFallback(afterDismissing: tab.id)
+        }
         pages.openPasswords = { [weak self] in self?.openSettings(section: .passwords) }
         if browser.shownTab?.surface.showsPage == true { Task { await prepareContentBlockingIfNeeded() } }
         if startsInOverview || startupBehavior.activatesRestoredTab && !startupBehavior.opensNewTab {
@@ -228,14 +196,6 @@ extension MobileBrowserRootModel {
 // MARK: - Navigation
 
 extension MobileBrowserRootModel {
-    func selectTab(_ id: UUID) {
-        if browser.shownSpace?.shownTab(id)?.nativeView != .ask {
-            agentsOriginTabID = nil
-            restoresAgentsBesideOnLeave = false
-        }
-        openTab(id, picturing: true)
-    }
-
     func tabs(matching query: String) -> [TabStateModel] {
         guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return [] }
         let words = query.split(whereSeparator: \.isWhitespace)
@@ -244,7 +204,7 @@ extension MobileBrowserRootModel {
             space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
             + OrbitUnboxedTabListView.orderedTabs(in: space)
         return tabs.filter { tab in
-            let title = tab.nativeView == .ask ? shellTabTitle(for: tab) : OrbitMobileTokens.title(for: tab, chat: nil)
+            let title = OrbitMobileTokens.title(for: tab)
             return words.allSatisfy {
                 title.localizedStandardContains($0) || tab.url?.localizedStandardContains($0) == true
             }
@@ -252,33 +212,27 @@ extension MobileBrowserRootModel {
     }
 
     func openNewTab() {
-        agentsOriginTabID = nil
-        restoresAgentsBesideOnLeave = false
         picturePage()
         guard !selectedSpaceIsLocked, browser.openNewTab() != nil else { return }
         pages.select()
+        go(.page)
     }
 
     func openSettings(section: OrbitSettingsView.SectionID = .general) { send(.present(.settings(section))) }
 
     func selectSpace(_ id: UUID) {
-        agentsOriginTabID = nil
-        restoresAgentsBesideOnLeave = false
         picturePage()
         browser.selectSpace(id)
         synchronizeSelection()
     }
 
     func closeTab(_ id: UUID) {
-        if id == agentsOriginTabID { agentsOriginTabID = nil }
         guard browser.closeTab(id) else { return }
         tabPictures.forget(tab: id)
         synchronizeSelection()
     }
 
     func closeAllTabs() {
-        agentsOriginTabID = nil
-        restoresAgentsBesideOnLeave = false
         guard browser.clearShownSpaceTabs(accessController: spaceAccess, keepingShownTab: false) else { return }
         synchronizeSelection()
     }
@@ -317,7 +271,7 @@ extension MobileBrowserRootModel {
         synchronizeSelection()
     }
 
-    private func openTab(_ id: UUID, picturing: Bool) {
+    func selectTab(_ id: UUID, picturing: Bool = true) {
         guard let space = browser.shownSpace, !spaceAccess.isLocked(space), let tab = space.shownTab(id) else {
             return
         }
@@ -325,6 +279,7 @@ extension MobileBrowserRootModel {
         if picturing { picturePage() }
         browser.selectTab(id)
         pages.select()
+        go(.page)
     }
 
     private func livePage(for tabID: UUID, in space: SpaceModel) -> MobileBrowserPage? {
@@ -333,11 +288,7 @@ extension MobileBrowserRootModel {
     }
 
     func picturePage() {
-        let inSwitcher: Bool
-        if case .switcher = presentation.layer { inSwitcher = true } else { inSwitcher = false }
-        guard let page = selectedPage, !inSwitcher || tabPictures[page.tabID] == nil else {
-            return
-        }
+        guard let page = selectedPage, showsPage || tabPictures[page.tabID] == nil else { return }
         tabPictures.capture(page)
     }
 }
@@ -359,10 +310,6 @@ extension MobileBrowserRootModel {
     func step(by count: Int) {
         guard let index = places.firstIndex(of: place), places.indices.contains(index + count) else { return }
         go(to: places[index + count])
-    }
-
-    func togglePrivateTabs() {
-        go(to: browser.isPrivateBrowsing ? .space(window.spaces.selectedSpaceID) : .privateBrowsing)
     }
 }
 
@@ -411,7 +358,7 @@ extension MobileBrowserRootModel {
 
     func showInPlace(_ tabID: UUID) {
         guard tabID != browser.shownTab?.id else { return }
-        openTab(tabID, picturing: false)
+        selectTab(tabID, picturing: false)
     }
 
     func prepareSplitCardPages() {

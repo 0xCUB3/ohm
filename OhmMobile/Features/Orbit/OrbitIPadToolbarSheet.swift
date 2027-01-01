@@ -104,7 +104,7 @@ struct OrbitIPadToolbarSheet: View {
 
     @ViewBuilder
     private func rowContent(for id: String) -> some View {
-        if let builtIn = OrbitIPadToolbarArrangement.builtIn(for: id) {
+        if let builtIn = OrbitIPadToolbarArrangement.BuiltIn(rawValue: id) {
             itemLabel(title: builtIn.title, symbol: builtIn.symbol, icon: nil)
         } else if let extID = OrbitIPadToolbarArrangement.extensionID(of: id),
             let item = enabledExtensions.first(where: { $0.id == extID })
@@ -168,7 +168,7 @@ struct OrbitIPadToolbarSheet: View {
         let current = activeItems
         for index in offsets {
             let id = current[index]
-            if let builtIn = OrbitIPadToolbarArrangement.builtIn(for: id) {
+            if let builtIn = OrbitIPadToolbarArrangement.BuiltIn(rawValue: id) {
                 arrangement.remove(builtIn)
             } else if let extID = OrbitIPadToolbarArrangement.extensionID(of: id),
                 let item = enabledExtensions.first(where: { $0.id == extID })

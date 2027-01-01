@@ -6,6 +6,12 @@ import UIKit
 struct OrbitMobileAddressSuggestions {
     // MARK: - Types
 
+    struct Offer {
+        let completion: AddressCompletion?
+        let sections: [Section]
+        let showsLibrary: Bool
+    }
+
     struct Row: Identifiable {
         let id: String
         let symbol: String
@@ -15,35 +21,14 @@ struct OrbitMobileAddressSuggestions {
         var canOpenInSplit = false
         let action: @MainActor (PaletteOpening) -> Void
 
-        init(
-            id: String,
-            symbol: String,
-            title: String,
-            subtitle: String? = nil,
-            faviconData: Data? = nil,
-            canOpenInSplit: Bool = false,
-            action: @escaping @MainActor (PaletteOpening) -> Void
-        ) {
-            self.id = id
-            self.symbol = symbol
-            self.title = title
-            self.subtitle = subtitle
-            self.faviconData = faviconData
-            self.canOpenInSplit = canOpenInSplit
-            self.action = action
-        }
-
-        init(
-            id: String,
-            symbol: String,
-            title: String,
-            subtitle: String? = nil,
-            faviconData: Data? = nil,
-            action: @escaping @MainActor () -> Void
-        ) {
-            self.init(
-                id: id, symbol: symbol, title: title, subtitle: subtitle, faviconData: faviconData,
-                canOpenInSplit: false, action: { _ in action() })
+        @MainActor @ViewBuilder var icon: some View {
+            if let faviconData, let image = OrbitFaviconCache.shared.image(for: faviconData) {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+                    .frame(width: 30, height: 30).clipShape(.rect(cornerRadius: 7))
+            } else {
+                Image(systemName: symbol).font(.callout).foregroundStyle(.secondary)
+                    .frame(width: 30, height: 30).background(.fill.tertiary, in: .rect(cornerRadius: 7))
+            }
         }
     }
 
@@ -51,6 +36,7 @@ struct OrbitMobileAddressSuggestions {
         let title: String
         let rows: [Row]
         var id: String { title }
+        var height: CGFloat { rows.reduce(40) { $0 + ($1.subtitle?.isEmpty == false ? 58 : 52) } }
     }
 
     // MARK: - Static Variables
@@ -90,6 +76,13 @@ struct OrbitMobileAddressSuggestions {
         return engine.knownCompletion(for: text, in: space, access: model.spaceAccess)
     }
 
+    var offer: Offer {
+        let completion = completion
+        return Offer(
+            completion: completion, sections: sections(with: completion),
+            showsLibrary: !isSearching && !browser.isPrivateBrowsing)
+    }
+
     func sections(with completion: AddressCompletion?) -> [Section] {
         guard !model.selectedSpaceIsLocked, isSearching else { return [] }
         if engine.site != nil {
@@ -105,7 +98,7 @@ struct OrbitMobileAddressSuggestions {
         let title = prompt.isEmpty ? String(localized: "Ask Ohm") : String(localized: "Ask “\(prompt)”")
         return Section(
             title: String(localized: "Ask"),
-            rows: [Row(id: "ask", symbol: "sparkles", title: title) { model.ask(prompt) }])
+            rows: [Row(id: "ask", symbol: "sparkles", title: title) { _ in model.ask(prompt) }])
     }
 
     private var origin: PaletteOrigin? {
@@ -161,12 +154,12 @@ struct OrbitMobileAddressSuggestions {
         }
         if let site = engine.offeredSite(completing: completion != nil) {
             suggestions.append(
-                Row(id: "site", symbol: site.kind.symbol, title: site.actionTitle) { _ = enterSite() })
+                Row(id: "site", symbol: site.kind.symbol, title: site.actionTitle) { _ in _ = enterSite() })
         }
         suggestions += guesses.prefix(Self.sectionLimit - 1).map(row(from:))
         if canAsk, !isAddress {
             suggestions.append(
-                Row(id: "ask", symbol: "sparkles", title: String(localized: "Ask “\(raw)”")) { model.ask(raw) })
+                Row(id: "ask", symbol: "sparkles", title: String(localized: "Ask “\(raw)”")) { _ in model.ask(raw) })
         }
         let namedCommands = isAddress || completion != nil ? [] : commandsNamed(by: raw)
         return [
@@ -296,6 +289,7 @@ struct OrbitMobileAddressSuggestions {
         else { return [] }
         return [
             Row(id: "find", symbol: "text.page.badge.magnifyingglass", title: String(localized: "Find “\(query)”")) {
+                _ in
                 model.findOnPage(query)
             }
         ]
@@ -303,7 +297,7 @@ struct OrbitMobileAddressSuggestions {
 
     private var commandRows: [Row] {
         func cmd(_ id: String, _ symbol: String, _ title: String, _ action: @escaping @MainActor () -> Void) -> Row {
-            Row(id: id, symbol: symbol, title: title) {
+            Row(id: id, symbol: symbol, title: title) { _ in
                 model.send(.close)
                 action()
             }
@@ -320,20 +314,21 @@ struct OrbitMobileAddressSuggestions {
                 rows.append(
                     Row(
                         id: "hide-elements", symbol: "eye.slash", title: String(localized: "Hide Elements"),
-                        action: model.hideElements))
+                        action: { _ in model.hideElements() }))
             }
         }
         rows.append(
-            Row(id: "settings", symbol: "gearshape", title: String(localized: "Settings")) { model.openSettings() })
+            Row(id: "settings", symbol: "gearshape", title: String(localized: "Settings")) { _ in model.openSettings() }
+        )
         if !model.selectedSpaceIsLocked {
             rows.append(
-                Row(id: "new-tab", symbol: "plus", title: String(localized: "New Tab")) {
+                Row(id: "new-tab", symbol: "plus", title: String(localized: "New Tab")) { _ in
                     model.openNewTabAndSearch()
                 })
         }
         if canAsk {
             rows.append(
-                Row(id: "ask", symbol: "sparkles", title: String(localized: "Ask Ohm")) {
+                Row(id: "ask", symbol: "sparkles", title: String(localized: "Ask Ohm")) { _ in
                     model.send(.typedSearch(""))
                     model.askOhm()
                 })
@@ -352,6 +347,7 @@ struct OrbitMobileAddressSuggestions {
         if let page = model.selectedPage {
             rows.append(
                 Row(id: "find", symbol: "text.page.badge.magnifyingglass", title: String(localized: "Find on Page")) {
+                    _ in
                     model.findOnPage()
                 })
             if let item = model.websiteModeItem {

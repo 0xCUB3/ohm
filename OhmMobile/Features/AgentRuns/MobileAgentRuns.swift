@@ -122,6 +122,9 @@ final class MobileAgentRuns {
     /// The one the app delegate reaches, since iOS makes the delegate before the app.
     static weak var current: MobileAgentRuns?
     static let refreshTask = "app.ohm.browser.agents"
+    fileprivate static var missingRunNotice: BrowserNotice {
+        .failure(String(localized: "Couldn’t open this chat. Check your Mac and try again."))
+    }
 
     // MARK: - Variables
 
@@ -143,6 +146,8 @@ final class MobileAgentRuns {
     /// Tracks runs seen over DeviceLink so transitions fire local notifications even without an iCloud push.
     private var bell = AgentBell()
     private var isOnScreen = false
+    /// The windows in front that say themselves what a run asks.
+    private var askingWindows: Set<UUID> = []
     private var following: Task<Void, Never>?
     private var showing: Task<Void, Never>?
     /// What is on screen now, in whichever of its places.
@@ -460,6 +465,18 @@ final class MobileAgentRuns {
         return ask.isViewedOnScreen(chat.id)
     }
 
+    /// Whether a window asks what the run asks, in its lip or banner, so that iOS needn't as well.
+    func isAsking(_ run: AgentRun) -> Bool {
+        guard isOnScreen, !askingWindows.isEmpty, let question = run.question, let ask,
+            let chat = ask.chat(for: run.destination, allowingParent: false), let approval = chat.pendingApproval
+        else { return false }
+        return approval.id == question.id && VersoRequest(approval, of: chat.id, in: ask) != nil
+    }
+
+    func setAsks(_ asks: Bool, in windowID: UUID) {
+        if asks { askingWindows.insert(windowID) } else { askingWindows.remove(windowID) }
+    }
+
     func open(_ target: AgentNotificationDestination) async {
         guard OhmAIFeatures.shared.isEnabled else { return }
         markEngaged(target.sessionID)
@@ -479,15 +496,21 @@ final class MobileAgentRuns {
         let ask = ohm.activate().ask
         let target = ask.notificationDestination
         await syncChat(chatID, on: macID, in: ask)
-        guard OhmAIFeatures.shared.isEnabled, target == ask.notificationDestination else { return }
+        guard OhmAIFeatures.shared.isEnabled, target == ask.notificationDestination, ask.requestedRun == nil else {
+            return
+        }
         if let target {
-            guard target.sessionID == chatID, target.hostDeviceID == macID, ask.chat(for: target) == nil else { return }
+            guard target.sessionID == chatID, target.hostDeviceID == macID else { return }
+            // A subagent that never came is seen to in the run that gave it its work.
+            if let parent = target.parentSessionID, ask.chat(for: target) != nil {
+                ask.notificationDestination = .init(hostDeviceID: target.hostDeviceID, sessionID: parent)
+                return
+            }
         } else {
-            guard ask.requestedChatID == chatID, ask.chat(of: chatID) == nil else { return }
+            guard ask.requestedChatID == chatID else { return }
         }
         ask.clearRequestedChat()
-        BrowserNoticeCenter.shared.post(
-            .failure(String(localized: "Couldn’t open this chat. Check your Mac and try again.")))
+        BrowserNoticeCenter.shared.post(Self.missingRunNotice)
     }
 
     /// Gives the person's answer to the run's Mac, by iCloud when it can't be reached. One neither can take is said.
@@ -501,8 +524,9 @@ final class MobileAgentRuns {
         }
         let backgroundTask = MobileBackgroundTask(named: "Answer agent question")
         defer { backgroundTask.end() }
-        let bridge = ohm.activate().deviceLink.bridge
-        var isDelivered = await ohm.activate().ask.answer(question.id, isAllowed: isAllowed, on: run.macID)
+        let intelligence = ohm.activate()
+        let bridge = intelligence.deviceLink.bridge
+        var isDelivered = await intelligence.ask.answer(question.id, isAllowed: isAllowed, on: run.macID)
         if !isDelivered, usesCloud(), let cloud, let answer = await bridge.sign(question.id, isAllowed: isAllowed) {
             isDelivered = (try? await cloud.send(answer)) != nil
         }
@@ -524,33 +548,24 @@ final class MobileAgentRuns {
         let backgroundTask = MobileBackgroundTask(named: "Send agent reply")
         defer { backgroundTask.end() }
         let ask = ohm.activate().ask
-        let action = ChatAction.reply
-        let failureID = "\(run.deliveryID)/\(action.failureSuffix)"
-        guard let chat = await prepareChat(for: run, in: ask, action: action) else { return }
+        guard let chat = await prepareChat(for: run, in: ask, action: .reply) else { return }
+        func failed() async {
+            await notifyFailure(
+                for: run, identifier: "\(run.deliveryID)/\(ChatAction.reply.failureSuffix)",
+                body: String(localized: "\(macLabel(for: run)) didn’t get your reply. Open Ohm to try again."))
+        }
         let previousTurnID = chat.turns.last?.id
         ask.send(trimmed, in: chat.id)
         guard let sentTurn = ask.threadMetadata(chat.id)?.turns.last, sentTurn.id != previousTurnID else {
-            await notifyFailure(
-                for: run,
-                identifier: failureID,
-                body: String(localized: "\(macLabel(for: run)) didn’t get your reply. Open Ohm to try again."))
-            return
+            return await failed()
         }
         // Wait briefly so immediate dispatch failures surface instead of marking a dropped reply delivered.
         for _ in 0..<25 {
             guard let state = ask.threadMetadata(chat.id)?.turns.first(where: { $0.id == sentTurn.id })?.state else {
                 break
             }
-            if state != .running {
-                if state.failureMessage != nil || state == .stopped {
-                    await notifyFailure(
-                        for: run,
-                        identifier: failureID,
-                        body: String(localized: "\(macLabel(for: run)) didn’t get your reply. Open Ohm to try again."))
-                    return
-                }
-                break
-            }
+            if state.failureMessage != nil || state == .stopped { return await failed() }
+            if state != .running { break }
             try? await Task.sleep(for: .milliseconds(100))
         }
         replies.answer(run)
@@ -680,5 +695,61 @@ final class MobileAgentRuns {
             run?.macName = mac.name
             return run
         }
+    }
+}
+
+// MARK: - Requested Run
+
+extension AskSessionStore {
+    /// The run a notification, the Live Activity or a link names, once it is here. What they carry is the ID its Mac
+    /// gave it, which is never the run's own.
+    var requestedRun: BrowserAskThread? {
+        if let notificationDestination { return chat(for: notificationDestination, allowingParent: false) }
+        return requestedChatID.flatMap(chat).flatMap { $0.isArchived ? nil : $0 }
+    }
+}
+
+/// Opens the run asked for from outside the window over whatever the window shows. The tab under it stays as it is, so
+/// ↺ Page leads back to what the person was reading.
+extension MobileBrowserRootModel {
+    // MARK: - Variables
+
+    /// The requested run and each locked Space in its way, while this window is the one to open it.
+    var requestedRun: [UUID]? {
+        guard OhmAIFeatures.shared.isEnabled, isSceneActive, hasPreparedBrowser, !browser.isPrivateBrowsing,
+            let ask = askStore, let run = ask.requestedRun
+        else { return nil }
+        return [run.id] + ask.lockedSpaces(of: run)
+    }
+
+    // MARK: - Actions
+
+    /// Opens the requested run, or shows the lock of a Space it touches, which the person opens or leaves. Answers the
+    /// Space to come back to after that lock, which the next call takes as `origin`.
+    func openRequestedRun(from origin: UUID? = nil) -> UUID? {
+        guard let ask = askStore, let run = ask.requestedRun else { return nil }
+        // Asking who the person is takes the window out of front for a moment.
+        guard requestedRun != nil else { return origin }
+        if let live = ask.liveSession, ask.takeover.isShowing(live, in: browser.windowID) { ask.dismiss(live) }
+        send(.close)
+        if let locked = ask.lockedSpaces(of: run).first {
+            let origin = origin ?? (selectedSpaceIsLocked ? locked : shownSpaceID)
+            if shownSpaceID != locked { selectSpace(locked) }
+            return origin
+        }
+        ask.clearRequestedChat()
+        if let origin, origin != shownSpaceID { selectSpace(origin) }
+        // No run shows over a locked Space, even one that has nothing to do with it.
+        if selectedSpaceIsLocked, let own = ask.spaceID(of: run) { selectSpace(own) }
+        go(.chat(run.id))
+        if stage != .chat(run.id) { pages.notices.show(MobileAgentRuns.missingRunNotice) }
+        return nil
+    }
+
+    /// Calls off a run that is still on its way from its Mac, once the person leaves `stage`. Nil is the launch, which
+    /// moves the window by itself.
+    func callOffRun(after stage: VersoStage?) {
+        guard stage != nil, isSceneActive, let ask = askStore, ask.requestedRun == nil else { return }
+        ask.clearRequestedChat()
     }
 }
