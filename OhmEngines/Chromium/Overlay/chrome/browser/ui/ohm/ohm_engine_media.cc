@@ -58,9 +58,10 @@ constexpr int kArtworkMinimumPixels = 0;
 // How long what a page names waits for the player it belongs to. A preview's
 // muted player loads its media well within it.
 constexpr base::TimeDelta kHold = base::Seconds(2);
-// How long after its page hides a video that still played then may float,
-// for the entry that follows the page leaving the screen.
-constexpr base::TimeDelta kHiddenDepartureWindow = base::Seconds(1);
+// How long after its page hides a video that still played then counts as
+// playing and may float, for the entry that follows the page leaving the
+// screen.
+constexpr base::TimeDelta kDepartureWindow = base::Seconds(1);
 
 std::optional<std::string> Text(const std::u16string& value) {
   return value.empty() ? std::nullopt : std::optional<std::string>(base::UTF16ToUTF8(value));
@@ -325,7 +326,7 @@ PageMedia::~PageMedia() = default;
 engine::PageMediaActivity PageMedia::Activity() const {
   using engine::PageMediaActivity;
   PageMediaActivity activity = PageMediaActivity::kNone;
-  if (played_before_hidden_ || !playing_videos_.empty() || last_playing_ || contents_->IsCurrentlyAudible() ||
+  if (departure_.IsRunning() || !playing_videos_.empty() || last_playing_ || contents_->IsCurrentlyAudible() ||
       contents_->GetCurrentlyPlayingVideoCount() > 0) {
     activity = activity | PageMediaActivity::kPlaying;
   }
@@ -427,8 +428,8 @@ void PageMedia::DocumentChanged() {
   seen_active_ = false;
   last_playing_ = false;
   playing_videos_.clear();
-  played_before_hidden_ = false;
   last_started_video_.reset();
+  departure_.Stop();
   videos_before_hidden_.clear();
   hold_.Stop();
   previewed_.reset();
@@ -447,13 +448,20 @@ void PageMedia::AddressChanged() {
   }
 }
 
+// The engine pauses a muted video as its page hides, before the entry that
+// follows, so those pauses don't end the departure; its window does.
 void PageMedia::VisibilityChanged(bool visible) {
-  played_before_hidden_ = !visible && !playing_videos_.empty();
+  departure_.Stop();
   videos_before_hidden_.clear();
-  if (!visible) {
+  if (!visible && !playing_videos_.empty()) {
     videos_before_hidden_ = PlayingVideos();
-    hidden_at_ = base::TimeTicks::Now();
+    departure_.Start(FROM_HERE, kDepartureWindow, base::BindOnce(&PageMedia::Departed, base::Unretained(this)));
   }
+}
+
+void PageMedia::Departed() {
+  videos_before_hidden_.clear();
+  changed_.Run();
 }
 
 std::vector<content::MediaPlayerId> PageMedia::PlayingVideos() const {
@@ -531,7 +539,7 @@ bool PageMedia::EnterPictureInPicture(bool includes_muted) {
   // left the screen float for an entry that follows that departure; one the
   // page paused since stays.
   std::vector<content::MediaPlayerId> videos = PlayingVideos();
-  if (videos.empty() && base::TimeTicks::Now() - hidden_at_ < kHiddenDepartureWindow) {
+  if (videos.empty() && departure_.IsRunning()) {
     videos = videos_before_hidden_;
   }
   // The first its page allows floats.

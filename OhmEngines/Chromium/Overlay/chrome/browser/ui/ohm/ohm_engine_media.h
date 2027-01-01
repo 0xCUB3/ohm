@@ -11,7 +11,6 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ui/ohm/ohm_engine_contract.h"
 #include "content/public/browser/media_player_id.h"
@@ -59,7 +58,7 @@ class PageMedia final : public media_session::mojom::MediaSessionObserver {
   ~PageMedia() override;
 
   // What the page runs now. A video that was playing when the page left the
-  // screen still counts as playing.
+  // screen counts as playing for a moment after, so it can still float.
   engine::PageMediaActivity Activity() const;
 
   // A player started, stopped, loaded its media or gained or lost sound.
@@ -119,6 +118,9 @@ class PageMedia final : public media_session::mojom::MediaSessionObserver {
   void MediaSessionPositionChanged(const std::optional<media_session::MediaPosition>& position) override;
 
  private:
+  // The page left the screen long enough ago that what played then no longer
+  // counts.
+  void Departed();
   // Presents the session as Ohm shows it, once Ohm issued its document.
   void Publish();
   // The page named media; it waits for the player it belongs to.
@@ -179,12 +181,12 @@ class PageMedia final : public media_session::mojom::MediaSessionObserver {
   // The players the page muted. A muted player stays in the session, while
   // muting the tab takes its players out.
   std::set<content::MediaPlayerId> muted_;
-  bool played_before_hidden_ = false;
   // The video player that started playing last, and the ones that still played
-  // as the page left the screen, in the order they float.
+  // as the page left the screen, in the order they float. Those last until
+  // `departure_`, which runs only when there are any, fires.
   std::optional<content::MediaPlayerId> last_started_video_;
   std::vector<content::MediaPlayerId> videos_before_hidden_;
-  base::TimeTicks hidden_at_;
+  base::OneShotTimer departure_;
   // The page left Picture in Picture in the task running now.
   bool leaving_picture_in_picture_ = false;
   // How many captures share the page as a tab now.

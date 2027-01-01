@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "chromium-memory-overhead",
+      "category": "improved",
+      "platforms": ["mac", "windows", "linux"],
+      "message": "Chromium pages use less memory: nothing runs for features Ohm doesn’t show, closing the last page frees memory sooner, and a background tab that only played a muted preview can unload again."
+    }
+  ]
+}
