@@ -189,6 +189,37 @@ struct OhmVaultTests {
         }
     }
 
+    /// Sites that follow WebAuthn's limited verification compare these bytes without parsing them.
+    @Test("Signed client data keeps WebAuthn's own key order and escaping, for a page and for a frame in another site")
+    func clientDataBytes() async throws {
+        let store = InMemoryVaultPasskeyStore()
+        let spaceID = UUID()
+        await store.savePasskey(
+            VaultPasskeyRecord(
+                metadata: VaultPasskeyMetadata(
+                    spaceID: spaceID, credentialID: Data([1]), rpId: "apple.com", userHandle: Data([2]),
+                    userName: "alice", userDisplayName: "Alice"),
+                privateKeyData: P256.Signing.PrivateKey().derRepresentation))
+        let authenticator = OhmVirtualPasskeyAuthenticator(store: store)
+        let start = #"{"type":"webauthn.get","challenge":"-_8","origin":"https://idmsa.apple.com","crossOrigin":"#
+        let expected: [(topOrigin: String?, json: String)] = [
+            (nil, start + "false}"),
+            ("https://www.icloud.com/", start + #"true,"topOrigin":"https://www.icloud.com"}"#),
+        ]
+        for (topOrigin, json) in expected {
+            let signed = try await authenticator.assert(
+                rpId: "apple.com", tabOrigin: "https://idmsa.apple.com", challenge: Data([0xfb, 0xff]),
+                topOrigin: topOrigin,
+                context: VirtualAuthenticatorContext(
+                    spaceID: spaceID, spaceDefaultPolicy: .ask, requestConfirmation: { _, _ in true }))
+            #expect(String(decoding: signed.clientDataJSON, as: UTF8.self) == json)
+        }
+        let escaped = WebAuthnClientData(type: "webauthn.create", challenge: Data(), origin: "a\"b\\c\u{1f}/é")
+        #expect(
+            String(decoding: escaped.json, as: UTF8.self)
+                == #"{"type":"webauthn.create","challenge":"","origin":"a\"b\\c\u001f/é","crossOrigin":false}"#)
+    }
+
     // MARK: - 4. Virtual Passkey Authenticator: P-256 Verification, signCount, Policies & Private Space Block
 
     @Test(

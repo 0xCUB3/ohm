@@ -58,7 +58,9 @@ extension BrowserPage {
         return answer?.json == "true"
     }
 
-    func explain(_ refusal: PasskeyRefusal, to site: String) async {
+    func explain(
+        _ refusal: PasskeyRefusal, to site: String, in document: Int, dismissal: BrowserPromptDismissal
+    ) async {
         if let window = nativeView.window, window.isVisible && !window.isMiniaturized {
             var (message, remedies) = (refusal.message, [PasskeyRemedy]())
             if refusal.isAnsweredElsewhere, await canMoveForPasskeys() {
@@ -69,7 +71,7 @@ extension BrowserPage {
                 )
                 remedies.append(
                     PasskeyRemedy(title: String(localized: "Use Phone or Security Key…")) { [weak self] in
-                        Task { await self?.move(to: .chromium) }
+                        Task { await self?.move(to: .chromium, from: document) }
                     })
             }
             if refusal.offersImport {
@@ -78,8 +80,10 @@ extension BrowserPage {
                         if let self { Self.importPasskeys?(self) }
                     })
             }
-            await dialogPresenter.presentPasskeyRefusal(
-                refusal, site: site, message: message, remedies: remedies, on: window)?.take()
+            let remedy = await dialogPresenter.presentPasskeyRefusal(
+                refusal, site: site, message: message, remedies: remedies, on: window, dismissal: dismissal)
+            // The page can change between the person's choice and its question closing.
+            if takesPasskeyAnswers(for: document) { remedy?.take() }
             return
         }
         BrowserNoticeCenter.shared.post(.info("\(refusal.title(site)) \(refusal.message)"))

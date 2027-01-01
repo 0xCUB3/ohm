@@ -37,7 +37,9 @@ extension MobileBrowserPage {
             dismissal: dismissal, in: window)
     }
 
-    func explain(_ refusal: PasskeyRefusal, to site: String) async {
+    func explain(
+        _ refusal: PasskeyRefusal, to site: String, in document: Int, dismissal: BrowserPromptDismissal
+    ) async {
         var choices = [
             MobileBrowserDialogPresenter.Choice(title: String(localized: PromptLabel.cancel.text), style: .cancel) {
                 _ in false
@@ -47,7 +49,8 @@ extension MobileBrowserPage {
             choices.append(.init(title: String(localized: "Import Passkey…")) { _ in true })
         }
         let imports = await MobileBrowserDialogPresenter.ask(
-            refusal.title(site), message: refusal.message, choices: choices, otherwise: false)
-        if imports { host?.openPasswords?() }
+            refusal.title(site), message: refusal.message, choices: choices, otherwise: false,
+            dismissal: dismissal)
+        if imports, takesPasskeyAnswers(for: document) { host?.openPasswords?() }
     }
 }

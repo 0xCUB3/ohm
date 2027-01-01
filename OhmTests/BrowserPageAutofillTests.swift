@@ -425,6 +425,45 @@ final class BrowserPageAutofillTests: XCTestCase {
         XCTAssertEqual(asker.asked, 1)
     }
 
+    /// What the person answers when Ohm has no passkey moves only the document that asked to Chromium. The question
+    /// closes once that document is gone or its Space locks.
+    func testOnlyTheDocumentThatAskedGoesOnInChromium() async throws {
+        browser.core.engines.register(IdleChromiumBinding(), isDefault: false)
+        let window = showPage()
+        defer { window.close() }
+        func ask() async throws -> NSWindow {
+            _ = try await page.webView.evaluateJavaScript(
+                "navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32) } }).catch(() => {}); 0")
+            try await waitUntil { window.attachedSheet != nil }
+            return try XCTUnwrap(window.attachedSheet)
+        }
+
+        try await load(Self.site)
+        _ = try await ask()
+        try await load(Self.site)
+        try await waitUntil { window.attachedSheet == nil }
+
+        _ = try await ask()
+        spaceAccess.lock(page.spaceID)
+        try await waitUntil { window.attachedSheet == nil }
+        unlock()
+
+        // The choice lands in the same turn as another document, before the question can close.
+        try await load(Self.site)
+        let late = try await ask()
+        page.committedNavigationCount += 1
+        window.endSheet(late, returnCode: .alertFirstButtonReturn)
+        try await waitUntil { window.attachedSheet == nil }
+        let moved = await page.move(to: .chromium, from: page.committedNavigationCount - 1)
+        XCTAssertFalse(moved)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(page.corePage.state?.engine, .webKit)
+
+        try await load(Self.site)
+        window.endSheet(try await ask(), returnCode: .alertFirstButtonReturn)
+        try await waitUntil { self.page.corePage.state?.engine == .chromium }
+    }
+
     /// An agent's click can have the page ask, which the policy over agents then answers: never, unless the
     /// person let them.
     func testAPageAnAgentClickedGetsNoPasskey() async throws {

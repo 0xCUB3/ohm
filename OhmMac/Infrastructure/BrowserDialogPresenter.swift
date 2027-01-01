@@ -116,14 +116,15 @@ final class BrowserDialogPresenter {
     // MARK: - Actions - Passkeys
 
     func presentPasskeyRefusal(
-        _ refusal: PasskeyRefusal, site: String, message: String, remedies: [PasskeyRemedy], on window: NSWindow
+        _ refusal: PasskeyRefusal, site: String, message: String, remedies: [PasskeyRemedy], on window: NSWindow,
+        dismissal: BrowserPromptDismissal
     ) async -> PasskeyRemedy? {
         let alert = makeAlert(
             title: refusal.title(site), message: message, style: .warning,
             buttons: remedies.map(\.title) + [String(localized: PromptLabel.cancel.text)])
         alert.icon = Self.passkeyIcon
         alert.buttons.last?.keyEquivalent = "\u{1b}"
-        let response = await run(alert, on: window)
+        let response = await run(alert, on: window, dismissal: dismissal)
         let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
         return remedies.indices.contains(index) ? remedies[index] : nil
     }

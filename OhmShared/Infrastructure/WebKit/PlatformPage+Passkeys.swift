@@ -243,20 +243,25 @@ extension BrowserPlatformPage {
 
     private var isLockedForPasskeys: Bool { isPrivateBrowsing || isSpaceLockedForVault }
 
+    /// Whether the page still shows `document`, in a Space that isn't locked, so that what the person answers to a
+    /// question about its passkeys may still be done.
+    func takesPasskeyAnswers(for document: Int) -> Bool {
+        committedNavigationCount == document && !isLockedForPasskeys
+    }
+
     /// Has the person pick one of `passkeys`, last used first, while they look at the page. The question closes
     /// by itself, as cancelled, once `document` is gone or its Space locks.
     private func choosePasskey(from passkeys: [VaultPasskeyMetadata], for site: String, in document: Int) async -> UUID?
     {
-        guard committedNavigationCount == document, !isLockedForPasskeys, isSeen else { return nil }
+        guard takesPasskeyAnswers(for: document), isSeen else { return nil }
         let dismissal = BrowserPromptDismissal()
         dismissOnceGone(dismissal, document: document)
-        guard !dismissal.isDismissed else { return nil }
         return await choosePasskey(among: passkeys.map(PasskeyAccount.init), for: site, dismissal: dismissal)
     }
 
     private func dismissOnceGone(_ dismissal: BrowserPromptDismissal, document: Int) {
         let isGone = withObservationTracking {
-            committedNavigationCount != document || isLockedForPasskeys
+            !takesPasskeyAnswers(for: document)
         } onChange: { [weak self, weak dismissal] in
             Task { @MainActor in
                 guard let dismissal else { return }
@@ -268,14 +273,17 @@ extension BrowserPlatformPage {
 
     /// Says why a page's request went unanswered, while the person looks at
     /// the page. A page gets one such question by itself, and more only as
-    /// the person asks for them.
+    /// the person asks for them. The question closes by itself once `document`
+    /// is gone or its Space locks.
     private func explainPasskeyRefusal(of request: [String: Any], in document: Int) async {
         guard request["mediation"] as? String != "silent", request["mediation"] as? String != "conditional",
             request["isActivated"] as? Bool == true || explainedPasskeyDocument != document,
-            let site = request["rpId"] as? String, isSeen
+            let site = request["rpId"] as? String, takesPasskeyAnswers(for: document), isSeen
         else { return }
         explainedPasskeyDocument = document
-        await explain(PasskeyRefusal(request), to: site)
+        let dismissal = BrowserPromptDismissal()
+        dismissOnceGone(dismissal, document: document)
+        await explain(PasskeyRefusal(request), to: site, in: document, dismissal: dismissal)
     }
 
     private func answerPasskeyRequest(

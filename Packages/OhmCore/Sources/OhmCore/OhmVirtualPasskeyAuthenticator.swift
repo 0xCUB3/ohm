@@ -307,12 +307,12 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
                 lockedWhileQueued = true
                 throw OhmVaultError.lockedSpaceBlocked
             }
-            let clientDataJSON = try Self.makeClientDataJSON(
+            let clientDataJSON = WebAuthnClientData(
                 type: "webauthn.get",
                 challenge: challenge,
                 origin: Self.canonicalOriginString(tabOrigin),
                 topOrigin: topOrigin.map(Self.canonicalOriginString)
-            )
+            ).json
             let assertion = try record.assertion(
                 clientDataHash: Data(SHA256.hash(data: clientDataJSON)), userVerified: userVerified,
                 isBackedUp: await store.isBackedUp(recordID))
@@ -386,11 +386,11 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             userVerified = true
         }
 
-        let clientDataJSON = try Self.makeClientDataJSON(
+        let clientDataJSON = WebAuthnClientData(
             type: "webauthn.create",
             challenge: challenge,
             origin: Self.canonicalOriginString(tabOrigin)
-        )
+        ).json
         let record = try VaultPasskeyRecord.make(
             rpId: rpId, userHandle: userHandle, userName: userName, userDisplayName: userDisplayName,
             spaceID: context.spaceID, agentPolicy: policy)
@@ -525,28 +525,6 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             return "\(scheme)://\(formattedHost):\(port)"
         }
         return "\(scheme)://\(formattedHost)"
-    }
-
-    private static func makeClientDataJSON(
-        type: String, challenge: Data, origin: String, topOrigin: String? = nil
-    ) throws -> Data {
-        struct ClientData: Encodable {
-            let type: String
-            let challenge: String
-            let origin: String
-            let crossOrigin: Bool
-            let topOrigin: String?
-        }
-        let payload = ClientData(
-            type: type,
-            challenge: VaultBase64URL.encode(challenge),
-            origin: origin,
-            crossOrigin: topOrigin != nil,
-            topOrigin: topOrigin
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
-        return try encoder.encode(payload)
     }
 }
 
