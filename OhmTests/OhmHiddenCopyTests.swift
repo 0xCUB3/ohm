@@ -144,6 +144,11 @@ final class OhmHiddenCopyTests: XCTestCase {
 
     func testNothingOpensForAConnectionThatIsOver() async throws {
         let fixture = try Fixture()
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(AgentTabLifetime.immediately.rawValue, forKey: AgentTabLifetime.storageKey)
+        fixture.application.agentTabCleanup = AgentTabCleanup(application: fixture.application, defaults: defaults)
         let bridge = OhmOhmBrowserBridge(application: fixture.application)
         let server = try await Server(html: "<main><p>Too late.</p></main>")
         defer { server.listener.cancel() }
@@ -151,8 +156,7 @@ final class OhmHiddenCopyTests: XCTestCase {
         // One is still loading as the connection ends, and one is asked for after.
         async let loading = bridge.openTab(url: server.url, background: true)
         await Task.yield()
-        bridge.release()
-        bridge.closeOwnTabs()
+        bridge.endConnection()
         _ = try? await loading
         _ = try? await bridge.openTab(url: server.url, background: true)
         _ = try? await bridge.openHiddenCopy(of: server.url, like: nil)

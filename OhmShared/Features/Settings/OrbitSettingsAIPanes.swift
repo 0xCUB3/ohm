@@ -43,6 +43,8 @@ struct OrbitAIMemorySettingsPane: View {
         @AppStorage("ohm.ask.notifiesOnlyWhenNeeded") private var notifiesOnlyWhenNeeded = false
         @AppStorage("ohm.ask.completionSound") private var completionSound = false
         @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
+        @AppStorage(AgentTabLifetime.storageKey, store: AgentTabLifetime.defaults)
+        private var agentTabLifetime = AgentTabLifetime.standard
         @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
         @AppStorage(AskCompactionLimit.storageKey) private var compactTokens = 0
         @AppStorage(AskSessionStore.autoOffloadDefaultsKey) private var autoOffloadWhenBusy = false
@@ -172,6 +174,13 @@ struct OrbitAIMemorySettingsPane: View {
                     ) {
                         permissionRows(macs)
                         if macs.scope == .thisMac {
+                            OrbitSettingsPopUp(
+                                AgentTerminology.shared.clankerMode
+                                    ? "Close clanker tabs after" : "Close agent tabs after",
+                                selection: $agentTabLifetime
+                            ) {
+                                ForEach(AgentTabLifetime.all, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                            }.orbitSettingsGroup()
                             OrbitConnectedAgentsRows(failure: ohm?.commandLineFailure)
                         }
                         managementRows(macs)

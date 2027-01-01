@@ -1069,6 +1069,32 @@ final class WebKitAgentStageTests: XCTestCase {
         XCTAssertFalse(bridge.hasRenderingHold(for: tabID))
     }
 
+    func testDisconnectingAnExternalAgentKeepsTheLocalPagesErrorWatch() async throws {
+        let app = try BrowserMacApplication()
+        app.ohm.activate()
+        let server = try await OhmHiddenCopyTests.Server(html: "<p>Local</p>")
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let tabID = try XCTUnwrap(app.browser.openNewTab(url: server.url, in: space.id, selecting: true))
+        let bridge = OhmOhmBrowserBridge(application: app, agentClient: "ohm-cli")
+        let page = try bridge.page(tabID)
+        try await waitUntil("the local page to load") { page.committedNavigationCount == 1 && !page.live.isLoading }
+        func fail(_ message: String) async throws {
+            _ = try await page.webView.evaluateJavaScript("setTimeout(() => { throw new Error('\(message)') }); 1")
+        }
+        try await fail("before-disconnect")
+        try await waitUntil("the first error to reach the console") {
+            page.enginePage.console(after: 0).messages.contains { $0.text.contains("before-disconnect") }
+        }
+        bridge.endConnection()
+        try await fail("after-disconnect")
+        try await waitUntil("Ask to report the new error") {
+            page.devErrorSummary()?.details.contains { $0.contains("after-disconnect") } == true
+        }
+        let summary = try XCTUnwrap(page.devErrorSummary())
+        XCTAssertTrue(summary.details.contains { $0.contains("before-disconnect") })
+    }
+
     func testALocalPagesWatchKeepsToItsDocumentAndEndsWhenThePageLeaves() async throws {
         let app = try BrowserMacApplication()
         // Local dev pages are watched for Ask alone.
