@@ -45,7 +45,7 @@ struct OrbitAskComposerView: View {
     /// What Quick Look may show of the draft, which it follows.
     private struct PreviewedDraft: Equatable {
         let chatID: UUID?
-        let isShown: Bool
+        let isVisible: Bool
         let files: [BrowserAskAttachment]
     }
 
@@ -189,8 +189,8 @@ struct OrbitAskComposerView: View {
     var isVisible: Bool = true
     /// Whether the window is out of sight, as when it is minimized, covered or on another desktop.
     var isWindowHidden = false
-    /// Whether the chat list is open over the chat.
-    var showsThreadList = false
+    /// Counts the times the chat list opened over the chat, which puts the draft's preview away.
+    var threadListOpenings = 0
     let readingWidth: CGFloat
     var presentsCommandListBelow: Bool = false
     let focusRequest: Int
@@ -576,12 +576,11 @@ struct OrbitAskComposerView: View {
         .onChange(of: [folder, resolvedModelSelection.providerID, "\(ask.permissions)"]) { _, _ in
             if isComposerFocused { scheduleComposerPrewarm() }
         }
-        .onChange(
-            of: PreviewedDraft(chatID: chatID, isShown: isVisible && !showsThreadList, files: attachments)
-        ) { old, new in
-            let isSameDraft = old.chatID == new.chatID && new.isShown
+        .onChange(of: PreviewedDraft(chatID: chatID, isVisible: isVisible, files: attachments)) { old, new in
+            let isSameDraft = old.chatID == new.chatID && new.isVisible
             quickLookPreview?.refresh(isSameDraft ? new.files.compactMap(previewURL) : [], tag: quickLookTag)
         }
+        .onChange(of: threadListOpenings) { quickLookPreview?.refresh([], tag: quickLookTag) }
         .onDisappear {
             quickLookPreview?.refresh([], tag: quickLookTag)
             if isDictatingHere { dictation.cancel() }

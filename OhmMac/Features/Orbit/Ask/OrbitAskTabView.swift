@@ -799,7 +799,7 @@ private struct OrbitAskTabContent: View, Equatable {
         OrbitAskComposerView(
             ask: ask, quoting: quoting, model: model, thread: thread, isFullTab: !isDrawer,
             isVisible: !isDrawer || isDrawerPresented, isWindowHidden: windowHidden || isMacAsleep,
-            showsThreadList: header.showsThreadList, readingWidth: isDrawer ? .infinity : Self.readingWidth,
+            threadListOpenings: header.threadListOpenings, readingWidth: isDrawer ? .infinity : Self.readingWidth,
             presentsCommandListBelow: presentsCommandListBelow, focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused, onEditFolder: { chats.editedFolder = $0 },
             onOpenSettings: onOpenSettings, onCloseDrawer: onCloseDrawer, chatID: thread?.id ?? spaceID,
@@ -1198,6 +1198,7 @@ private struct OrbitAskTabContent: View, Equatable {
 
     private func threadPopover(selected: UUID?) -> some View {
         threadList(.popover, selected: selected).frame(width: 320, height: 360)
+            .onAppear { header.threadListOpenings += 1 }
     }
 
     private func threadList(_ place: OrbitAskThreadSidebar.Place, selected: UUID?) -> some View {
