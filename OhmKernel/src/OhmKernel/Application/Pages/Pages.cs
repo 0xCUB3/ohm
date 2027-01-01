@@ -247,10 +247,13 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
 
     /// A transient page starts on its source's engine. A new tab follows its
     /// site's choice first, except when it continues the source's sign-in.
-    internal Engine? Opening(SpaceState space, TabState? tab, Page? opener) {
-        if (opener is null) return Chosen(space, tab) ?? engines.Default;
-        if (tab is null || opener.SignIn.Stage != SignInStage.None) return opener.Engine;
-        return Chosen(space, tab) ?? LinkEngine(opener);
+    internal (Engine? Engine, SignInWatch? SignIn) Opening(SpaceState space, TabState? tab, Page? opener) {
+        var chosen = Chosen(space, tab);
+        if (opener is null) return (chosen ?? engines.Default, null);
+        if (tab is null) return (opener.Engine, null);
+        if (opener.SignIn.Stage != SignInStage.None && (chosen is null || opener.SignIn.ContinuesAt(tab.Url)))
+            return (opener.Engine, opener.SignIn);
+        return (chosen ?? LinkEngine(opener), null);
     }
 
     /// The fallback for a link with no site choice. Private windows follow
@@ -300,13 +303,12 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
 
     /// A link can already be loading on its source's engine when the adapter
     /// learns it has no opener. Apply the same fallback as a new tab, including
-    /// on redirects, without moving other pages when the default changes.
+    /// on its opening redirects. Later navigations follow site rules alone.
     internal Engine? Destined(Page page, SpaceState space, string url) {
         if (page.KeepsEngine(url) || new WebAddress(url).Origin is not { } origin) return null;
         if (page.StaysWithOpener && (page.SignIn.Stage != SignInStage.None || page.Transient?.PresentsOwnPopups == true)) return null;
         var chosen = Chosen(space, origin);
-        if (chosen is null && page.OpenedByPage && !page.StaysWithOpener && page.TabId is not null
-            && page.SignIn.Stage == SignInStage.None)
+        if (chosen is null && page.OpeningLink == Page.LinkOpening.Detached && page.SignIn.Stage == SignInStage.None)
             chosen = LinkEngine(page);
         return ReferenceEquals(chosen, page.Engine) ? null : chosen;
     }

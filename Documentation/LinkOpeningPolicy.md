@@ -32,7 +32,10 @@ opener identity, writable blank windows, request bodies and the source profile
 survive. A link opened in a new tab or split uses the destination site's
 engine choice, then the default engine. **Open links in new tabs using the
 same engine** in Advanced settings changes that fallback to the source tab's
-engine. A Peek starts on its source's engine.
+engine. This fallback applies through the opening redirects and ends when the
+first document other than `about:blank` commits. Typing an address or manually
+switching engines also ends it. Later navigations keep the tab's current
+engine unless a website rule applies. A Peek starts on its source's engine.
 
 A plain `target=_blank` link follows the same rule once the engine confirms
 the tab has no live opener. Quick Windows, tabs with a live `window.opener`

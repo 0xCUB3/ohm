@@ -100,12 +100,11 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
         }
         // Every page the engine offers was opened by software, a page or an
         // extension, never by the person, so it may close itself as it would
-        // in any browser. Only an ordinary tab can turn out to be a link
-        // without a live opener. A sign-in keeps its source's engine.
+        // in any browser. A tab, including an agent's, can turn out to be
+        // a link without a live opener. A sign-in keeps its source's engine.
         var page = new Page(pages.Ids.Next(), engine, space.ProfileId, workspaceId, space.Id, tabId, windowId, transient: null,
-            openedByPage: true, openerTabId: source?.TabId, signIn: source?.SignIn) {
-            MayDetachFromOpener = SpaceId is null && agentId is null && source?.SignIn.Stage == SignInStage.None
-        };
+            openedByPage: true, openerTabId: source?.TabId, signIn: source?.SignIn,
+            offeredLink: SpaceId is null && source?.SignIn.Stage == SignInStage.None);
         pages.Add(page);
         turn.Changes.Publish(new PageOpened(page.State));
         turn.Changes.Publish(new OfferedPageAdopted(page.Id, workspaceId, windowId, space.Id, tabId,

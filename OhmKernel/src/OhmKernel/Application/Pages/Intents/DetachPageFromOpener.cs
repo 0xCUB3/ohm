@@ -11,13 +11,15 @@ public sealed record DetachPageFromOpener(Guid PageId) : PageIntent {
     #region Actions - Pages
 
     internal override void Apply(Pages pages, PageTurn turn) {
-        if (pages.Hosted(PageId) is not { MayDetachFromOpener: true, StaysWithOpener: true, SignIn.Stage: SignInStage.None } page)
-            return;
+        if (pages.Hosted(PageId) is not { SignIn.Stage: SignInStage.None } page
+            || page.OpeningLink is not (Page.LinkOpening.Offered or Page.LinkOpening.Committed)) return;
+        bool committed = page.OpeningLink == Page.LinkOpening.Committed;
         page.LeaveOpenersEngine();
         // WebKit tells us before the first navigation. A native engine can
         // already be loading the link or have committed it by the time we know.
-        if (page.Phase == PagePhase.Live && (page.Live.PendingUrl ?? page.DocumentAddress ?? page.Live.Url) is { } url)
-            pages.Head(page, url, redirected: false, turn);
+        var address = committed ? page.DocumentAddress : page.Live.PendingUrl ?? page.Live.Url;
+        if (page.Phase == PagePhase.Live && address is not null) pages.Head(page, address, redirected: false, turn);
+        if (committed) page.EndOpeningLink();
     }
 
     #endregion

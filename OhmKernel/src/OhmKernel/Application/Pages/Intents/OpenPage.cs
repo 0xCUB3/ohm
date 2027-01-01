@@ -45,11 +45,12 @@ public sealed record OpenPage(Guid PageId, Guid WorkspaceId, Guid SpaceId, Guid?
         var opener = pages.Opener(OpenerPageId, WorkspaceId, space);
         var openerTabId = opener?.TabId ?? space.Tabs.FirstOrDefault(held => held.Id == OpenerTabId && held.Id != TabId)?.Id;
         var history = TabId is { } kept && opener is null ? pages.KeptHistory(WorkspaceId, space, kept) : null;
-        var engine = (history?.History.Engine is { } shown ? pages.Engines.Registered(shown) : null) ?? pages.Opening(space, tab, opener)
-            ?? throw new Rejected(new EngineNotRegistered());
+        var (opening, signIn) = pages.Opening(space, tab, opener);
+        var engine = (history?.History.Engine is { } shown ? pages.Engines.Registered(shown) : null)
+            ?? opening ?? throw new Rejected(new EngineNotRegistered());
         var page = new Page(PageId, engine, space.ProfileId, WorkspaceId, space.Id, TabId, WindowId, Transient,
             openedByPage: opener is not null, openerTabId: TabId is null ? null : openerTabId ?? history?.OpenerTabId,
-            signIn: TabId is null ? null : opener?.SignIn);
+            signIn: signIn);
         if (!page.IsHidden && page.SignIn.Stage == SignInStage.None && Transient?.PresentsOwnPopups != true)
             page.LeaveOpenersEngine();
         page.QuickWindowFrameId = quickWindowFrameId;

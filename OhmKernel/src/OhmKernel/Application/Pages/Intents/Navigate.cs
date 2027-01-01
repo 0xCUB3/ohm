@@ -23,13 +23,15 @@ public sealed record Navigate(Guid PageId, string Input) : PageIntent {
     /// load to a site chosen for another registered engine moves the page
     /// there, which loads it instead. The palette can bind a fallback to this load.
     internal static void Load(Pages pages, PageTurn turn, Guid pageId, Func<SearchProvider, bool, string> resolve,
-        AddressResolution? fallback = null) {
+        AddressResolution? fallback = null, bool loadsStoredAddress = false) {
         var page = pages.Known(pageId);
         if (!page.Phase.HoldsEnginePage) throw new Rejected(new PageNotLoadable(page.Id));
         var space = pages.Hosting(pages.Device.Workspace(page.WorkspaceId), page.SpaceId);
         bool isPrivate = pages.Device.Workspace(page.WorkspaceId).Kind.IsPrivate;
         var url = resolve(pages.Device.SearchCatalog.For(space.Settings.BrowsingPreferences, isPrivate),
             page.Engine.Supports(EngineCapability.InternalPages));
+        // A typed address or palette choice supersedes even a link still loading.
+        if (!loadsStoredAddress) page.EndOpeningLink();
         fallback ??= pages.TakePaletteLoad(page, url);
         if (pages.Destined(page, space, url) is { } chosen) {
             turn.Closing.Move(page, chosen, url, RehostReason.SiteChoice, turn, fallback: fallback);

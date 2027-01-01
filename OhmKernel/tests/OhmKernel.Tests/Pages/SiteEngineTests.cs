@@ -167,15 +167,78 @@ public sealed partial class BrowserContractsTests {
         app.Send(new ChooseSiteEngine(space, new WebAddress(reddit).Origin!, EngineKind.WebKit));
         Assert.Equal(EngineKind.WebKit, CreatedOn(Follow(reddit), chromiumBinding, webKitBinding));
 
-        // A link that continues a sign-in must keep its source even on the initial address load.
+        // Typing a new address before the link commits replaces the opening navigation.
         app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, false));
+        var replaced = Follow(video);
+        app.Report(chromium, new PageCreated(replaced));
+        const string typed = "https://typed.example/";
+        app.Send(new Navigate(replaced, typed));
+        Assert.Equal(new LoadPage(replaced, typed), chromiumBinding.Commands[^1]);
+
+        // A sign-in keeps its source, while an unrelated destination still follows its own rule.
         app.Send(new PressSignIn(opener, new CredentialOrigin("https", "discord.com", 443),
             new SignInSight(Asks: true, OffersWayOut: false, Account: null), "Sign in"));
-        var signingIn = Follow(reddit);
+        Assert.Equal(EngineKind.WebKit, CreatedOn(Follow(reddit), chromiumBinding, webKitBinding));
+        const string provider = "https://login.example/authorize?client_id=discord&response_type=code";
+        app.Send(new ChooseSiteEngine(space, new WebAddress(provider).Origin!, EngineKind.WebKit));
+        var signingIn = Follow(provider);
         Assert.Equal(EngineKind.Chromium, CreatedOn(signingIn, chromiumBinding, webKitBinding));
         app.Report(chromium, new PageCreated(signingIn));
-        app.Send(new LoadAddress(signingIn, reddit));
-        Assert.Equal(new LoadPage(signingIn, reddit), chromiumBinding.Commands[^1]);
+        app.Send(new LoadAddress(signingIn, provider));
+        Assert.Equal(new LoadPage(signingIn, provider), chromiumBinding.Commands[^1]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALinkUsesTheDefaultOnlyUntilItsFirstDocumentCommits(bool reloadInChromium) {
+        var (app, chromium, chromiumBinding, webKit, webKitBinding, opener, workspace, window, space, source) = ChromiumPage();
+        using var disposal = app;
+        app.Send(new SelectDefaultEngine(EngineKind.WebKit));
+        const string first = "https://first.example/", next = "https://next.example/", typed = "https://typed.example/";
+        var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new OpenTab(workspace, window, space, tab, new TabContent(first, null, null), TabPlacement.Current, source, Shows: true));
+        app.Send(new OpenPage(page, workspace, space, tab, window, OpenerPageId: opener));
+        app.Report(webKit, new PageCreated(page));
+        app.Report(webKit, new NavigationCommitted(page, first, SameDocument: false));
+        app.Report(webKit, new PageStateChanged(page, PageSnapshot.Blank with { Url = first }));
+
+        if (reloadInChromium) {
+            app.Send(new RehostPage(page, EngineKind.Chromium));
+            app.Report(webKit, new BeforeUnloadAnswered(page, Proceeds: true));
+            CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+            app.Report(chromium, new PageCreated(page));
+            app.Report(chromium, new NavigationCommitted(page, first, SameDocument: false));
+        } else {
+            app.Send(new SelectDefaultEngine(EngineKind.Chromium));
+        }
+
+        var current = reloadInChromium ? chromium : webKit;
+        var binding = reloadInChromium ? chromiumBinding : webKitBinding;
+        app.Report(current, new NavigationStarted(page, next, SameDocument: false));
+        Assert.Same(current, app.Pages.Hosted(page)!.Engine);
+        app.Report(current, new NavigationCommitted(page, next, SameDocument: false));
+        app.Send(new Navigate(page, typed));
+        Assert.Equal(new LoadPage(page, typed), binding.Commands[^1]);
+    }
+
+    [Fact]
+    public void AnAgentsDetachedLinkStillFollowsTheDestinationRule() {
+        var (app, chromium, _, webKit, _, _, workspace, window, space, _) = ChromiumPage();
+        using var disposal = app;
+        app.Send(new SelectDefaultEngine(EngineKind.WebKit));
+        var (tab, opener) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new OpenAgentTab(workspace, space, tab, Guid.NewGuid(), "https://agent.example/"));
+        app.Send(new OpenPage(opener, workspace, space, tab, window));
+        app.Report(webKit, new PageCreated(opener));
+        const string destination = "https://ruled.example/";
+        app.Send(new ChooseSiteEngine(space, new WebAddress(destination).Origin!, EngineKind.Chromium));
+        app.Report(webKit, new PageOffered(Guid.NewGuid(), app.Pages.Hosted(opener)!.ProfileId, opener, null, null, destination, true));
+        var link = Assert.Single(app.Drain().OfType<OfferedPageAdopted>()).PageId;
+        app.Report(webKit, new PageCreated(link));
+        app.Send(new DetachPageFromOpener(link));
+        app.Report(webKit, new NavigationStarted(link, destination, SameDocument: false));
+        Assert.Same(chromium, app.Pages.Hosted(link)!.Engine);
     }
 
     [Fact]
@@ -206,11 +269,25 @@ public sealed partial class BrowserContractsTests {
         app.Report(webKit, new PageCreated(link));
         Assert.Equal(new LoadPage(link, destination), Assert.Single(webKitBinding.Commands.OfType<LoadPage>()));
 
+        // After a late detach the replacement load no longer consults the default.
+        app.Send(new SelectDefaultEngine(EngineKind.Chromium));
+        app.Report(webKit, new NavigationStarted(link, destination, SameDocument: false));
+        Assert.Same(webKit, app.Pages.Hosted(link)!.Engine);
+        app.Send(new SelectDefaultEngine(EngineKind.WebKit));
+
         // A held navigation may have started before adoption, with no start event for the new page.
         var early = Offer();
+        app.Report(chromium, new NavigationCommitted(early, "about:blank", SameDocument: false));
         app.Send(new DetachPageFromOpener(early));
         app.Report(chromium, new NavigationCommitted(early, destination, SameDocument: false));
         Assert.Same(webKit, app.Pages.Hosted(early)!.Engine);
+
+        // A delayed answer cannot send the second navigation to a different engine.
+        var later = Offer();
+        app.Report(chromium, new NavigationCommitted(later, destination, SameDocument: false));
+        app.Report(chromium, new NavigationStarted(later, "https://later.example/", SameDocument: false));
+        app.Send(new DetachPageFromOpener(later));
+        Assert.Same(chromium, app.Pages.Hosted(later)!.Engine);
 
         void Stays(Guid page) {
             app.Send(new DetachPageFromOpener(page));
