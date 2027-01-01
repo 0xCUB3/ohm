@@ -239,9 +239,7 @@ final class InterruptibleTurn: Sendable {
         let text =
             guardSlashCommands && prompt.drop(while: \.isWhitespace).hasPrefix("/")
             ? "## User Request\n\(prompt)" : prompt
-        var nextContinuation: AsyncStream<HarnessEvent>.Continuation?
-        let stream = AsyncStream<HarnessEvent> { nextContinuation = $0 }
-        guard let nextContinuation else { return nil }
+        let (stream, nextContinuation) = AsyncStream<HarnessEvent>.makeStream()
         let meta = metaJSON.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
         let written: Bool = steerState.withLock { steer in
             guard state.withLock(\.isRunning), steer.activePromptID != nil else { return false }
@@ -281,9 +279,7 @@ final class InterruptibleTurn: Sendable {
     private func steerClaude(
         prompt: String, sink: SteerableEventSink, onSteer: @Sendable () -> Void
     ) -> AsyncStream<HarnessEvent>? {
-        var nextContinuation: AsyncStream<HarnessEvent>.Continuation?
-        let stream = AsyncStream<HarnessEvent> { nextContinuation = $0 }
-        guard let nextContinuation else { return nil }
+        let (stream, nextContinuation) = AsyncStream<HarnessEvent>.makeStream()
         let uuid = UUID().uuidString
         let payload: [String: Any] = [
             "type": "user", "uuid": uuid, "priority": "next",
@@ -339,9 +335,7 @@ final class InterruptibleTurn: Sendable {
         for waiter in waiters { waiter.resume(returning: false) }
     }
     private func swapSink(_ sink: SteerableEventSink) -> AsyncStream<HarnessEvent>? {
-        var nextContinuation: AsyncStream<HarnessEvent>.Continuation?
-        let stream = AsyncStream<HarnessEvent> { nextContinuation = $0 }
-        guard let nextContinuation else { return nil }
+        let (stream, nextContinuation) = AsyncStream<HarnessEvent>.makeStream()
         sink.swap(to: nextContinuation)
         return stream
     }
@@ -354,34 +348,26 @@ final class InterruptibleTurn: Sendable {
             case .starting, .settled: return nil
             }
         }
-        let (pending, startWaiters) = steerState.withLock {
-            steer -> ([CheckedContinuation<Bool, Never>], [CheckedContinuation<Bool, Never>]) in
-            let waiting = Array(steer.waiting.values)
-            let start = steer.promptStartWaiters
-            steer.waiting.removeAll()
-            steer.promptStartWaiters.removeAll()
-            steer.promptMetaFallbacks.removeAll()
-            steer.pendingClaudeSteers.removeAll()
-            return (waiting, start)
-        }
-        for continuation in pending + startWaiters { continuation.resume(returning: false) }
+        endSteers()
         return line.map { PrivateFile.writeAll($0, to: inWriteFD) } ?? false
     }
     func settle() {
         state.withLock { $0 = .settled(wasInterrupted: $0.wasInterrupted) }
-        let (pending, startWaiters) = steerState.withLock {
-            steer -> ([CheckedContinuation<Bool, Never>], [CheckedContinuation<Bool, Never>]) in
-            let waiting = Array(steer.waiting.values)
-            let start = steer.promptStartWaiters
-            steer.waiting.removeAll()
-            steer.promptStartWaiters.removeAll()
-            steer.promptMetaFallbacks.removeAll()
-            steer.pendingClaudeSteers.removeAll()
-            steer.activePromptID = nil
-            steer.target = nil
-            return (waiting, start)
+        endSteers()
+        steerState.withLock { ($0.activePromptID, $0.target) = (nil, nil) }
+    }
+    /// Turns down every steer that still waits.
+    private func endSteers() {
+        let waiting = steerState.withLock { steer -> [CheckedContinuation<Bool, Never>] in
+            defer {
+                steer.waiting.removeAll()
+                steer.promptStartWaiters.removeAll()
+                steer.promptMetaFallbacks.removeAll()
+                steer.pendingClaudeSteers.removeAll()
+            }
+            return steer.waiting.values + steer.promptStartWaiters
         }
-        for continuation in pending + startWaiters { continuation.resume(returning: false) }
+        for continuation in waiting { continuation.resume(returning: false) }
     }
 }
 
@@ -731,6 +717,7 @@ extension WarmSessionHarness {
     public var spawnCount: Int { warm.spawnCount }
     public var warmSessionReuseCount: Int { warm.reuseCount }
     public var hasWarmSession: Bool { warm.session?.isRunning == true }
+    public func canResumeSession(sessionID: UUID) async -> Bool { warm.savedSessionIDs[sessionID] != nil }
     public nonisolated var pendingBackgroundTasks: [HarnessPendingBackgroundTask] { backgroundTasks.running }
     public nonisolated func setBackgroundTaskObserver(_ observer: HarnessBackgroundTaskObserver?) {
         backgroundTasks.observe(observer)

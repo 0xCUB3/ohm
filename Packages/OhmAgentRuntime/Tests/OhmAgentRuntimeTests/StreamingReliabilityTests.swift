@@ -109,7 +109,7 @@ struct SubprocessNDJSONTests {
         // Usage rides only on the unterminated `turn.completed`; exit status 0 alone would still complete.
         #expect(
             events.contains {
-                if case .usage(let used) = $0 { used.inputTokens == 1 && used.outputTokens == 2 } else { false }
+                if case .usage(let used) = $0 { used[.inputTokens] == 1 && used[.outputTokens] == 2 } else { false }
             })
         #expect(events.last == .completed(finalText: NDJSONFixture.big))
     }

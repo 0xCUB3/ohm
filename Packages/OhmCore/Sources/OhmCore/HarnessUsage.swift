@@ -1,80 +1,78 @@
-import Foundation
-
-/// The tokens a turn has used and what they cost, as far as its agent says. What it doesn't say is nil, never zero.
-public struct HarnessUsage: Sendable, Hashable, Codable {
+/// The tokens a turn has used and what they cost, as far as its agent says. A count it doesn't say is unknown, never
+/// zero.
+public struct HarnessUsage: Sendable, Hashable, Codable, ExpressibleByDictionaryLiteral {
     // MARK: - Types
 
-    private enum CodingKeys: CodingKey {
-        case inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, reasoningTokens, costMicros
+    public enum Count: String, CodingKey, CaseIterable, Sendable {
+        /// Everything the model read, whether or not it came from the cache.
+        case inputTokens
+        case cacheReadTokens, cacheWriteTokens
+        /// Everything the model wrote, its reasoning included.
+        case outputTokens
+        case reasoningTokens, costMicros
     }
 
     // MARK: - Variables
 
-    /// Everything the model read, whether or not it came from the cache.
-    public var inputTokens: Int?
-    public var cacheReadTokens: Int?
-    public var cacheWriteTokens: Int?
-    /// Everything the model wrote, its reasoning included.
-    public var outputTokens: Int?
-    public var reasoningTokens: Int?
-    public var costMicros: Int64?
+    private var counts: [Count: Int] = [:]
+
+    public subscript(_ count: Count) -> Int? {
+        get { counts[count] }
+        set { counts[count] = newValue }
+    }
 
     // MARK: - Initializers
 
-    public init(
-        inputTokens: Int? = nil, cacheReadTokens: Int? = nil, cacheWriteTokens: Int? = nil, outputTokens: Int? = nil,
-        reasoningTokens: Int? = nil, costMicros: Int64? = nil
+    public init(dictionaryLiteral counts: (Count, Int)...) { self.counts = Dictionary(uniqueKeysWithValues: counts) }
+
+    /// The counts in `fields` by the `names` an agent gives them, or nil when there are none. `inputHoldsCache` says
+    /// that its input already counts what came from the cache or went there.
+    public init?(
+        _ fields: [String: Any]?, named names: [Count: String], inputHoldsCache: Bool = false, costUSD: Double? = nil
     ) {
-        (self.inputTokens, self.cacheReadTokens, self.cacheWriteTokens) = (
-            inputTokens, cacheReadTokens, cacheWriteTokens
-        )
-        (self.outputTokens, self.reasoningTokens, self.costMicros) = (outputTokens, reasoningTokens, costMicros)
+        for (count, name) in names { counts[count] = fields?[name] as? Int }
+        if !inputHoldsCache {
+            let cached = (counts[.cacheReadTokens] ?? 0) + (counts[.cacheWriteTokens] ?? 0)
+            counts[.inputTokens]? += cached
+        }
+        counts[.costMicros] = costUSD.map { Int(($0 * 1_000_000).rounded()) }
+        if counts.isEmpty { return nil }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let told = try decoder.container(keyedBy: Count.self)
+        for count in Count.allCases { counts[count] = try told.decodeIfPresent(Int.self, forKey: count) }
     }
 
     // MARK: - Actions
 
-    /// Both together. The cost is known only when both costs are.
-    public static func + (one: Self, other: Self) -> Self {
-        var sum = one.combined(with: other) { $0 == nil && $1 == nil ? nil : ($0 ?? 0) + ($1 ?? 0) }
-        sum.costMicros = one.costMicros.flatMap { cost in other.costMicros.map { cost + $0 } }
-        return sum
+    /// What separate turns or runs used together. What one of them doesn't say is unknown of them all.
+    public static func total(_ parts: some Collection<Self>) -> Self {
+        var total = Self()
+        for count in Count.allCases {
+            let known = parts.compactMap { $0[count] }
+            if known.count == parts.count, !known.isEmpty { total[count] = known.reduce(0, +) }
+        }
+        return total
     }
 
-    public static func total(_ parts: some Sequence<Self>) -> Self {
-        parts.reduce(nil) { (sum: Self?, next) in sum.map { $0 + next } ?? next } ?? Self()
-    }
-
-    /// What was used since `earlier`.
+    /// What was used since `earlier`, as far as both say.
     public static func - (total: Self, earlier: Self) -> Self {
-        total.combined(with: earlier) { count, before in count.map { $0 - (before ?? 0) } }
+        var used = total
+        for (count, now) in total.counts { used[count] = earlier[count].map { now - $0 } }
+        return used
     }
 
-    /// This with each count that `newer` knows in its place.
+    /// The same turn once `newer` is told of it, which may leave out what was told before.
     public func updated(by newer: Self) -> Self {
-        var usage = combined(with: newer) { $1 ?? $0 }
-        usage.costMicros = newer.costMicros ?? costMicros
+        var usage = self
+        usage.counts.merge(newer.counts) { $1 }
         return usage
     }
 
     /// Writes an unknown count as null, so nobody takes it for none.
     public func encode(to encoder: any Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(inputTokens, forKey: .inputTokens)
-        try container.encode(cacheReadTokens, forKey: .cacheReadTokens)
-        try container.encode(cacheWriteTokens, forKey: .cacheWriteTokens)
-        try container.encode(outputTokens, forKey: .outputTokens)
-        try container.encode(reasoningTokens, forKey: .reasoningTokens)
-        try container.encode(costMicros, forKey: .costMicros)
-    }
-
-    // MARK: - Helpers
-
-    private func combined(with other: Self, _ merge: (Int?, Int?) -> Int?) -> Self {
-        Self(
-            inputTokens: merge(inputTokens, other.inputTokens),
-            cacheReadTokens: merge(cacheReadTokens, other.cacheReadTokens),
-            cacheWriteTokens: merge(cacheWriteTokens, other.cacheWriteTokens),
-            outputTokens: merge(outputTokens, other.outputTokens),
-            reasoningTokens: merge(reasoningTokens, other.reasoningTokens))
+        var told = encoder.container(keyedBy: Count.self)
+        for count in Count.allCases { try told.encode(counts[count], forKey: count) }
     }
 }

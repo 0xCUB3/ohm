@@ -178,7 +178,7 @@ public enum OhmMCPStdioBridge {
             self.init(
                 socketPath: client.socketPath, socketIsExplicit: client.socketIsExplicit, nonce: client.nonce,
                 keyFileURL: client.keyFileURL,
-                launchApp: client.socketIsExplicit ? nil : OhmMCPStdioBridge.backgroundLauncher)
+                launchApp: client.socketIsExplicit ? nil : OhmMCPStdioBridge.launchOhmInBackground)
             (spaceID, run) = (client.spaceID, client.run)
         }
     }
@@ -196,8 +196,6 @@ public enum OhmMCPStdioBridge {
         session.finish()
         return 0
     }
-
-    static let backgroundLauncher: @Sendable () -> Bool = { launchOhmInBackground() }
 
     /// `open -g -b app.ohm.mac`: starts Ohm without stealing focus.
     public static func launchOhmInBackground() -> Bool {

@@ -2458,13 +2458,8 @@ public actor AgentToolDispatcher {
     }
 
     private func taskSchedule(_ args: [String: Any], existing: OhmTaskSchedule? = nil) async throws -> OhmTaskSchedule {
-        let webhook =
-            Self.str("scheduleType", args) == "webhook" || (args["scheduleType"] == nil && existing?.webhook != nil)
-        guard webhook else {
-            if let existing, args["scheduleType"] == nil { return existing }
-            return try Self.parseTaskSchedule(args)
-        }
-        var hook = existing?.webhook ?? OhmWebhookSchedule()
+        let schedule = try Self.parseTaskSchedule(args, existing: existing)
+        guard var hook = schedule.webhook else { return schedule }
         let options = try Self.jsonDecoder.decode(
             WebhookArguments.self, from: JSONSerialization.data(withJSONObject: args))
         if let sign = options.signature {
@@ -2556,18 +2551,11 @@ public actor AgentToolDispatcher {
             try await authorizeSchedule(
                 title: title, prompt: prompt, verb: "Create", schedule: schedule, command: command,
                 workspace: workspace, context: context)
-            return await reply(
-                try store.create(
-                    title: title, prompt: prompt, schedule: schedule,
-                    enabled: Self.flag("enabled", args, true), boundThreadID: threadID, ownerThreadID: threadID,
-                    ownerSpaceID: spaceID,
-                    freshSession: Self.flag("freshSession", args, true), sendMode: sendMode,
-                    providerID: modelChoice.providerID, modelID: modelChoice.modelID, effortID: modelChoice.effortID,
-                    gateCommand: command,
-                    gateTimeoutSeconds: Self.int("gateTimeoutSeconds", args) ?? 30,
-                    skipIfBusy: Self.flag("skipIfBusy", args),
-                    notifyOnlyIfActionNeeded: Self.flag("notifyOnlyIfActionNeeded", args),
-                    workspacePath: workspace))
+            var task = OhmScheduledTask(
+                title: title, prompt: prompt, schedule: schedule, boundThreadID: threadID, ownerThreadID: threadID,
+                ownerSpaceID: spaceID, sendMode: sendMode)
+            task.change(by: args, schedule: schedule, workspace: workspace, model: modelChoice)
+            return await reply(try store.create(task))
         }
         let id = try Self.uuid("id", args)
         guard let existing = tasks.first(where: { $0.id == id }) else {
@@ -2592,19 +2580,7 @@ public actor AgentToolDispatcher {
             return await reply(
                 try store.update(id: id, ownerThreadID: owner, ownerSpaceID: space) { task in
                     guard task == existing else { throw Self.blocked("Task changed during approval. Review it again.") }
-                    task.title = title
-                    task.prompt = prompt
-                    task.schedule = schedule
-                    task.gateCommand = command
-                    task.workspacePath = workspace
-                    task.providerID = modelChoice.providerID
-                    task.modelID = modelChoice.modelID
-                    task.effortID = modelChoice.effortID
-                    if let timeout = Self.int("gateTimeoutSeconds", args) { task.gateTimeoutSeconds = timeout }
-                    if let busy = args["skipIfBusy"] as? Bool { task.skipIfBusy = busy }
-                    if let quiet = args["notifyOnlyIfActionNeeded"] as? Bool { task.notifyOnlyIfActionNeeded = quiet }
-                    if let enabled = args["enabled"] as? Bool { task.enabled = enabled }
-                    if let fresh = args["freshSession"] as? Bool { task.freshSession = fresh }
+                    task.change(by: args, schedule: schedule, workspace: workspace, model: modelChoice)
                     if let sendMode { task.sendMode = sendMode }
                 })
         case "pause": return await reply(try store.pause(id: id, ownerThreadID: owner, ownerSpaceID: space))
@@ -2618,7 +2594,11 @@ public actor AgentToolDispatcher {
         default: throw Self.invalid("Unknown schedule_task action '\(action)'")
         }
     }
-    private static func parseTaskSchedule(_ args: [String: Any]) throws -> OhmTaskSchedule {
+    /// The schedule `args` give a task, which goes on with the `existing` one where they give none.
+    public static func parseTaskSchedule(
+        _ args: [String: Any], existing: OhmTaskSchedule? = nil
+    ) throws -> OhmTaskSchedule {
+        if let existing, args["scheduleType"] == nil { return existing }
         switch try string("scheduleType", in: args) {
         case "interval":
             guard let seconds = int("everySeconds", args) else {
@@ -2635,6 +2615,7 @@ public actor AgentToolDispatcher {
                 throw Self.invalid("runAt must be ISO-8601")
             }
             return .once(runAt: date)
+        case "webhook": return .webhook(existing?.webhook ?? .init())
         default: throw Self.invalid("scheduleType must be interval, fixed_time, once or webhook")
         }
     }
@@ -4765,29 +4746,25 @@ public actor AgentToolDispatcher {
         let host = try requireOrchestrationHost(context: context)
         let callerDial = await context.currentPermissions().mode
         let sharedContext = Self.trimmed(Self.str("context", args))
-        let defaultTarget = (args["target"] as? [String: Any]).map(Self.orchestrationTarget)
-        let defaultIsolation =
-            (Self.str("isolation", args)).flatMap(AgentDelegationIsolation.init(rawValue:)) ?? .shared
-        let defaultMode = Self.str("mode", args).flatMap(AgentDelegationMode.init(rawValue:)) ?? .async
-        let timeoutMs = Self.int("timeoutMs", args)
-        func combined(_ task: String) -> String {
-            sharedContext.isEmpty ? task : "\(sharedContext)\n\nTask:\n\(task)"
+        /// What `item` asks for, where the call itself says what it leaves out.
+        func request(_ item: [String: Any]) throws -> AgentDelegateTaskRequest {
+            let task = try Self.req("task", item)
+            let target = item["target"] as? [String: Any] ?? args["target"] as? [String: Any]
+            return AgentDelegateTaskRequest(
+                task: sharedContext.isEmpty ? task : "\(sharedContext)\n\nTask:\n\(task)",
+                target: target.map(Self.orchestrationTarget), title: Self.str("title", item),
+                role: Self.str("role", item) ?? Self.str("role", args),
+                isolation: [item, args].lazy.compactMap { Self.str("isolation", $0) }
+                    .compactMap(AgentDelegationIsolation.init(rawValue:)).first ?? .shared,
+                mode: Self.str("mode", args).flatMap(AgentDelegationMode.init(rawValue:)) ?? .async,
+                timeoutMs: Self.int("timeoutMs", args), callerTrustDial: callerDial)
         }
         if let rawTasks = args["tasks"] as? [[String: Any]] {
             guard !rawTasks.isEmpty else { throw Self.invalid("delegate_task 'tasks' must not be empty.") }
             guard rawTasks.count <= AgentDelegationLimits.maxActiveSubagents else {
                 throw AgentDelegationError.tooManyActive(max: AgentDelegationLimits.maxActiveSubagents)
             }
-            let requests = try rawTasks.map { item -> AgentDelegateTaskRequest in
-                let text = try Self.req("task", item)
-                return AgentDelegateTaskRequest(
-                    task: combined(text),
-                    target: (item["target"] as? [String: Any]).map(Self.orchestrationTarget) ?? defaultTarget,
-                    title: Self.str("title", item), role: Self.str("role", item) ?? Self.str("role", args),
-                    isolation: (Self.str("isolation", item)).flatMap(AgentDelegationIsolation.init(rawValue:))
-                        ?? defaultIsolation,
-                    mode: defaultMode, timeoutMs: timeoutMs, callerTrustDial: callerDial)
-            }
+            let requests = try rawTasks.map(request)
             var results: [Result<AgentDelegatedTaskStatus, any Error>?] = Array(repeating: nil, count: requests.count)
             await withTaskGroup(of: (Int, Result<AgentDelegatedTaskStatus, any Error>).self) { group in
                 for (index, req) in requests.enumerated() {
@@ -4811,13 +4788,7 @@ public actor AgentToolDispatcher {
             }
             return "{\"tasks\":[\(outcomes.joined(separator: ","))]}"
         }
-        let req = AgentDelegateTaskRequest(
-            task: combined(try Self.req("task", args)),
-            target: defaultTarget,
-            title: Self.str("title", args), role: Self.str("role", args),
-            isolation: defaultIsolation, mode: defaultMode, timeoutMs: timeoutMs,
-            callerTrustDial: callerDial)
-        return try encodeCodable(try await host.delegateTask(req))
+        return try encodeCodable(try await host.delegateTask(request(args)))
     }
     private func enforceTrustDial(toolName: String, mode: TrustDialMode, args: [String: Any] = [:]) throws {
         guard mode == .look, !Self.isAllowedInLookMode(toolName: toolName, args: args) else { return }

@@ -29,7 +29,7 @@ struct RuntimeEdgeCaseTests {
             terminalEvents(events) == [
                 .failed(message: "No conversation found with session ID: 0b0b0b0b-0000-4000-8000-000000000000")
             ])
-        #expect(events.contains(.usage(HarnessUsage(inputTokens: 0, outputTokens: 0, costMicros: 0))))
+        #expect(events.contains(.usage([.inputTokens: 0, .outputTokens: 0, .costMicros: 0])))
     }
 
     @Test("Claude: an is_error result's text is the failure, never streamed as the answer")

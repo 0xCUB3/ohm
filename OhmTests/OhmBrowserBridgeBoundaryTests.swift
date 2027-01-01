@@ -1245,7 +1245,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             let script = Task { await ohm("browser_repl", ["code": "\(open) await sleep(15000); \(open)"]) }
             try await waitUntil("the script's first tab") { space.tabs.models.count > before.count }
 
-            host.stopAgents()
+            await host.stopAgents()
             XCTAssertTrue(host.isStopped)
             let ended = await script.value
             XCTAssertTrue(ended.contains("stopped"), ended)
@@ -1280,10 +1280,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         _ = try await rpc(connection, "tools/call", ["name": "orchestrator_capabilities", "arguments": [:]])
 
         let ask = app.ohm.activate().ask
-        let folder = "/tmp/ohm-run-\(UUID().uuidString)"
-        let approvals = UserDefaultsWorkspaceApprovalStore()
-        approvals.approve(folder)
-        ask.orchestration.runs[run.id] = AskRunGrant(skillFolders: [], approvedFolders: [folder])
+        ask.orchestration.runs[run.id] = AskRunGrant(skillFolders: [])
         var chat = BrowserAskThread(id: run.id, title: run.title)
         let child = BrowserAskThread(id: UUID(), title: "Task")
         chat.delegatedTasks = [
@@ -1294,9 +1291,8 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         ask.threads = [chat, child]
         ask.update(child.id) { $0.parentThreadID = run.id }
 
-        host.stopAgents()
+        await host.stopAgents()
         XCTAssertTrue(ask.orchestration.runs.isEmpty)
-        XCTAssertFalse(approvals.isApproved(folder))
         XCTAssertEqual(ask.thread(run.id)?.delegatedTasks.map(\.isOpen), [false])
     }
 

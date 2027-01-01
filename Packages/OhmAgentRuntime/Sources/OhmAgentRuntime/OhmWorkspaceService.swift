@@ -354,13 +354,15 @@ public actor OhmWorkspaceService {
 
     // MARK: - Binding
 
+    /// Works in the folder at `path` when the person approved it, for good or as one of `runFolders`, those of the
+    /// `ohm exec` run the chat works for. Those are never saved.
     @discardableResult
-    public func setPreboundWorkspace(_ path: String?) -> URL? {
+    public func setPreboundWorkspace(_ path: String?, runFolders: Set<String> = []) -> URL? {
         clearBinding()
         unresolvedExistingLookup = false
         guard let path = SubprocessLifecycle.sanitizedNonEmpty(path),
             let canonical = try? candidateDirectory(path),
-            approvalStore.isApproved(canonical), (try? bind(canonical)) != nil
+            runFolders.contains(canonical) || approvalStore.isApproved(canonical), (try? bind(canonical)) != nil
         else { return nil }
         return boundWorkspaceURL
     }
@@ -1109,6 +1111,20 @@ public actor OhmWorkspaceService {
         guard !path.isEmpty, let resolved = realpath(path, nil) else { return nil }
         defer { free(resolved) }
         return String(cString: resolved)
+    }
+
+    /// Where `url` really is, though its last parts may not exist yet. Nil for a link that leads nowhere.
+    static func resolvingAncestors(of url: URL) -> URL? {
+        var (probe, missing) = (url.standardizedFileURL, [String]())
+        var info = stat()
+        while lstat(probe.path, &info) != 0 {
+            guard errno == ENOENT, probe.path != "/" else { return nil }
+            missing.append(probe.lastPathComponent)
+            probe.deleteLastPathComponent()
+        }
+        return canonicalPath(probe.path).map { found in
+            missing.reversed().reduce(URL(fileURLWithPath: found)) { $0.appendingPathComponent($1, isDirectory: false) }
+        }
     }
 
     static func isInside(_ path: String, root: String) -> Bool {

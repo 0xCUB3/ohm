@@ -155,14 +155,12 @@ extension OhmOhmBrowserBridge {
 /// The Ad Blocker from the command line: what its settings show, and every change they make.
 extension OhmMacExternalAgentHost {
     /// Does what `ohm adblock` asks, and answers how the Ad Blocker stands then.
-    func controlAdBlocker(_ params: [String: Any]) async -> [String: Any] {
+    func controlAdBlocker(_ params: [String: Any]) async throws -> [String: Any] {
         let verb = params["verb"] as? String ?? "status"
         let words = params["words"] as? [String] ?? []
         if verb != "status" {
             let summary = String(localized: "Change the Ad Blocker: \(([verb] + words).joined(separator: " "))")
-            guard await confirmDeviceControl(summary: summary, site: String(localized: "Ad Blocker")) else {
-                return ["ok": false, "error": "Cancelled in Ohm."]
-            }
+            try await confirm(summary, site: String(localized: "Ad Blocker"))
         }
         return await OhmOhmBrowserBridge.applyAdBlocker(
             verb: verb, words: words, text: params["text"] as? String, in: application)

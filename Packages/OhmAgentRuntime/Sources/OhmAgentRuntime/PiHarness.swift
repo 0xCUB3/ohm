@@ -171,8 +171,6 @@ public actor PiHarness: WarmSessionHarness {
     var warm: WarmSessionState<WarmSession>
     public private(set) var lastSessionID: String?
 
-    public func canResumeSession(sessionID: UUID) async -> Bool { warm.savedSessionIDs[sessionID] != nil }
-
     // MARK: - Initializers
 
     public init(
@@ -572,7 +570,7 @@ public actor PiHarness: WarmSessionHarness {
         private var finalText = ""
         private var stopReason = ""
         private var failure: String?
-        private var used: HarnessUsage?
+        private var answers: [HarnessUsage] = []
 
         var outcome: HarnessEvent {
             if stopReason == "error" {
@@ -601,9 +599,13 @@ public actor PiHarness: WarmSessionHarness {
                 failure = message?["errorMessage"] as? String
                 let counts = message?["usage"] as? [String: Any]
                 let usage = HarnessUsage(
-                    counts, as: .pi, costUSD: (counts?["cost"] as? [String: Any])?["total"] as? Double)
-                if let usage { used = used.map { $0 + usage } ?? usage }
-                let told = usage == nil ? [] : [used].compactMap(\.self).map(HarnessEvent.usage)
+                    counts,
+                    named: [
+                        .inputTokens: "input", .cacheReadTokens: "cacheRead", .cacheWriteTokens: "cacheWrite",
+                        .outputTokens: "output",
+                    ], costUSD: (counts?["cost"] as? [String: Any])?["total"] as? Double)
+                answers.append(usage ?? [:])
+                let told: [HarnessEvent] = usage == nil ? [] : [.usage(.total(answers))]
                 let blocks = message?["content"] as? [[String: Any]] ?? []
                 let text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
                 guard let suffix = HarnessEvent.unseenSuffix(of: text, after: finalText) else { return told }

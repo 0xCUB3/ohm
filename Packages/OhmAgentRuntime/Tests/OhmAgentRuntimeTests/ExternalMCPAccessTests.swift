@@ -912,7 +912,8 @@ struct NewMCPToolTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let schedStore = OhmScheduledTaskStore(storeURL: tempDir.appendingPathComponent("schedules.json"))
         let seededTask = try schedStore.create(
-            title: "Ping", prompt: "hi", schedule: .interval(everySeconds: 120))
+            OhmScheduledTask(
+                title: "Ping", prompt: "hi", schedule: .interval(everySeconds: 120)))
         let cliDispatcher = AgentToolDispatcher(artifactsDirectory: tempDir, scheduledTaskStore: schedStore)
         let listed = await call(cliDispatcher, "schedule_task", ["action": "list"])
         #expect(listed.isError && !listed.contentJSON.contains(seededTask.id.uuidString))

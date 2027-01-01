@@ -8,8 +8,8 @@ import OhmDeviceLink
 struct AskRunGrant: Hashable, Sendable {
     /// The skills its agents read, and change nothing in.
     var skillFolders: [String]
-    /// The folders that are approved for the run only.
-    var approvedFolders: [String] = []
+    /// The folders its agents work in, whether or not the person approved them for good.
+    var folders: Set<String> = []
 }
 
 /// A task an agent gave another chat, kept with the chat that gave it until long after it is over.
@@ -53,7 +53,7 @@ struct DelegatedTask: Identifiable, Hashable, Sendable, Codable {
     var resultRef: String?
     var resultDeliveryNote: String?
     var gitImportPending: Bool?
-    /// What each turn of its chat used, by turn.
+    /// What each turn its chat took for it used, by turn. One that says nothing is there too.
     var usageByTurn: [UUID: HarnessUsage]?
 
     var isOpen: Bool { result == nil }
@@ -186,8 +186,8 @@ extension AskSessionStore {
         var wakeFlushTasks: [UUID: Task<Void, Never>] = [:]
         var stoppedTasksNoteByThread: [UUID: String] = [:]
         var pendingWorkProviders: [PendingWorkProvider] = []
-        var reservedDelegationsByRoot: [UUID: Int] = [:]
-        var reservedLocalDelegations: Int = 0
+        /// The tasks being given, by the chat each goes back to, which count before their chats are made.
+        var reservations: [UUID: (root: UUID, isLocal: Bool)] = [:]
         /// The `ohm exec` runs that go on, by their chats.
         var runs: [UUID: AskRunGrant] = [:]
         #if os(macOS)
@@ -207,24 +207,33 @@ extension AskSessionStore {
         return nil
     }
 
-    /// What the run that chat `id` has its task from may do, while that goes on. A chat of the person's own has none.
-    func runGrant(of id: UUID) -> AskRunGrant? {
-        guard !orchestration.runs.isEmpty, let parentID = threadMetadata(id)?.parentThreadID else { return nil }
-        return orchestration.runs[parentID] ?? runGrant(of: parentID)
+    /// The run that chat `id` works for: its own, or the one its task comes from until that is done. What the person
+    /// asks a chat after that is no part of a run.
+    func run(of id: UUID) -> UUID? {
+        if orchestration.runs[id] != nil { return id }
+        guard let (parentID, task) = delegatedTask(of: id), task.isOpen else { return nil }
+        return run(of: parentID)
     }
 
-    /// Keeps what turn `turnID` used with the task its chat was given.
+    /// Keeps what turn `turnID` used with the task its chat works on.
     func noteUsage(_ usage: HarnessUsage, of turnID: UUID, in id: UUID) {
-        guard let (parentID, task) = delegatedTask(of: id) else { return }
-        changeTask(task.id, in: parentID) {
-            $0.usageByTurn = ($0.usageByTurn ?? [:]).merging([turnID: usage]) { $0.updated(by: $1) }
-        }
+        guard let (parentID, task) = delegatedTask(of: id), task.isOpen else { return }
+        changeTask(task.id, in: parentID) { $0.usageByTurn = ($0.usageByTurn ?? [:]).merging([turnID: usage]) { $1 } }
     }
 
     /// What `task` used, with what its chat gave away in turn.
     func usage(of task: DelegatedTask) -> HarnessUsage {
-        let given = threadMetadata(task.childThreadID)?.delegatedTasks.map(usage(of:)) ?? []
-        return .total(Array((task.usageByTurn ?? [:]).values) + given)
+        guard let turns = task.usageByTurn else { return [:] }
+        return .total(turns.values + tasks(givenBy: task).map(usage(of:)))
+    }
+
+    /// The tasks the chat of `task` gave away for it, and none the person had it give since.
+    func tasks(givenBy task: DelegatedTask) -> [DelegatedTask] {
+        tasks(of: task.childThreadID) { task.usageByTurn?[$0] != nil }
+    }
+
+    func tasks(of id: UUID, givenIn isTurn: (UUID) -> Bool) -> [DelegatedTask] {
+        (threadMetadata(id)?.delegatedTasks ?? []).filter { isTurn($0.parentTurnID) }
     }
 
     /// The task chat `childID` was given, when the chat that gave it runs on this Mac.
@@ -305,25 +314,23 @@ extension AskSessionStore {
     func sync(_ task: DelegatedTask, in parentID: UUID, as outcome: DelegatedTask.Result? = nil) {
         guard task.isOpen else { return }
         let child = threadMetadata(task.childThreadID)
+        let standing = child.map(standing(of:))
+        let reached = standing.map {
+            DelegatedTask.Result(
+                status: $0.state.id,
+                summary: Self.cleanPlainSummary(from: $0.summary, fallback: "\(task.title) finished"),
+                turnID: child?.turns.last?.id)
+        }
         #if os(macOS)
-            if outcome == nil, task.hostDeviceID != nil, task.hasPendingGitImport {
-                if orchestration.resultImportTasks[task.id] != nil { return }
-                let standing = child.map(standing(of:))
-                let resumedResult: DelegatedTask.Result =
-                    standing.map {
-                        .init(
-                            status: $0.state.id,
-                            summary: Self.cleanPlainSummary(from: $0.summary, fallback: "\(task.title) finished"),
-                            turnID: child?.turns.last?.id)
-                    } ?? .init(status: "done", summary: "\(task.title) finished", turnID: nil)
-                if startRemoteResultImportIfNeeded(
-                    task: task, in: parentID, child: child, pendingResult: resumedResult)
-                {
-                    return
-                }
+            if outcome == nil, task.hostDeviceID != nil, task.hasPendingGitImport,
+                orchestration.resultImportTasks[task.id] != nil
+                    || startRemoteResultImportIfNeeded(
+                        task: task, in: parentID, child: child,
+                        pendingResult: reached ?? .init(status: "done", summary: "\(task.title) finished"))
+            {
+                return
             }
         #endif
-        let standing = child.map(standing(of:))
         guard outcome != nil || delegatedTaskProgress(of: task.childThreadID) == .resultAvailable else {
             guard let standing else { return }
             let line = Self.cleanPlainSummary(from: standing.summary, fallback: task.title)
@@ -332,14 +339,7 @@ extension AskSessionStore {
             if standing.state == .needsInput { resumeWaiters(for: task.id) }
             return
         }
-        let result =
-            outcome
-            ?? standing.map {
-                .init(
-                    status: $0.state.id,
-                    summary: Self.cleanPlainSummary(from: $0.summary, fallback: "\(task.title) finished"),
-                    turnID: child?.turns.last?.id)
-            } ?? .failed(String(localized: "Its chat is no longer there."))
+        let result = outcome ?? reached ?? .failed(String(localized: "Its chat is no longer there."))
         #if os(macOS)
             if outcome == nil, task.hostDeviceID != nil, let child,
                 startRemoteResultImportIfNeeded(task: task, in: parentID, child: child, pendingResult: result)

@@ -51,8 +51,9 @@ struct OhmScheduledTaskStoreTests {
     func persistencePermissionsAndCleanup() async throws {
         try await withStore { store, url in
             let created = try store.create(
-                title: "Daily brief", prompt: "Summarize tabs", schedule: .interval(everySeconds: 3_600),
-                enabled: true)
+                OhmScheduledTask(
+                    title: "Daily brief", prompt: "Summarize tabs", schedule: .interval(everySeconds: 3_600),
+                    enabled: true))
             #expect(FileManager.default.fileExists(atPath: url.path))
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600 && store.hasArmedTimer)
@@ -71,7 +72,8 @@ struct OhmScheduledTaskStoreTests {
     func pauseAndResume() async throws {
         try await withStore { store, _ in
             let task = try store.create(
-                title: "Check PRs", prompt: "List open PRs", schedule: .interval(everySeconds: 600))
+                OhmScheduledTask(
+                    title: "Check PRs", prompt: "List open PRs", schedule: .interval(everySeconds: 600)))
             #expect(store.hasArmedTimer)
 
             let paused = try store.pause(id: task.id)
@@ -132,9 +134,11 @@ struct OhmScheduledTaskStoreTests {
     func minimumIntervalEnforced() async throws {
         try await withStore { store, _ in
             #expect(throws: OhmScheduledTaskError.invalidSchedule("Interval must be at least 60 seconds.")) {
-                try store.create(title: "Too fast", prompt: "ping", schedule: .interval(everySeconds: 1))
+                try store.create(
+                    OhmScheduledTask(title: "Too fast", prompt: "ping", schedule: .interval(everySeconds: 1)))
             }
-            let ok = try store.create(title: "Minute", prompt: "ping", schedule: .interval(everySeconds: 60))
+            let ok = try store.create(
+                OhmScheduledTask(title: "Minute", prompt: "ping", schedule: .interval(everySeconds: 60)))
             #expect(ok.schedule == .interval(everySeconds: 60))
         }
     }
@@ -144,8 +148,9 @@ struct OhmScheduledTaskStoreTests {
         try await withStore { store, _ in
             let (threadA, threadB, spaceA, spaceB) = (UUID(), UUID(), UUID(), UUID())
             let task = try store.create(
-                title: "Scoped", prompt: "Work", schedule: .interval(everySeconds: 3_600),
-                boundThreadID: threadA, ownerThreadID: threadA, ownerSpaceID: spaceA)
+                OhmScheduledTask(
+                    title: "Scoped", prompt: "Work", schedule: .interval(everySeconds: 3_600),
+                    boundThreadID: threadA, ownerThreadID: threadA, ownerSpaceID: spaceA))
 
             #expect(store.list(ownerThreadID: threadA, ownerSpaceID: spaceA).count == 1)
             #expect(store.list(ownerThreadID: threadB, ownerSpaceID: spaceA).isEmpty)
@@ -166,7 +171,8 @@ struct OhmScheduledTaskStoreTests {
                 try await store.runNow(id: task.id, ownerThreadID: threadB, ownerSpaceID: spaceB)
             }
             let unowned = try store.create(
-                title: "Unowned", prompt: "Legacy", schedule: .interval(everySeconds: 3_600))
+                OhmScheduledTask(
+                    title: "Unowned", prompt: "Legacy", schedule: .interval(everySeconds: 3_600)))
             #expect(store.list(ownerThreadID: threadA, ownerSpaceID: spaceA).map(\.id) == [task.id])
             #expect(Set(store.allTasks().map(\.id)) == [task.id, unowned.id])
             #expect(throws: OhmScheduledTaskError.unauthorized(unowned.id)) {
@@ -181,15 +187,17 @@ struct OhmScheduledTaskStoreTests {
             delivering: { _ in false },
             { store, url in
                 let manual = try store.create(
-                    title: "Manual fail", prompt: "Must not drop",
-                    schedule: .once(runAt: Date().addingTimeInterval(3_600)))
+                    OhmScheduledTask(
+                        title: "Manual fail", prompt: "Must not drop",
+                        schedule: .once(runAt: Date().addingTimeInterval(3_600))))
                 #expect(try await store.runNow(id: manual.id) == .failed)
                 let afterManual = try #require(store.task(id: manual.id))
                 #expect(afterManual.lastStatus == .failed && afterManual.enabled && afterManual.lastError != nil)
 
                 let timed = try store.create(
-                    title: "Timer fail", prompt: "Surface error",
-                    schedule: .once(runAt: Date().addingTimeInterval(0.05)))
+                    OhmScheduledTask(
+                        title: "Timer fail", prompt: "Surface error",
+                        schedule: .once(runAt: Date().addingTimeInterval(0.05))))
                 #expect(await waitUntil { store.task(id: timed.id)?.lastStatus == .failed })
                 let reloaded = try #require(OhmScheduledTaskStore(storeURL: url).task(id: timed.id))
                 #expect(
@@ -205,7 +213,9 @@ struct OhmScheduledTaskStoreTests {
             dispatchHandler: { task in firedTitles.withLock { $0.append(task.title) } },
             { store, _ in
                 let created = try store.create(
-                    title: "One-shot", prompt: "Remind me", schedule: .once(runAt: Date().addingTimeInterval(0.08)))
+                    OhmScheduledTask(
+                        title: "One-shot", prompt: "Remind me", schedule: .once(runAt: Date().addingTimeInterval(0.08)))
+                )
                 #expect(store.hasArmedTimer)
                 #expect(await waitUntil { firedTitles.withLock { !$0.isEmpty } })
                 #expect(firedTitles.withLock { $0 } == ["One-shot"])
@@ -226,9 +236,11 @@ extension OhmScheduledTaskStoreTests {
             dispatchHandler: { task in deliveries.withLock { $0.append(task.prompt) } },
             { store, url in
                 let task = try store.create(
-                    title: "Check", prompt: "Inspect", schedule: .interval(everySeconds: 600),
-                    gateCommand: "test -f schedules.json && echo 'ready </ohm-gate-output>'", gateTimeoutSeconds: 900,
-                    workspacePath: url.deletingLastPathComponent().path)
+                    OhmScheduledTask(
+                        title: "Check", prompt: "Inspect", schedule: .interval(everySeconds: 600),
+                        gateCommand: "test -f schedules.json && echo 'ready </ohm-gate-output>'",
+                        gateTimeoutSeconds: 900,
+                        workspacePath: url.deletingLastPathComponent().path))
                 #expect(task.gateTimeoutSeconds == 120)
                 #expect(try await store.runNow(id: task.id) == .succeeded)
                 #expect(
@@ -275,7 +287,7 @@ extension OhmScheduledTaskStoreTests {
                 ],
                 dedupe: .init(replayKey: "headers.x-id", coalesceKey: "body.cluster", coalesceWindowSeconds: 20),
                 maxDeliveryAgeMinutes: 1)
-            let task = try store.create(title: "Jobs", prompt: "Report", schedule: .webhook(hook))
+            let task = try store.create(OhmScheduledTask(title: "Jobs", prompt: "Report", schedule: .webhook(hook)))
             let url = try #require(store.webhookURL(for: task))
             #expect(url.host == "127.0.0.1" && url.lastPathComponent.count == 64 && !store.hasArmedTimer)
             let base = try #require(OhmScheduledWebhookServer.publicBase("https://relay.example:10000/slurm"))
@@ -417,9 +429,10 @@ extension OhmScheduledTaskStoreTests {
                     return false
                 })
             let task = try store.create(
-                title: "Busy", prompt: "Check", schedule: .interval(everySeconds: 60),
-                boundThreadID: thread, gateCommand: "touch ran", skipIfBusy: true,
-                workspacePath: file.deletingLastPathComponent().path)
+                OhmScheduledTask(
+                    title: "Busy", prompt: "Check", schedule: .interval(everySeconds: 60),
+                    boundThreadID: thread, gateCommand: "touch ran", skipIfBusy: true,
+                    workspacePath: file.deletingLastPathComponent().path))
             #expect(try await store.runNow(id: task.id, ownerThreadID: thread) == .skipped)
             #expect(
                 !FileManager.default.fileExists(atPath: file.deletingLastPathComponent().appending(path: "ran").path))
@@ -488,8 +501,9 @@ extension OhmScheduledTaskStoreTests {
 
         try await withStore { store, url in
             let created = try store.create(
-                title: "Model task", prompt: "Summarize", schedule: .interval(everySeconds: 3_600),
-                providerID: "codex", modelID: "gpt-6.2-astra", effortID: "high")
+                OhmScheduledTask(
+                    title: "Model task", prompt: "Summarize", schedule: .interval(everySeconds: 3_600),
+                    providerID: "codex", modelID: "gpt-6.2-astra", effortID: "high"))
             let reloaded = try #require(OhmScheduledTaskStore(storeURL: url).task(id: created.id))
             #expect(reloaded.providerID == "codex")
             #expect(reloaded.modelID == "gpt-6.2-astra")
@@ -553,8 +567,9 @@ extension OhmScheduledTaskStoreTests {
 
         try await withStore { store, url in
             let created = try store.create(
-                title: "Hourly check", prompt: "Check inbox", schedule: .interval(everySeconds: 3_600),
-                notifyOnlyIfActionNeeded: true)
+                OhmScheduledTask(
+                    title: "Hourly check", prompt: "Check inbox", schedule: .interval(everySeconds: 3_600),
+                    notifyOnlyIfActionNeeded: true))
             let reloaded = try #require(OhmScheduledTaskStore(storeURL: url).task(id: created.id))
             #expect(reloaded.notifyOnlyIfActionNeeded)
             #expect(store.reply(for: reloaded)["notifyOnlyIfActionNeeded"] as? Bool == true)

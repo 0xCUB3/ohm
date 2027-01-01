@@ -194,11 +194,7 @@ public enum AgentThreadSendMode: String, Codable, Sendable, Equatable {
     case steer
 }
 
-public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
-    private enum CodingKeys: String, CodingKey {
-        case task, target, title, role, isolation, mode, timeoutMs, callerTrustDial
-    }
-
+public struct AgentDelegateTaskRequest: Sendable, Equatable {
     public let task: String
     public let target: AgentOrchestrationTarget?
     public let title: String?
@@ -228,18 +224,6 @@ public struct AgentDelegateTaskRequest: Codable, Sendable, Equatable {
         self.timeoutMs = timeoutMs
         self.callerTrustDial = callerTrustDial
     }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        task = try container.decode(String.self, forKey: .task)
-        target = try container.decodeIfPresent(AgentOrchestrationTarget.self, forKey: .target)
-        title = try container.decodeIfPresent(String.self, forKey: .title)
-        role = try container.decodeIfPresent(String.self, forKey: .role)
-        isolation = try container.decodeIfPresent(AgentDelegationIsolation.self, forKey: .isolation) ?? .shared
-        mode = try container.decodeIfPresent(AgentDelegationMode.self, forKey: .mode) ?? .async
-        timeoutMs = try container.decodeIfPresent(Int.self, forKey: .timeoutMs)
-        callerTrustDial = try container.decodeIfPresent(TrustDialMode.self, forKey: .callerTrustDial) ?? .ask
-    }
 }
 
 public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
@@ -255,7 +239,7 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
     /// What to do about a task just given that is still under way.
     public var next: String?
     /// What the task has used, with what it gave away in turn.
-    public var usage = HarnessUsage()
+    public var usage: HarnessUsage = [:]
     /// The tasks an `ohm exec` run gave, when the run itself is asked about.
     public var tasks: [AgentDelegatedTaskStatus]?
 
@@ -534,11 +518,8 @@ public enum AgentWorktreeManager {
     }
 
     public static func canonicalPath(_ path: String) -> String {
-        if let resolved = realpath(path, nil) {
-            defer { free(resolved) }
-            return String(cString: resolved)
-        }
-        return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        OhmWorkspaceService.canonicalPath(path)
+            ?? URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
     public static func isInsideOrEqual(_ path: String, root: String) -> Bool {
@@ -616,20 +597,14 @@ public enum AgentWorktreeManager {
 
     public static func removeWorktree(at path: String, repoRoot: String, branch: String? = nil) async {
         let canonicalRepo = canonicalPath(repoRoot)
-        let repoGit = Git(canonicalRepo)
-        if let topLevel = try? await repoGit.runAsync(["rev-parse", "--show-toplevel"]) {
-            let canonicalTopLevel = canonicalPath(topLevel)
-            if isInsideOrEqual(canonicalTopLevel, root: canonicalRepo) {
-                let rootGit = Git(canonicalTopLevel)
-                _ = try? await rootGit.runAsync(["worktree", "remove", "--force", path])
-                _ = try? await rootGit.runAsync(["worktree", "prune"])
-                if let branch, !branch.isEmpty {
-                    _ = try? await rootGit.runAsync(["branch", "-D", branch])
-                }
-            }
+        if let topLevel = try? await Git(canonicalRepo).runAsync(["rev-parse", "--show-toplevel"]),
+            isInsideOrEqual(canonicalPath(topLevel), root: canonicalRepo)
+        {
+            let git = Git(canonicalPath(topLevel))
+            _ = try? await git.runAsync(["worktree", "remove", "--force", path])
+            _ = try? await git.runAsync(["worktree", "prune"])
+            if let branch, !branch.isEmpty { _ = try? await git.runAsync(["branch", "-D", branch]) }
         }
-        if FileManager.default.fileExists(atPath: path) {
-            try? FileManager.default.removeItem(atPath: path)
-        }
+        try? FileManager.default.removeItem(atPath: path)
     }
 }

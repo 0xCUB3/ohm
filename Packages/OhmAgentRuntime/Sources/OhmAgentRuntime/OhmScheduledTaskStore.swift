@@ -6,12 +6,21 @@ import Synchronization
 // MARK: - Types
 
 /// Errors thrown when validating, locating, or authorizing scheduled tasks.
-public enum OhmScheduledTaskError: Error, Sendable, Equatable {
+public enum OhmScheduledTaskError: LocalizedError, Sendable, Equatable {
     case notFound(UUID)
     case unauthorized(UUID)
     case emptyTitle
     case emptyPrompt
     case invalidSchedule(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notFound, .unauthorized: "Scheduled task not found."
+        case .emptyTitle: "A scheduled task needs a title."
+        case .emptyPrompt: "A scheduled task needs a prompt."
+        case .invalidSchedule(let reason): reason
+        }
+    }
 }
 
 /// Terminal outcome recorded after a scheduled task fires.
@@ -236,6 +245,22 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
     /// Returns whether a finished reply matches the quiet sentinel after trimming whitespace.
     public static func isQuietNoActionReply(_ reply: String) -> Bool {
         reply.trimmingCharacters(in: .whitespacesAndNewlines) == noActionSentinel
+    }
+
+    /// Takes what `args` say of the task, as `schedule_task` and `ohm schedule` both name it.
+    public mutating func change(
+        by args: [String: Any], schedule: OhmTaskSchedule, workspace: String?, model: ModelSelection
+    ) {
+        (self.schedule, workspacePath) = (schedule, workspace)
+        (providerID, modelID, effortID) = (model.providerID, model.modelID, model.effortID)
+        title = args["title"] as? String ?? title
+        prompt = args["prompt"] as? String ?? prompt
+        if let command = args["gateCommand"] as? String { gateCommand = command.isEmpty ? nil : command }
+        gateTimeoutSeconds = AgentToolDispatcher.intArg(args["gateTimeoutSeconds"]) ?? gateTimeoutSeconds
+        skipIfBusy = args["skipIfBusy"] as? Bool ?? skipIfBusy
+        notifyOnlyIfActionNeeded = args["notifyOnlyIfActionNeeded"] as? Bool ?? notifyOnlyIfActionNeeded
+        enabled = args["enabled"] as? Bool ?? enabled
+        freshSession = args["freshSession"] as? Bool ?? freshSession
     }
 
     func validateGate() throws {
@@ -550,72 +575,39 @@ public final class OhmScheduledTaskStore: Sendable {
         }
     }
 
-    /// Accept the editable fields only. The store owns run history and the first fire date.
+    /// Checks, persists and schedules a new task. The store owns its run history and first fire date.
     @discardableResult
     public func create(_ draft: OhmScheduledTask) throws -> OhmScheduledTask {
-        try create(
-            id: draft.id, title: draft.title, prompt: draft.prompt, schedule: draft.schedule, enabled: draft.enabled,
-            boundThreadID: draft.boundThreadID, ownerThreadID: draft.ownerThreadID, ownerSpaceID: draft.ownerSpaceID,
-            freshSession: draft.freshSession, sendMode: draft.sendMode,
-            providerID: draft.providerID, modelID: draft.modelID, effortID: draft.effortID,
-            gateCommand: draft.gateCommand,
-            gateTimeoutSeconds: draft.gateTimeoutSeconds, skipIfBusy: draft.skipIfBusy,
-            notifyOnlyIfActionNeeded: draft.notifyOnlyIfActionNeeded,
-            workspacePath: draft.workspacePath)
-    }
-
-    /// Creates, validates, persists, and schedules a new task.
-    @discardableResult
-    public func create(
-        id: UUID = UUID(),
-        title: String,
-        prompt: String,
-        schedule: OhmTaskSchedule,
-        enabled: Bool = true,
-        boundThreadID: UUID? = nil,
-        ownerThreadID: UUID? = nil,
-        ownerSpaceID: UUID? = nil,
-        freshSession: Bool = true,
-        sendMode: OhmScheduledTaskSendMode = .queue,
-        providerID: String? = nil,
-        modelID: String? = nil,
-        effortID: String? = nil,
-        gateCommand: String? = nil,
-        gateTimeoutSeconds: Int = 30,
-        skipIfBusy: Bool = false,
-        notifyOnlyIfActionNeeded: Bool = false,
-        workspacePath: String? = nil
-    ) throws -> OhmScheduledTask {
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTitle.isEmpty else { throw OhmScheduledTaskError.emptyTitle }
-        guard !trimmedPrompt.isEmpty else { throw OhmScheduledTaskError.emptyPrompt }
-        try schedule.validate()
-
-        let reference = now()
-        let computedNext = enabled ? schedule.nextFireDate(after: reference, calendar: calendar) : nil
-        let effectiveEnabled = enabled && (computedNext != nil || !schedule.isOnce)
-
-        let task = OhmScheduledTask(
-            id: id, title: trimmedTitle, prompt: trimmedPrompt, schedule: schedule, enabled: effectiveEnabled,
-            boundThreadID: boundThreadID, ownerThreadID: ownerThreadID ?? boundThreadID, ownerSpaceID: ownerSpaceID,
-            freshSession: freshSession, sendMode: sendMode,
-            providerID: Self.trimmedNonEmpty(providerID), modelID: Self.trimmedNonEmpty(modelID),
-            effortID: Self.trimmedNonEmpty(effortID), gateCommand: gateCommand,
-            gateTimeoutSeconds: gateTimeoutSeconds, skipIfBusy: skipIfBusy,
-            notifyOnlyIfActionNeeded: notifyOnlyIfActionNeeded, workspacePath: workspacePath,
-            lastRunAt: nil, nextRunAt: effectiveEnabled ? computedNext : nil, lastStatus: nil)
-
+        var task = try Self.checked(draft)
+        let next = task.enabled ? task.schedule.nextFireDate(after: now(), calendar: calendar) : nil
+        task.enabled = task.enabled && (next != nil || !task.schedule.isOnce)
+        task.ownerThreadID = task.ownerThreadID ?? task.boundThreadID
+        (task.nextRunAt, task.lastRunAt, task.lastStatus) = (next, nil, nil)
+        (task.lastStatusNote, task.lastError) = (nil, nil)
         try state.withLock { current in
             if !current.loaded { loadLocked(&current) }
             guard current.tasks[task.id] == nil else { throw OhmScheduledTaskError.unauthorized(task.id) }
-            try task.validateGate()
             try persist(Array(current.tasks.values) + [task])
             current.tasks[task.id] = task
             rebuildWaitingIndexLocked(&current)
         }
         reconcile()
         notifyChange()
+        return task
+    }
+
+    /// `draft` as the store keeps it, once it holds what a task needs.
+    private static func checked(_ draft: OhmScheduledTask) throws -> OhmScheduledTask {
+        var task = draft
+        task.title = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        task.prompt = task.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        (task.providerID, task.modelID) = (trimmedNonEmpty(task.providerID), trimmedNonEmpty(task.modelID))
+        task.effortID = trimmedNonEmpty(task.effortID)
+        task.gateTimeoutSeconds = ScheduledTaskGatePolicy().timeout(seconds: task.gateTimeoutSeconds)
+        guard !task.title.isEmpty else { throw OhmScheduledTaskError.emptyTitle }
+        guard !task.prompt.isEmpty else { throw OhmScheduledTaskError.emptyPrompt }
+        try task.schedule.validate()
+        try task.validateGate()
         return task
     }
 
@@ -634,29 +626,8 @@ public final class OhmScheduledTaskStore: Sendable {
             }
             var candidate = existing
             try mutate(&candidate)
-            candidate = OhmScheduledTask(
-                id: existing.id,
-                title: candidate.title.trimmingCharacters(in: .whitespacesAndNewlines),
-                prompt: candidate.prompt.trimmingCharacters(in: .whitespacesAndNewlines),
-                schedule: candidate.schedule, enabled: candidate.enabled,
-                boundThreadID: candidate.boundThreadID, ownerThreadID: existing.ownerThreadID,
-                ownerSpaceID: existing.ownerSpaceID, freshSession: candidate.freshSession,
-                sendMode: candidate.sendMode,
-                providerID: Self.trimmedNonEmpty(candidate.providerID),
-                modelID: Self.trimmedNonEmpty(candidate.modelID),
-                effortID: Self.trimmedNonEmpty(candidate.effortID),
-                gateCommand: candidate.gateCommand,
-                gateTimeoutSeconds: candidate.gateTimeoutSeconds,
-                skipIfBusy: candidate.skipIfBusy,
-                notifyOnlyIfActionNeeded: candidate.notifyOnlyIfActionNeeded,
-                workspacePath: candidate.workspacePath,
-                lastRunAt: candidate.lastRunAt, nextRunAt: candidate.nextRunAt, lastStatus: candidate.lastStatus,
-                lastStatusNote: candidate.lastStatusNote, lastError: candidate.lastError)
-            guard !candidate.title.isEmpty else { throw OhmScheduledTaskError.emptyTitle }
-            guard !candidate.prompt.isEmpty else { throw OhmScheduledTaskError.emptyPrompt }
-            try candidate.schedule.validate()
-            try candidate.validateGate()
-
+            candidate = try Self.checked(candidate)
+            (candidate.ownerThreadID, candidate.ownerSpaceID) = (existing.ownerThreadID, existing.ownerSpaceID)
             if !candidate.enabled {
                 candidate.nextRunAt = nil
             } else if existing.schedule != candidate.schedule || !existing.enabled || candidate.nextRunAt == nil {

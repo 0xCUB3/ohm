@@ -20,16 +20,14 @@ final class FolderInstructionsTests {
             switch self {
             case .guarded, .privateSpace: .guardMode
             case .readOnly, .look: .readFolder
-            case .ask: .askInFolder
-            case .fullAccess: .fullAccess
+            case .ask, .fullAccess: .fullAccess
             }
         }
         var permission: HarnessPermissionMode {
             switch self {
             case .guarded: .guardMode
             case .readOnly: .readFolder
-            case .ask: .askInFolder
-            case .look, .fullAccess, .privateSpace: .fullAccess
+            case .look, .ask, .fullAccess, .privateSpace: .fullAccess
             }
         }
     }
@@ -247,7 +245,6 @@ final class FolderInstructionsTests {
         }
         #expect(hears(.handsFree, .fullAccess))
         #expect(!hears(.ask, .fullAccess))
-        #expect(!hears(.ask, .askInFolder))
         #expect(!hears(.look, .readFolder))
         #expect(!hears(.handsFree, .fullAccess, isPrivate: true))
     }

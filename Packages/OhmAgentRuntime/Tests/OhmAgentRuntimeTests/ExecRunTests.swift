@@ -5,6 +5,46 @@ import Testing
 
 @testable import OhmAgentRuntime
 
+/// A run that gave one task, as Ohm tells of it at the end.
+private struct FinishedRun: AgentOrchestrationHost {
+    let run: UUID
+
+    func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
+        guard taskID == run else { throw AgentDelegationError.taskNotFound(taskID) }
+        var (status, task) = (Self.status, Self.status)
+        task.usage = [.inputTokens: 90, .costMicros: 250_000]
+        status.tasks = [task]
+        return status
+    }
+    private static var status: AgentDelegatedTaskStatus {
+        .init(taskId: "", childThreadId: "", provider: nil, model: nil, workState: "result_available", status: "done")
+    }
+
+    func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities { throw CancellationError() }
+    func delegateTask(_: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
+        throw CancellationError()
+    }
+    func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult { throw CancellationError() }
+    func threadList(_: AgentThreadListRequest) async throws -> AgentThreadListResult { throw CancellationError() }
+    func threadRead(threadID: UUID, maxTurns: Int?) async throws -> AgentThreadReadResult { throw CancellationError() }
+    func threadLaunch(_: AgentThreadLaunchRequest) async throws -> AgentThreadLaunchResult { throw CancellationError() }
+    func threadSend(_: AgentThreadSendRequest) async throws -> AgentThreadSendResult { throw CancellationError() }
+}
+
+/// An agent whose words end as soon as it is told to stop, and which is gone only a while later.
+private final class SlowToStop: HarnessTransport {
+    let kind = HarnessKind.acp
+    let isGone = Mutex(false)
+    private let (events, output) = AsyncStream<HarnessEvent>.makeStream()
+
+    func start(request _: HarnessRequest) async -> AsyncStream<HarnessEvent> { events }
+    func stop() async {
+        output.finish()
+        try? await Task.sleep(for: .milliseconds(100))
+        isGone.withLock { $0 = true }
+    }
+}
+
 /// What holds an agent when nobody watches it. A slip here opens a folder, runs a command or loses a count unseen.
 @Suite("Runs with nobody to ask")
 final class ExecRunTests {
@@ -71,6 +111,20 @@ final class ExecRunTests {
         #expect(try settings(request(.look, skills: [skills])).allow.count == 2)
         #expect(try settings(request(.handsFree)).files == nil)
         #expect(try settings(request(isRun: false)).files == nil)
+    }
+
+    @Test("A folder approved for a run is worked in for that turn only, and never saved")
+    func runFolders() async throws {
+        let suite = "ohm-exec-run-\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let saved = UserDefaultsWorkspaceApprovalStore(suiteName: suite)
+        saved.approve(stranger.path)
+        let service = OhmWorkspaceService(approvalStore: saved)
+        #expect(await service.setPreboundWorkspace(folder.path) == nil)
+        #expect(await service.setPreboundWorkspace(folder.path, runFolders: [folder.path])?.path == folder.path)
+        #expect(saved.approvedPaths() == [stranger.path])
+        #expect(await service.setPreboundWorkspace(folder.path) == nil)
+        #expect(await service.setPreboundWorkspace(stranger.path)?.path == stranger.path)
     }
 
     @Test("A worktree's history is found in its repository, and a made-up one opens nothing")
@@ -193,8 +247,8 @@ final class ExecRunTests {
         #expect(result.outcome == .completed && result.text.contains("Nobody is here to approve this"))
         #expect(result.approvalsNeeded.map(\.actionSummary) == ["git push"])
         #expect(
-            result.usage == HarnessUsage(inputTokens: 45, cacheReadTokens: 30, outputTokens: 3),
-            "Both prompts of the turn count, and a cost nobody told stays unknown.")
+            result.usage == [.inputTokens: 45, .outputTokens: 3],
+            "Both prompts of the turn count, and what one of them doesn't tell is unknown of the turn.")
         #expect(events.withLock { $0 }.contains { if case .approvalRequired = $0 { true } else { false } })
     }
 
@@ -206,6 +260,26 @@ final class ExecRunTests {
             onReply: "end(None)")
         let result = await exec(agent)
         #expect(result.outcome == .completed && result.approvalsNeeded.count == 3)
+    }
+
+    @Test("A run cut short is over only once its agent is gone")
+    func slowStop() async {
+        let agent = SlowToStop()
+        let result = await exec(agent, timeoutSeconds: 0.01)
+        #expect(result.outcome == .timedOut && agent.isGone.withLock { $0 })
+    }
+
+    @Test(
+        "A total says nothing of a count that one part of it doesn't tell",
+        arguments: [
+            ([:], [:]), ([.inputTokens: 90], [.inputTokens: 190]),
+            (
+                [.inputTokens: 90, .cacheReadTokens: 0, .outputTokens: 2],
+                [.inputTokens: 190, .cacheReadTokens: 60, .outputTokens: 22]
+            ),
+        ] as [(HarnessUsage, HarnessUsage)])
+    func unknownCounts(child: HarnessUsage, total: HarnessUsage) {
+        #expect(.total([[.inputTokens: 100, .cacheReadTokens: 60, .outputTokens: 20], child]) == total)
     }
 
     @Test("What a run's agent waits for goes with the agent, while another app's requests are still answered")
@@ -262,7 +336,7 @@ final class ExecRunTests {
         let interrupted = await run.run(request(), on: ClaudeCodeHarness(executablePath: claude))
         let timedOut = await exec(ClaudeCodeHarness(executablePath: claude), timeoutSeconds: 0.3)
         for (result, outcome) in [(interrupted, "interrupted"), (timedOut, "timedOut")] {
-            let line = try #require(OhmJSON.object(result) as? [String: Any])
+            let line = result.json
             #expect(line["event"] as? String == "result" && line["outcome"] as? String == outcome)
             for key in ["usage", "totalUsage"] {
                 let usage = try #require(line[key] as? [String: Any])
@@ -284,8 +358,10 @@ final class ExecRunTests {
             """)
         #expect(
             await exec(ClaudeCodeHarness(executablePath: claude)).usage
-                == HarnessUsage(
-                    inputTokens: 124, cacheReadTokens: 100, cacheWriteTokens: 20, outputTokens: 9, costMicros: 500_000))
+                == [
+                    .inputTokens: 124, .cacheReadTokens: 100, .cacheWriteTokens: 20, .outputTokens: 9,
+                    .costMicros: 500_000,
+                ])
     }
 
     @Test("A run that times out keeps what it had used by then")
@@ -299,15 +375,15 @@ final class ExecRunTests {
                 def event(value): say({"type": "stream_event", "event": value})
                 event({"type": "message_start", "message": {"id": "a", "usage": {"input_tokens": 4, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20, "output_tokens": 1}}})
                 event({"type": "message_delta", "usage": {"output_tokens": 50}})
-                event({"type": "message_start", "message": {"id": "b", "usage": {"input_tokens": 6, "output_tokens": 1}}})
+                event({"type": "message_start", "message": {"id": "b", "usage": {"input_tokens": 6, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 1}}})
             """)
         let result = await exec(ClaudeCodeHarness(executablePath: claude), timeoutSeconds: 1.5)
         #expect(result.outcome == .timedOut)
         #expect(
             result.usage
-                == HarnessUsage(inputTokens: 130, cacheReadTokens: 100, cacheWriteTokens: 20, outputTokens: 51))
+                == [.inputTokens: 130, .cacheReadTokens: 100, .cacheWriteTokens: 20, .outputTokens: 51])
 
-        let line = try #require(OhmJSON.object(result) as? [String: Any])
+        let line = result.json
         let usage = try #require(line["usage"] as? [String: Any])
         #expect(usage["costMicros"] is NSNull, "An unknown cost is written as one, not left out or made zero.")
         #expect(usage["cacheReadTokens"] as? Int == 100 && line["outcome"] as? String == "timedOut")
@@ -341,7 +417,7 @@ final class ExecRunTests {
         let chat = UUID()
         var used: [HarnessUsage] = []
         for _ in 1...2 {
-            var turn = HarnessUsage()
+            var turn = [:] as HarnessUsage
             let request = HarnessRequest(sessionID: chat, prompt: "go", persistSession: true)
             for await event in await harness.start(request: request) {
                 if case .usage(let usage) = event { turn = usage }
@@ -349,9 +425,9 @@ final class ExecRunTests {
             used.append(turn)
         }
         #expect(await harness.warmSessionReuseCount == 1)
-        #expect(used.map(\.inputTokens) == [1000, 300] && used.map(\.cacheReadTokens) == [810, 270])
-        #expect(used.map(\.outputTokens) == [10, 5] && used.map(\.cacheWriteTokens) == [0, 0])
-        #expect(used.allSatisfy { $0.costMicros == nil })
+        #expect(used.map(\.[.inputTokens]) == [1000, 300] && used.map(\.[.cacheReadTokens]) == [810, 270])
+        #expect(used.map(\.[.outputTokens]) == [10, 5] && used.map(\.[.cacheWriteTokens]) == [0, 0])
+        #expect(used.allSatisfy { $0[.costMicros] == nil })
         await harness.stop()
     }
 
@@ -366,9 +442,10 @@ final class ExecRunTests {
         let result = await exec(agent)
         #expect(
             result.usage
-                == HarnessUsage(
-                    inputTokens: 10, cacheReadTokens: 3, cacheWriteTokens: 0, outputTokens: 2, reasoningTokens: 1,
-                    costMicros: 250_000))
+                == [
+                    .inputTokens: 10, .cacheReadTokens: 3, .cacheWriteTokens: 0, .outputTokens: 2, .reasoningTokens: 1,
+                    .costMicros: 250_000,
+                ])
     }
 
     // MARK: - Actions - Delegation
@@ -405,6 +482,48 @@ final class ExecRunTests {
 
         let (target, rest) = OhmCLIArgParser.extractLiveTarget(["mcp", "--run", run.argument])
         #expect(target.run == run && rest == ["mcp"])
+    }
+
+    @Test(
+        "A task given through tool_call counts, and without Ohm's answer the total is unknown, not the agent's own",
+        arguments: ["delegate_task", "tool_call"])
+    func subagentUsage(tool: String) async throws {
+        let claude = try script(
+            """
+            for raw in sys.stdin:
+                message = json.loads(raw)
+                if message["type"] != "user": continue
+                say({"type": "user", "uuid": message["uuid"]})
+                say({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "c", "name": "mcp__ohm__\(tool)", "input": {"name": "delegate_task", "arguments": {"task": "Look"}}}]}})
+                say({"type": "result", "result": "ok", "total_cost_usd": 0.5, "usage": {"input_tokens": 10, "output_tokens": 1}})
+            """)
+        let (socket, nonce) = (
+            URL(filePath: "/tmp/ohm-exec-\(UUID().uuidString.prefix(8))/mcp.sock"), String(repeating: "a", count: 64)
+        )
+        defer { try? FileManager.default.removeItem(at: socket.deletingLastPathComponent()) }
+        let run = MCPAgentRun(title: "Run", providerID: "claude", effortID: nil, request: request())
+        let server = OhmUnixMCPServer(
+            socketURL: socket, sessionNonce: nonce,
+            dispatcherFactory: { _ in
+                let dispatcher = AgentToolDispatcher()
+                await dispatcher.setOrchestrationHost(FinishedRun(run: run.id))
+                return dispatcher
+            })
+        try await server.start()
+        let target = OhmLiveTarget(socketPath: socket.path, nonce: nonce)
+        let result = await exec(ClaudeCodeHarness(executablePath: claude))
+
+        var told = result
+        told.addSubagents(of: run, target: target)
+        #expect(told.subagents?.map(\.usage[.inputTokens]) == [90])
+        #expect(told.totalUsage == [.inputTokens: 100, .costMicros: 750_000], "The task told no output.")
+
+        await server.stop()
+        var untold = result
+        untold.addSubagents(of: run, target: target)
+        let line = untold.json
+        #expect(line["subagents"] is NSNull && line["totalUsage"] is NSNull)
+        #expect((line["usage"] as? [String: Any])?["inputTokens"] as? Int == 10)
     }
 
     // MARK: - Helpers

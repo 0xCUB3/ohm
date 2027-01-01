@@ -660,6 +660,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         threadID: UUID,
         requestedProviderID: String?,
         workspacePath: String?,
+        runFolders: Set<String> = [],
         access: MemoryAccessContext,
         requireConfiguredHarness: Bool = false,
         isValid: () -> Bool,
@@ -695,7 +696,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard isValid() else { return nil }
         if let onHostReady, !(await onHostReady(host)) { return nil }
         guard isValid() else { return nil }
-        async let chosenFolderTask = host.dispatcher.workspaceService.setPreboundWorkspace(workspacePath)
+        async let chosenFolderTask = host.dispatcher.workspaceService.setPreboundWorkspace(
+            workspacePath, runFolders: runFolders)
         async let mcpSocketPathTask = host.server.socketURL.path
         async let mcpNonceTask = host.server.sessionNonce
         let chosenFolder = await chosenFolderTask
@@ -921,7 +923,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard
             let session = await prepareSession(
                 threadID: request.threadID, requestedProviderID: request.providerID,
-                workspacePath: request.workspacePath, access: origin.access,
+                workspacePath: request.workspacePath, runFolders: request.runGrant?.folders ?? [],
+                access: origin.access,
                 isValid: { self.canContinue(threadID: request.threadID, turnID: request.turnID, active: activated) },
                 onHostReady: { host in
                     guard self.canContinue(threadID: request.threadID, turnID: request.turnID, active: false),
@@ -1478,6 +1481,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let stopped = stopWork(in: threadID)
         finish(threadID: threadID, turnID: turnID)
         return stopped
+    }
+
+    func endIdleAgent(of threadID: UUID) async {
+        // A turn that was just stopped ends its agent in there.
+        await threadHosts[threadID]?.cleanup?.value
+        if !hasActiveTurn(for: threadID) { await stopCachedTransport(for: threadID) }
     }
 
     func revokeLease(threadID: UUID, tabID: UUID?) async {

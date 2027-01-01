@@ -35,7 +35,7 @@ struct OrchestrationAndCodexTests {
             prompt: "Read repo",
             workingDirectory: URL(fileURLWithPath: "/tmp"),
             policyContext: AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in true }),
-            permissionMode: .askInFolder,
+            permissionMode: .fullAccess,
             mcpSocketPath: "/tmp/test.sock",
             mcpNonce: "abc123",
             persistSession: true)

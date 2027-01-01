@@ -39,6 +39,14 @@
       "platforms": [
         "mac"
       ]
+    },
+    {
+      "id": "schedule-command-errors",
+      "category": "fixed",
+      "message": "ohm schedule says what is wrong with a schedule or model instead of showing an error number.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }

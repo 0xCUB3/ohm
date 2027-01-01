@@ -41,7 +41,7 @@ extension AskSessionStore {
         guard orchestration.runs[run.id] == nil else { return }
         var grant = AskRunGrant(
             skillFolders: run.skillFolders.compactMap { OhmWorkspaceService.skillFolder(at: $0)?.path })
-        // Approvals go by where the folder really is.
+        // What a chat may work in goes by where the folder really is.
         let folder = run.folder.flatMap { OhmWorkspaceService.validatedWorkspaceDirectory($0) }
             .map(AgentWorktreeManager.canonicalPath)
         if let asked = run.folder {
@@ -54,11 +54,7 @@ extension AskSessionStore {
             }
             // The run may have ended while the person decided.
             try Task.checkCancellation()
-            let approvals = UserDefaultsWorkspaceApprovalStore()
-            if !approvals.isApproved(folder) || runFolders.contains(folder) {
-                approvals.approve(folder)
-                grant.approvedFolders = [folder]
-            }
+            grant.folders = [folder]
         }
         orchestration.runs[run.id] = grant
         guard threadMetadata(run.id) == nil else { return }
@@ -75,28 +71,30 @@ extension AskSessionStore {
         threads.insert(chat, at: 0)
     }
 
-    /// The folders that are approved only while some run goes on, which says nothing for another run.
-    var runFolders: Set<String> { Set(orchestration.runs.values.flatMap(\.approvedFolders)) }
-
-    /// Ends what is left of run `id`: the tasks nobody waits for any more, and all it was allowed.
-    func runEnded(_ id: UUID) {
-        let grant = orchestration.runs.removeValue(forKey: id)
-        for folder in grant?.approvedFolders ?? [] where !runFolders.contains(folder) {
-            UserDefaultsWorkspaceApprovalStore().remove(folder)
-        }
+    /// Ends what is left of run `id`: the tasks nobody waits for any more, and all it was allowed. None of its agents
+    /// runs on this Mac once the task is done, also those kept for a next message.
+    @discardableResult
+    func runEnded(_ id: UUID) -> Task<Void, Never> {
+        orchestration.runs[id] = nil
         var seen: Set<UUID> = []
-        for task in threadMetadata(id)?.delegatedTasks ?? [] where task.isOpen {
-            _ = stopDelegatedTasks(from: task.childThreadID, seen: &seen)
+        var left = tasks(of: id) { $0 == id }
+        for task in left where task.isOpen { _ = stopDelegatedTasks(from: task.childThreadID, seen: &seen) }
+        var ends: [Task<Void, Never>] = []
+        while let task = left.popLast() {
+            left += tasks(givenBy: task)
+            if task.hostDeviceID == nil { ends.append(Task { await local?.endIdleAgent(of: task.childThreadID) }) }
         }
+        return Task { for end in ends { await end.value } }
     }
 
     /// How run `id` stands with every task it gave, once `ohm exec` asks at its end.
-    fileprivate func finishedRun(_ id: UUID) throws -> AgentDelegatedTaskStatus {
-        runEnded(id)
-        guard let chat = threadMetadata(id) else { throw AgentDelegationError.taskNotFound(id) }
-        let tasks = try chat.delegatedTasks.map { try delegatedTaskStatus(taskID: $0.id) }
+    fileprivate func finishedRun(_ id: UUID) async throws -> AgentDelegatedTaskStatus {
+        await runEnded(id).value
+        // One that gave nothing away has no chat.
+        let chat = threadMetadata(id)
+        let tasks = try tasks(of: id) { $0 == id }.map { try delegatedTaskStatus(taskID: $0.id) }
         var status = AgentDelegatedTaskStatus(
-            taskId: id.uuidString, childThreadId: id.uuidString, provider: chat.providerID, model: chat.modelID,
+            taskId: id.uuidString, childThreadId: id.uuidString, provider: chat?.providerID, model: chat?.modelID,
             workState: DelegatedTaskProgress.resultAvailable.rawValue, status: "done")
         (status.usage, status.tasks) = (.total(tasks.map(\.usage)), tasks)
         return status
@@ -377,7 +375,7 @@ extension AskSessionStore {
                 pending.append(child)
             }
         }
-        return (root.id, active.count + orchestration.reservedDelegationsByRoot[root.id, default: 0])
+        return (root.id, active.count + orchestration.reservations.values.count { $0.root == root.id })
     }
 
     /// Gives `request` to a chat of its own. Unless it `wakesParent`, the agent that gave it asks for the result itself.
@@ -396,34 +394,12 @@ extension AskSessionStore {
             throw AgentDelegationError.tooManyActive(max: AgentDelegationLimits.maxActiveSubagents)
         }
         let localLoadBeforeReservation = parent.hostDeviceID == nil ? localHostLoad() : nil
-        orchestration.reservedDelegationsByRoot[rootID, default: 0] += 1
-        var holdsCapacitySlot = true
+        let taskID = UUID()
         let mayRunLocally =
             parent.hostDeviceID == nil
             && (Self.nonEmpty(request.target?.mac) == nil || Self.isAutoMac(request.target?.mac))
-        var holdsLocalLoadSlot = mayRunLocally
-        if holdsLocalLoadSlot {
-            orchestration.reservedLocalDelegations += 1
-        }
-        func releaseCapacitySlot() {
-            guard holdsCapacitySlot else { return }
-            holdsCapacitySlot = false
-            let remaining = orchestration.reservedDelegationsByRoot[rootID, default: 1] - 1
-            if remaining <= 0 {
-                orchestration.reservedDelegationsByRoot.removeValue(forKey: rootID)
-            } else {
-                orchestration.reservedDelegationsByRoot[rootID] = remaining
-            }
-        }
-        func releaseLocalLoadSlot() {
-            guard holdsLocalLoadSlot else { return }
-            holdsLocalLoadSlot = false
-            orchestration.reservedLocalDelegations = max(0, orchestration.reservedLocalDelegations - 1)
-        }
-        defer {
-            releaseCapacitySlot()
-            releaseLocalLoadSlot()
-        }
+        orchestration.reservations[taskID] = (rootID, mayRunLocally)
+        defer { orchestration.reservations[taskID] = nil }
 
         let localIdentity: WorkspaceFolderFacts? =
             if let own = parent.workspacePath, parent.hostDeviceID == nil,
@@ -431,68 +407,49 @@ extension AskSessionStore {
             {
                 await WorkspaceFolderFacts.identity(of: own)
             } else { nil }
+        var (workspacePath, remoteList): (String?, BrowserAskHostedChats?) = (nil, nil)
         let host: BrowserAskHost
-        let preResolvedWorkspace: String?
-        let preResolvedList: BrowserAskHostedChats?
         if Self.isAutoMac(request.target?.mac) {
-            let resolved = try await resolveAutoHost(
+            (host, workspacePath, remoteList) = try await resolveAutoHost(
                 for: parent, localIdentity: localIdentity, explicitWorkspace: request.target?.workspace,
                 localLoadOverride: localLoadBeforeReservation)
-            (host, preResolvedWorkspace, preResolvedList) = resolved
         } else {
             host = try resolveHost(named: request.target?.mac, for: parent)
-            preResolvedWorkspace = nil
-            preResolvedList = nil
         }
         let sel = try resolveSelection(target: request.target, on: host, fallbackParent: parent)
         let isHere = host.id == parent.hostDeviceID
         if host.isLocal {
             let load = localHostLoad()
-            let otherTurns = load.activeTurns - (holdsLocalLoadSlot ? 1 : 0)
+            let otherTurns = load.activeTurns - (mayRunLocally ? 1 : 0)
             if load.memoryPressure != .normal, otherTurns >= load.maxConcurrentTurns {
                 throw AgentDelegationError.invalidTarget(
                     "This Mac is low on memory. Wait for a turn to finish or use another Mac.")
             }
-            if !holdsLocalLoadSlot {
-                orchestration.reservedLocalDelegations += 1
-                holdsLocalLoadSlot = true
-            }
-        } else {
-            releaseLocalLoadSlot()
         }
-        let taskID = UUID()
+        orchestration.reservations[taskID]?.isLocal = host.isLocal
         let title = Self.nonEmpty(request.title) ?? ChatTitle.local(for: request.task)
         if isHere, let named = Self.nonEmpty(request.target?.workspace), named != parent.workspacePath {
             throw AgentDelegationError.invalidTarget("A task on this Mac works in this chat's own folder.")
         }
-        var workspacePath: String?
-        var remoteList = preResolvedList
         if isHere {
             workspacePath = parent.workspacePath
-        } else if let preResolvedWorkspace {
-            workspacePath = preResolvedWorkspace
-        } else {
-            if let id = host.id, remoteList == nil {
-                remoteList = try? await remote.chats(on: id)
-            }
+        } else if workspacePath == nil {
+            if let id = host.id, remoteList == nil { remoteList = try? await remote.chats(on: id) }
             workspacePath = try await workspace(
                 on: host, for: parent, named: request.target?.workspace,
                 knownList: remoteList, localIdentity: localIdentity)
         }
-        var worktree: (path: String, branch: String, addedApproval: Bool)?
+        var worktree: (path: String, branch: String)?
         var gitRecord: DelegatedGitRecord?
         if request.isolation == .worktree {
             guard let repo = workspacePath, !repo.isEmpty else {
                 throw AgentDelegationError.worktreeFailed("This chat has no folder to make one of.")
             }
             if isHere {
-                worktree = try await createAuthorizedWorktreeWithApprovalTracking(
+                worktree = try await createAuthorizedWorktree(
                     repoPath: repo, taskID: taskID, title: title, for: parent.id,
-                    parentWorkspace: parent.workspacePath, requireAuthorizedSource: true, runSetup: false)
+                    parentWorkspace: parent.workspacePath, run: run(of: parent.id))
                 workspacePath = worktree?.path
-                if worktree?.addedApproval == true, let workspacePath {
-                    orchestration.runs[rootID]?.approvedFolders.append(workspacePath)
-                }
             } else if let hostID = host.id,
                 (remoteList?.delegatedGitVersion ?? 0) >= DelegatedGitWire.version,
                 let localRepo = parent.workspacePath, parent.hostDeviceID == nil,
@@ -501,17 +458,10 @@ extension AskSessionStore {
                 let headCommit = try? await DelegatedGitTransfer.headCommit(in: localRepo)
             {
                 let explicitWorkspace = Self.nonEmpty(request.target?.workspace)
-                let shouldAttemptCrossRepoSync: Bool
-                if let explicitWorkspace,
-                    let matchedRemoteFolder = remoteList?.folders.first(where: {
-                        Self.normalizedFolderKey($0.path) == Self.normalizedFolderKey(explicitWorkspace)
-                    })
-                {
-                    shouldAttemptCrossRepoSync = Self.matchesRepository(matchedRemoteFolder, identity: identity)
-                } else {
-                    shouldAttemptCrossRepoSync = true
+                let named = explicitWorkspace.flatMap { path in
+                    remoteList?.folders.first { Self.normalizedFolderKey($0.path) == Self.normalizedFolderKey(path) }
                 }
-                if shouldAttemptCrossRepoSync {
+                if named.map({ Self.matchesRepository($0, identity: identity) }) ?? true {
                     let wireIdentity = DelegatedRepoIdentity(
                         repositoryFingerprint: identity.repositoryFingerprint,
                         rootCommitSHA: identity.rootCommitSHA)
@@ -535,7 +485,7 @@ extension AskSessionStore {
                             throw AgentDelegationError.worktreeFailed(
                                 synced.message ?? "Could not prepare exact-commit worktree on \(host.name).")
                         }
-                        worktree = (path: preparedPath, branch: synced.branch ?? "HEAD", addedApproval: false)
+                        worktree = (path: preparedPath, branch: synced.branch ?? "HEAD")
                         workspacePath = preparedPath
                         gitRecord = DelegatedGitRecord(
                             taskID: taskID, hostDeviceID: hostID, localRepoPath: localRepo,
@@ -553,10 +503,7 @@ extension AskSessionStore {
         guard thread(parentThreadID)?.runningTurn?.id == parent.runningTurn?.id,
             wakesParent || orchestration.runs[parentThreadID] != nil
         else {
-            if isHere, let worktree, let repo = parent.workspacePath {
-                if worktree.addedApproval { await OhmWorkspaceService().revokeTemporaryFolder(worktree.path) }
-                await AgentWorktreeManager.removeWorktree(at: worktree.path, repoRoot: repo, branch: worktree.branch)
-            }
+            if isHere, let worktree, let repo = parent.workspacePath { await Self.discard(worktree, of: repo) }
             throw AgentDelegationError.unavailable
         }
         if let gitRecord {
@@ -594,8 +541,7 @@ extension AskSessionStore {
         }
         if !wakesParent { task.delivery.dispose() } else if request.mode == .wait { task.delivery.awaitInline() }
         update(parent.id, touch: false, content: false) { $0.delegatedTasks.append(task) }
-        releaseCapacitySlot()
-        releaseLocalLoadSlot()
+        orchestration.reservations[taskID] = nil
         applyDelegatedSummary(
             task.step(status: "running", summary: request.role ?? String(localized: "Working…")),
             to: parentTurnID, in: parent.id)
@@ -643,32 +589,18 @@ extension AskSessionStore {
         if !task.isOpen, !isImporting, readerID == parentID, task.delivery.state == .pending {
             changeTask(taskID, in: parentID) { $0.delivery.acknowledge(isFinished: true) }
         }
-        let progress: DelegatedTaskProgress =
+        let (progress, status, summary): (DelegatedTaskProgress, String?, String?) =
             if isImporting {
-                .working
+                (.working, "running", String(localized: "Importing Git result…"))
             } else if task.isOpen {
-                delegatedTaskProgress(of: task.childThreadID)
+                (delegatedTaskProgress(of: task.childThreadID), standing?.state.id, standing?.summary)
             } else {
-                .resultAvailable
-            }
-        let status =
-            if isImporting {
-                "running"
-            } else {
-                task.result?.status ?? standing?.state.id ?? "failed"
-            }
-        let summary =
-            if isImporting {
-                String(localized: "Importing Git result…")
-            } else if task.isOpen {
-                standing?.summary
-            } else {
-                fullSummary(of: task)
+                (.resultAvailable, task.result?.status, fullSummary(of: task))
             }
         var answer = AgentDelegatedTaskStatus(
             taskId: taskID.uuidString, childThreadId: task.childThreadID.uuidString,
             provider: task.providerID, model: task.modelID, mac: task.macName, workState: progress.rawValue,
-            status: status, summary: summary, worktreePath: task.worktreePath)
+            status: status ?? "failed", summary: summary, worktreePath: task.worktreePath)
         answer.usage = usage(of: task)
         return answer
     }
@@ -824,8 +756,7 @@ extension AskSessionStore {
         }
         return try await createAuthorizedWorktree(
             repoPath: repoPath, taskID: delegation.delegatedTaskID, title: delegation.title,
-            for: delegation.parentThreadID, parentWorkspace: nil, requireAuthorizedSource: true, runSetup: false,
-            from: .origin)
+            for: delegation.parentThreadID, parentWorkspace: nil, from: .origin)
     }
 
     // MARK: - Actions - Multi-Thread Orchestration
@@ -834,61 +765,34 @@ extension AskSessionStore {
         AgentWorktreeManager.canonicalPath(path.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// Creates a git worktree, checks cancellation around every async step, authorizes the folder,
-    /// optionally runs the setup script, and removes the worktree on any failure or cancellation.
+    /// Makes a worktree an agent may work in, for good or only while `run` goes on. A chat stopped meanwhile, or any
+    /// failure, leaves none behind.
     private func createAuthorizedWorktree(
-        repoPath: String, taskID: UUID, title: String, for threadID: UUID,
-        parentWorkspace: String?, requireAuthorizedSource: Bool, runSetup: Bool,
-        from base: AgentWorktreeManager.Base = .head
+        repoPath: String, taskID: UUID, title: String, for threadID: UUID, parentWorkspace: String?,
+        from base: AgentWorktreeManager.Base = .head, run: UUID? = nil
     ) async throws -> (path: String, branch: String) {
-        let created = try await createAuthorizedWorktreeWithApprovalTracking(
-            repoPath: repoPath, taskID: taskID, title: title, for: threadID,
-            parentWorkspace: parentWorkspace, requireAuthorizedSource: requireAuthorizedSource,
-            runSetup: runSetup, from: base)
-        return (path: created.path, branch: created.branch)
-    }
-
-    private func createAuthorizedWorktreeWithApprovalTracking(
-        repoPath: String, taskID: UUID, title: String, for threadID: UUID,
-        parentWorkspace: String?, requireAuthorizedSource: Bool, runSetup: Bool,
-        from base: AgentWorktreeManager.Base = .head
-    ) async throws -> (path: String, branch: String, addedApproval: Bool) {
-        if requireAuthorizedSource, !Self.isAuthorizedWorktreeSource(repoPath, parentWorkspace: parentWorkspace) {
+        guard Self.isAuthorizedWorktreeSource(repoPath, parentWorkspace: parentWorkspace) else {
             throw AgentDelegationError.worktreeFailed("Source repository is not an authorized workspace.")
         }
-        let initialGeneration = currentCancellationGeneration(for: threadID)
-        func ensureActive() throws {
-            guard currentCancellationGeneration(for: threadID) == initialGeneration else {
-                throw AgentDelegationError.unavailable
-            }
-        }
-        let created = try await AgentWorktreeManager.createWorktree(
+        let generation = currentCancellationGeneration(for: threadID)
+        var created = try await AgentWorktreeManager.createWorktree(
             repoPath: repoPath, taskID: taskID, title: title, from: base)
-        var addedApproval = false
-        do {
-            try ensureActive()
-            guard let approved = await OhmWorkspaceService().approveTemporaryFolder(created.path) else {
-                throw AgentDelegationError.worktreeFailed("Created worktree path failed authorization.")
+        created.path = AgentWorktreeManager.canonicalPath(created.path)
+        let isAllowed =
+            if let run { orchestration.runs[run]?.folders.insert(created.path) != nil } else {
+                await OhmWorkspaceService().approveUserSelectedFolder(created.path) != nil
             }
-            addedApproval = approved.addedApproval
-            try ensureActive()
-            if runSetup {
-                let setup = await OhmHooksEngine().runWorktreeSetupScript(in: approved.canonical, repoRoot: repoPath)
-                try ensureActive()
-                guard setup.succeeded else {
-                    let detail = setup.output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240)
-                    throw AgentDelegationError.worktreeFailed(
-                        "Worktree setup script exited \(setup.exitCode)" + (detail.isEmpty ? "." : ": \(detail)"))
-                }
-            }
-            return (path: approved.canonical, branch: created.branch, addedApproval: addedApproval)
-        } catch {
-            if addedApproval {
-                await OhmWorkspaceService().revokeTemporaryFolder(created.path)
-            }
-            await AgentWorktreeManager.removeWorktree(at: created.path, repoRoot: repoPath, branch: created.branch)
-            throw error
+        guard isAllowed, currentCancellationGeneration(for: threadID) == generation else {
+            await Self.discard(created, of: repoPath)
+            throw isAllowed
+                ? AgentDelegationError.unavailable : .worktreeFailed("Created worktree path failed authorization.")
         }
+        return created
+    }
+
+    private static func discard(_ worktree: (path: String, branch: String), of repo: String) async {
+        await OhmWorkspaceService().revokeTemporaryFolder(worktree.path)
+        await AgentWorktreeManager.removeWorktree(at: worktree.path, repoRoot: repo, branch: worktree.branch)
     }
 
     private static func isAuthorizedWorktreeSource(_ repoPath: String, parentWorkspace: String?) -> Bool {
@@ -930,6 +834,9 @@ extension AskSessionStore {
 
     func deliverScheduledTask(_ task: OhmScheduledTask) async -> Bool {
         do { try checkScheduledWake(task) } catch { return false }
+        let wake = AskWakeNotification(
+            source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString],
+            notifyOnlyIfActionNeeded: task.notifyOnlyIfActionNeeded)
         let expectedWorkspace = Self.nonEmpty(task.workspacePath)
         let bound = task.boundThreadID.flatMap { thread($0) }
         let hasTaskModel = task.providerID != nil || task.modelID != nil
@@ -944,12 +851,7 @@ extension AskSessionStore {
                     $0.effortID = task.effortID
                 }
             }
-            let isMoving: Bool
-            if let current = visibleThread(target.id), case .underway = moves[current.id] {
-                isMoving = true
-            } else {
-                isMoving = false
-            }
+            let isMoving = if case .underway = moves[target.id] { true } else { false }
             if hasTaskModel, let updated = visibleThread(target.id),
                 let host = host(of: updated), host.isReachable, !hasLockedAttachedPage(for: updated.id),
                 !isMoving,
@@ -958,20 +860,12 @@ extension AskSessionStore {
             {
                 // Start the turn so the chat fails visibly with the normal message instead of falling back silently.
                 guard !updated.isRunning || task.sendMode == .auto else { return false }
-                let wakePrompt = Self.scheduledPrompt(
-                    task.prompt, notifyOnlyIfActionNeeded: task.notifyOnlyIfActionNeeded)
-                send(
-                    wakePrompt, in: updated.id, clearsPendingAttachments: false,
-                    wakeNotification: .init(
-                        source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString],
-                        notifyOnlyIfActionNeeded: task.notifyOnlyIfActionNeeded),
-                    allowsProviderFallback: false)
+                sendScheduled(task.prompt, wake, in: updated.id, allowsProviderFallback: false)
                 return true
             }
             return deliverScheduledWake(
-                taskID: task.id.uuidString, title: task.title, prompt: task.prompt,
-                in: target.id, steerIfRunning: task.sendMode == .auto, allowsProviderFallback: !hasTaskModel,
-                notifyOnlyIfActionNeeded: task.notifyOnlyIfActionNeeded)
+                wake, prompt: task.prompt, in: target.id, steerIfRunning: task.sendMode == .auto,
+                allowsProviderFallback: !hasTaskModel)
         }
         guard let spaceID = task.ownerSpaceID ?? bound?.spaceID, isSpaceLocked?(spaceID) != true else { return false }
         let workspacePath = expectedWorkspace ?? bound?.workspacePath
@@ -998,37 +892,35 @@ extension AskSessionStore {
             deleteThread(fresh.id)
             return false
         }
-        let wakePrompt = Self.scheduledPrompt(task.prompt, notifyOnlyIfActionNeeded: task.notifyOnlyIfActionNeeded)
-        send(
-            wakePrompt, in: fresh.id, clearsPendingAttachments: false,
-            wakeNotification: .init(
-                source: .scheduledTask, outcome: "fired", summary: task.title, taskIDs: [task.id.uuidString],
-                notifyOnlyIfActionNeeded: task.notifyOnlyIfActionNeeded),
-            allowsProviderFallback: !hasTaskModel)
+        sendScheduled(task.prompt, wake, in: fresh.id, allowsProviderFallback: !hasTaskModel)
         return true
+    }
+
+    private func sendScheduled(
+        _ prompt: String, _ wake: AskWakeNotification, in id: UUID, allowsProviderFallback: Bool
+    ) {
+        send(
+            Self.scheduledPrompt(prompt, for: wake), in: id,
+            clearsPendingAttachments: false, wakeNotification: wake, allowsProviderFallback: allowsProviderFallback)
     }
 
     @discardableResult
     func deliverScheduledWake(
-        taskID: String, title: String, prompt: String, in threadID: UUID, steerIfRunning: Bool,
-        allowsProviderFallback: Bool = true, notifyOnlyIfActionNeeded: Bool = false
+        _ wake: AskWakeNotification, prompt: String, in threadID: UUID, steerIfRunning: Bool,
+        allowsProviderFallback: Bool = true
     ) -> Bool {
         guard let target = visibleThread(threadID), sendBlocker(in: target) == nil else { return false }
-        let notification = AskWakeNotification(
-            source: .scheduledTask, outcome: "fired", summary: title, taskIDs: [taskID],
-            notifyOnlyIfActionNeeded: notifyOnlyIfActionNeeded)
-        let wakePrompt = Self.scheduledPrompt(prompt, notifyOnlyIfActionNeeded: notifyOnlyIfActionNeeded)
         if steerIfRunning || !target.isRunning {
-            send(
-                wakePrompt, in: threadID, clearsPendingAttachments: false, wakeNotification: notification,
-                allowsProviderFallback: allowsProviderFallback)
+            sendScheduled(prompt, wake, in: threadID, allowsProviderFallback: allowsProviderFallback)
             return true
         }
-        return enqueueWake(notification, prompt: wakePrompt, in: threadID, mode: .queue) != nil
+        return enqueueWake(wake, prompt: Self.scheduledPrompt(prompt, for: wake), in: threadID, mode: .queue) != nil
     }
 
-    private static func scheduledPrompt(_ prompt: String, notifyOnlyIfActionNeeded: Bool) -> String {
-        guard notifyOnlyIfActionNeeded, !prompt.contains(OhmScheduledTask.quietCheckInstruction) else { return prompt }
+    private static func scheduledPrompt(_ prompt: String, for wake: AskWakeNotification) -> String {
+        guard wake.notifyOnlyIfActionNeeded, !prompt.contains(OhmScheduledTask.quietCheckInstruction) else {
+            return prompt
+        }
         let separator = prompt.contains(BrowserAskTurn.contextMarker) ? "\n\n" : BrowserAskTurn.contextMarker
         return prompt + separator + OhmScheduledTask.quietCheckInstruction
     }
@@ -1101,7 +993,7 @@ extension AskSessionStore {
         if request.isolation == .worktree, host.isLocal, let repo = folder {
             let created = try await createAuthorizedWorktree(
                 repoPath: repo, taskID: UUID(), title: request.title ?? request.message, for: parentThreadID,
-                parentWorkspace: caller.workspacePath, requireAuthorizedSource: true, runSetup: false)
+                parentWorkspace: caller.workspacePath)
             folder = created.path
             worktreePath = created.path
         }
@@ -1127,22 +1019,11 @@ extension AskSessionStore {
         guard let trimmed = Self.nonEmpty(request.message) else {
             throw AgentDelegationError.invalidTarget("Message cannot be empty.")
         }
-        let action: String
-        switch request.mode {
-        case .steer:
+        let action = request.mode == .steer ? "steered" : target.isRunning ? "queued" : "sent"
+        if request.mode == .steer || request.mode == .auto && !target.isRunning {
             send(trimmed, in: target.id, clearsPendingAttachments: false, startedBy: target.id)
-            action = "steered"
-        case .queue:
+        } else {
             _ = enqueue(trimmed, in: target.id)
-            action = target.isRunning ? "queued" : "sent"
-        case .auto:
-            if target.isRunning {
-                _ = enqueue(trimmed, in: target.id)
-                action = "queued"
-            } else {
-                send(trimmed, in: target.id, clearsPendingAttachments: false, startedBy: target.id)
-                action = "sent"
-            }
         }
         return .init(
             threadId: target.id.uuidString, action: action,
@@ -1211,8 +1092,9 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, @unchecked S
 
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
         if startChat != nil {
-            if taskID == parentThreadID { return try await withStore { try $0.finishedRun(taskID) } }
-            await store?.waitForDelegatedTask(taskID)
+            guard let store else { throw AgentDelegationError.unavailable }
+            if taskID == parentThreadID { return try await store.finishedRun(taskID) }
+            await store.waitForDelegatedTask(taskID)
         }
         return try await withStore { [parentThreadID] in
             try $0.delegatedTaskStatus(taskID: taskID, readBy: parentThreadID)

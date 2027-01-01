@@ -1268,13 +1268,38 @@ public enum HarnessEvent: Sendable, Equatable {
     case toolCallWork(callID: String, AgentStepWork)
     case toolCallOutput(callID: String, String)
     case approvalRequired(AgentApprovalRequest)
-    /// What the turn has used so far, so one cut short keeps its count. What a later one leaves out stays as it was.
+    /// What the turn has used so far, so one cut short keeps its count.
     case usage(HarnessUsage)
     case completed(finalText: String)
     case failed(message: String)
 }
 
 extension HarnessEvent {
+    /// The event as `ohm exec --json` prints it: one object whose `event` names it, beside what it says.
+    public var json: [String: Any] {
+        let said: [String: Any?] =
+            switch self {
+            case .textDelta(let text): ["event": "textDelta", "text": text]
+            case .reasoningDelta(let text): ["event": "reasoningDelta", "text": text]
+            case .modelResolved(let model): ["event": "modelResolved", "model": model]
+            case .toolCallStarted(let name, let id): ["event": "toolCallStarted", "name": name, "callID": id]
+            case .toolCallDetail(let id, let kind, let target, let count, let intent):
+                [
+                    "event": "toolCallDetail", "callID": id, "kind": kind.rawValue, "target": target, "count": count,
+                    "intent": intent,
+                ]
+            case .toolCallFinished(let name, let id, let isError, let failure):
+                ["event": "toolCallFinished", "name": name, "callID": id, "isError": isError, "failure": failure]
+            case .toolCallWork(let id, let work): ["event": "toolCallWork", "callID": id, "work": OhmJSON.object(work)]
+            case .toolCallOutput(let id, let text): ["event": "toolCallOutput", "callID": id, "text": text]
+            case .approvalRequired(let approval): ["event": "approvalRequired", "approval": OhmJSON.object(approval)]
+            case .usage(let usage): ["event": "usage", "usage": OhmJSON.object(usage)]
+            case .completed(let text): ["event": "completed", "text": text]
+            case .failed(let message): ["event": "failed", "message": message]
+            }
+        return said.compactMapValues(\.self)
+    }
+
     private static let failureKeys = ["text", "error", "content", "structured_content"]
 
     /// Some agents send a whole message after streaming any number of its leading characters.
@@ -1309,11 +1334,12 @@ public enum HarnessSandbox: String, Sendable, Equatable, CaseIterable {
 public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIterable {
     case guardMode = "guard"
     case readFolder = "read-folder"
+    /// How Auto works in a folder with an agent that only knows to ask. No chat is set to it.
     case askInFolder = "ask-in-folder"
     case fullAccess = "full-access"
 
     public init(_ gate: AgentFolderGate) {
-        self = gate.changes ? .fullAccess : gate.asks ? .askInFolder : gate.reads ? .readFolder : .guardMode
+        self = gate.changes ? .fullAccess : gate.reads ? .readFolder : .guardMode
     }
 }
 
@@ -1421,18 +1447,13 @@ public struct HarnessRequest: Sendable {
         guard !policyContext.isPrivateSpace, workingDirectory != nil, permissionMode != .guardMode else {
             return .guardMode
         }
-        if policyContext.trustDialMode == .look { return .readFolder }
-        return permissionMode == .askInFolder && policyContext.approvalHandler == nil ? .readFolder : permissionMode
+        return policyContext.trustDialMode == .look ? .readFolder : permissionMode
     }
 
     /// Only Full Access (`.handsFree`) with an attached folder lifts the sandbox. Auto (`.ask`) stays in the folder.
     public var sandbox: HarnessSandbox {
-        switch effectivePermissionMode {
-        case .fullAccess:
-            policyContext.trustDialMode == .handsFree ? .fullAccess : .workspaceWrite
-        case .guardMode, .readFolder, .askInFolder:
-            .readOnly
-        }
+        guard effectivePermissionMode == .fullAccess else { return .readOnly }
+        return policyContext.trustDialMode == .handsFree ? .fullAccess : .workspaceWrite
     }
 
     var confinesCommands: Bool { sandboxesCommands && sandbox == .workspaceWrite }

@@ -7,37 +7,46 @@ import Synchronization
 public final class OhmExecRun: Sendable {
     // MARK: - Types
 
-    public enum Outcome: String, Sendable, Encodable { case completed, failed, timedOut, interrupted }
+    public enum Outcome: String, Sendable { case completed, failed, timedOut, interrupted }
 
     /// What the run comes to, its last line in `--json`. A run cut short keeps what it had used by then.
-    public struct Result: Sendable, Encodable {
-        private enum CodingKeys: CodingKey {
-            case event, outcome, text, message, usage, subagents, totalUsage, approvalsNeeded
-        }
-
+    public struct Result: Sendable {
         public fileprivate(set) var outcome = Outcome.completed
         public fileprivate(set) var text = ""
         public fileprivate(set) var message: String?
         /// What the agent itself used.
-        public fileprivate(set) var usage = HarnessUsage()
+        public fileprivate(set) var usage: HarnessUsage = [:]
         public fileprivate(set) var approvalsNeeded: [AgentApprovalRequest] = []
-        /// Whether the agent gave tasks away, which Ohm then knows of.
-        public fileprivate(set) var delegates = false
-        /// The tasks it gave away, each with what that used.
-        public var subagents: [AgentDelegatedTaskStatus] = []
+        /// Whether the agent may have given tasks away, also by a call in `tool_call`, which Ohm then knows of.
+        fileprivate var mayDelegate = false
+        /// The tasks it gave away, each with what that used. Nil when Ohm no longer says.
+        public private(set) var subagents: [AgentDelegatedTaskStatus]? = []
 
-        public var totalUsage: HarnessUsage { .total([usage] + subagents.map(\.usage)) }
+        /// What all of them used, or nil while what the tasks used is unknown.
+        public var totalUsage: HarnessUsage? { subagents.map { .total([usage] + $0.map(\.usage)) } }
 
-        public func encode(to encoder: any Encoder) throws {
-            var line = encoder.container(keyedBy: CodingKeys.self)
-            try line.encode("result", forKey: .event)
-            try line.encode(outcome, forKey: .outcome)
-            try line.encode(text, forKey: .text)
-            try line.encodeIfPresent(message, forKey: .message)
-            try line.encode(usage, forKey: .usage)
-            try line.encode(subagents, forKey: .subagents)
-            try line.encode(totalUsage, forKey: .totalUsage)
-            try line.encode(approvalsNeeded, forKey: .approvalsNeeded)
+        /// Asks Ohm what became of the tasks `run` gave away. Asking about the run itself ends what of it still goes on.
+        public mutating func addSubagents(of run: MCPAgentRun, target: OhmLiveTarget) {
+            guard mayDelegate else { return }
+            var target = target
+            target.run = run
+            var live = OhmSocketClient(target: target, timeoutSeconds: 10)
+            live.waitsForPerson = false
+            let reply = try? live.callTool("task_status", arguments: ["taskId": run.id.uuidString])
+            let status = reply.flatMap {
+                try? JSONDecoder().decode(AgentDelegatedTaskStatus.self, from: Data($0.utf8))
+            }
+            subagents = status?.tasks
+        }
+
+        public var json: [String: Any] {
+            var line: [String: Any] = [
+                "event": "result", "outcome": outcome.rawValue, "text": text, "usage": OhmJSON.object(usage),
+                "subagents": OhmJSON.object(subagents), "totalUsage": OhmJSON.object(totalUsage),
+                "approvalsNeeded": OhmJSON.object(approvalsNeeded),
+            ]
+            line["message"] = message
+            return line
         }
     }
 
@@ -85,7 +94,9 @@ public final class OhmExecRun: Sendable {
         }
         for await event in events { take(event) }
         deadline?.cancel()
-        stopper.cancel()
+        end.finish()
+        // An agent told to stop may be slow to, and is gone before the run tells what it came to.
+        await stopper.value
         return state.withLock { $0 }
     }
 
@@ -93,8 +104,9 @@ public final class OhmExecRun: Sendable {
         state.withLock { result in
             switch event {
             case .textDelta(let text): result.text += text
-            case .usage(let usage): result.usage = result.usage.updated(by: usage)
-            case .toolCallStarted(let name, _) where name == "delegate_task": result.delegates = true
+            case .usage(let usage): result.usage = usage
+            case .toolCallStarted("delegate_task", _), .toolCallStarted(AgentToolCatalog.toolCallToolName, _):
+                result.mayDelegate = true
             case .approvalRequired(let approval): result.approvalsNeeded.append(approval)
             case .completed(let text): if !text.isEmpty { result.text = text }
             case .failed(let message) where result.outcome == .completed:
@@ -104,4 +116,38 @@ public final class OhmExecRun: Sendable {
             onEvent(event)
         }
     }
+}
+
+/// What `ohm exec` tells Ohm of its run. The tasks its agent gives away then belong to a chat in the same folder, which
+/// may do no more than the run may.
+public struct MCPAgentRun: Codable, Sendable, Hashable {
+    // MARK: - Variables
+
+    public let id: UUID
+    public let title: String
+    public let trustDialMode: TrustDialMode
+    public let providerID: String
+    public let modelID: String?
+    public let effortID: String?
+    public let folder: String?
+    public let skillFolders: [String]
+
+    // MARK: - Initializers
+
+    public init(title: String, providerID: String, effortID: String?, request: HarnessRequest) {
+        (id, self.title, trustDialMode) = (request.sessionID, title, request.policyContext.trustDialMode)
+        (self.providerID, modelID, self.effortID) = (providerID, request.model, effortID)
+        (folder, skillFolders) = (request.workingDirectory?.path, request.skillFolders.map(\.path))
+    }
+
+    /// The run `text` describes, as `argument` wrote it.
+    init?(argument text: String) {
+        guard let run = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)) else { return nil }
+        self = run
+    }
+
+    // MARK: - Actions
+
+    /// The run in one argument of `ohm mcp`, or one field of its greeting.
+    public var argument: String { OhmJSON.string(OhmJSON.object(self)) }
 }

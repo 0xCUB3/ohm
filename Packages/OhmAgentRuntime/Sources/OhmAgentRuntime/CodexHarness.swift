@@ -202,12 +202,7 @@ public actor CodexHarness: WarmSessionHarness {
             canResume: { request.explicitResumeID == nil || request.explicitResumeID == $0.threadID },
             start: { generation, resumed, resumeID in
                 lastSessionID = nil
-                return installStream { [weak self] continuation in
-                    guard let self else {
-                        resumed?.end()
-                        continuation.finish()
-                        return
-                    }
+                return installStream { continuation in
                     await self.runTurn(
                         request, key: key, resumed: resumed, resumeID: resumeID, generation: generation,
                         continuation: continuation)
@@ -659,7 +654,6 @@ public actor CodexHarness: WarmSessionHarness {
         let mode = request.effectivePermissionMode
         let asks =
             request.sandbox == .workspaceWrite
-            || mode == .askInFolder
             || (mode == .guardMode && !request.policyContext.isPrivateSpace
                 && request.policyContext.trustDialMode != .look)
         return asks && request.policyContext.approvalHandler != nil ? "on-request" : "never"
@@ -911,9 +905,9 @@ public actor CodexHarness: WarmSessionHarness {
                 // The last count of an earlier turn may only come now, and is no part of this one.
                 if let counted = Self.turnID(in: params), counted != turnID { continue }
                 let counts = params?["tokenUsage"] as? [String: Any]
-                let last = HarnessUsage(counts?["last"] as? [String: Any], as: .codex)
-                if let total = HarnessUsage(counts?["total"] as? [String: Any], as: .codex) ?? last {
-                    let before = usedBefore ?? last.map { total - $0 } ?? HarnessUsage()
+                let (total, last) = (Self.usage(counts?["total"]), Self.usage(counts?["last"]))
+                if let total = total ?? last {
+                    let before = usedBefore ?? total - (last ?? [:])
                     usedBefore = before
                     sink.yield(.usage(total - before))
                 }
@@ -1459,6 +1453,16 @@ public actor CodexHarness: WarmSessionHarness {
             failure: failed ? HarnessEvent.failureText(item["error"] ?? item["result"]) : nil)
     }
 
+    private static func usage(_ counts: Any?) -> HarnessUsage? {
+        HarnessUsage(
+            counts as? [String: Any],
+            named: [
+                .inputTokens: "inputTokens", .cacheReadTokens: "cachedInputTokens",
+                .cacheWriteTokens: "cacheWriteInputTokens", .outputTokens: "outputTokens",
+                .reasoningTokens: "reasoningOutputTokens",
+            ], inputHoldsCache: true)
+    }
+
     static func threadID(from obj: [String: Any]) -> String? {
         (obj["type"] as? String) == "thread.started"
             ? SubprocessLifecycle.sanitizedNonEmpty(obj["thread_id"] as? String) : nil
@@ -1492,7 +1496,14 @@ public actor CodexHarness: WarmSessionHarness {
         case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/agentMessage/delta":
             return state.processNotification(method: type, params: obj["params"] as? [String: Any])
         case "turn.completed":
-            return HarnessUsage(obj["usage"] as? [String: Any], as: .codexExec).map { [.usage($0)] } ?? []
+            let counted = HarnessUsage(
+                obj["usage"] as? [String: Any],
+                named: [
+                    .inputTokens: "input_tokens", .cacheReadTokens: "cached_input_tokens",
+                    .cacheWriteTokens: "cache_write_input_tokens", .outputTokens: "output_tokens",
+                    .reasoningTokens: "reasoning_output_tokens",
+                ], inputHoldsCache: true)
+            return counted.map { [.usage($0)] } ?? []
         case "error", "turn.failed":
             return ((obj["message"] as? String) ?? ((obj["error"] as? [String: Any])?["message"] as? String))
                 .map { [.failed(message: $0)] } ?? []

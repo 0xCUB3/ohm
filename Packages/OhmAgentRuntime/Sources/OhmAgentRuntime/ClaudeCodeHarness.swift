@@ -78,11 +78,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         /// Whether a result that came before the echo is the prompt's. An older Claude names neither the prompt nor
         /// what else began the turn, so its result is.
         private func answers(_ result: [String: Any], isKnownSteer: (String) -> Bool) -> Bool {
-            if let prompts = result["user_message_uuids"] as? [String] {
+            if let prompts = ClaudeCodeHarness.echoedPromptUUIDs(in: result) {
                 return prompts.contains { $0 == id || isKnownSteer($0) }
-            }
-            if let prompt = result["user_message_uuid"] as? String {
-                return prompt == id || isKnownSteer(prompt)
             }
             let origin = (result["origin"] as? [String: Any])?["kind"] as? String
             return !namesPrompts && (origin ?? "human") == "human"
@@ -91,6 +88,11 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
     /// What a turn has printed so far.
     struct TurnOutput {
+        private static let countNames: [HarnessUsage.Count: String] = [
+            .inputTokens: "input_tokens", .cacheReadTokens: "cache_read_input_tokens",
+            .cacheWriteTokens: "cache_creation_input_tokens", .outputTokens: "output_tokens",
+        ]
+
         var finalText = ""
         fileprivate var work = AgentWorkReader()
         fileprivate var sawOutput = false
@@ -241,10 +243,12 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     finalText = resultText
                 }
                 let counts = obj["usage"] as? [String: Any]
-                if var usage = HarnessUsage(counts, as: .claude, costUSD: obj["total_cost_usd"] as? Double) {
-                    usage.reasoningTokens =
+                if var usage = HarnessUsage(
+                    counts, named: Self.countNames, costUSD: obj["total_cost_usd"] as? Double)
+                {
+                    usage[.reasoningTokens] =
                         (counts?["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int
-                    events.append(.usage(usage))
+                    events.append(.usage(.total(answers.values).updated(by: usage)))
                 }
                 if isError {
                     let errors = (obj["errors"] as? [String] ?? []).joined(separator: "; ")
@@ -266,7 +270,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             let message = event?["message"] as? [String: Any]
             if event?["type"] as? String == "message_start" { openAnswers[agent] = message?["id"] as? String }
             guard let id = openAnswers[agent],
-                let counted = HarnessUsage((message ?? event)?["usage"] as? [String: Any], as: .claude)
+                let counted = HarnessUsage((message ?? event)?["usage"] as? [String: Any], named: Self.countNames)
             else { return nil }
             answers[id] = answers[id]?.updated(by: counted) ?? counted
             return .total(answers.values)
@@ -335,8 +339,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     var warm: WarmSessionState<WarmSession>
     public private(set) var lastSessionID: String?
 
-    public func canResumeSession(sessionID: UUID) async -> Bool { warm.savedSessionIDs[sessionID] != nil }
-
     // MARK: - Initializers
 
     public init(
@@ -377,12 +379,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         return await startTurn(
             for: request, key: key, usesPrewarm: canResumeWarm, canResume: { _ in canResumeWarm },
             start: { generation, resumed, resumeID in
-                return installStream { [weak self] continuation in
-                    guard let self else {
-                        resumed?.end()
-                        continuation.finish()
-                        return
-                    }
+                installStream { continuation in
                     do {
                         try await self.runTurn(
                             request, key: key, resumed: resumed, resumeID: resumeID, generation: generation,
@@ -433,23 +430,19 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 }
             case "user":
                 guard let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return }
-                state.withLock { s in
-                    for item in content where item["type"] as? String == "tool_result" {
-                        guard let id = item["tool_use_id"] as? String else { continue }
-                        s.tools.removeValue(forKey: id)
-                        s.moved.remove(id)
-                    }
+                for item in content where item["type"] as? String == "tool_result" {
+                    if let id = item["tool_use_id"] as? String { forget(id) }
                 }
-            case "system":
-                guard obj["subtype"] as? String == "task_started",
-                    obj["is_backgrounded"] as? Bool == true,
-                    let id = obj["tool_use_id"] as? String
-                else { return }
-                state.withLock {
-                    $0.tools.removeValue(forKey: id)
-                    $0.moved.remove(id)
-                }
+            case "system" where obj["subtype"] as? String == "task_started" && obj["is_backgrounded"] as? Bool == true:
+                if let id = obj["tool_use_id"] as? String { forget(id) }
             default: break
+            }
+        }
+
+        private func forget(_ id: String) {
+            state.withLock {
+                $0.tools.removeValue(forKey: id)
+                $0.moved.remove(id)
             }
         }
 
@@ -514,6 +507,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         var sawResult = false
         var isSaved = false
         var heldResult: [String: Any]?
+        /// Claude goes on with what it was just told, and what it said before is no part of its answer.
+        func startOver() { (heldResult, output.finalText) = (nil, "") }
         let clock = ActivityClock()
         let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
         while !Task.isCancelled,
@@ -534,8 +529,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 let lifecycleState = message["state"] as? String
             {
                 if lifecycleState == "started", turn.acknowledgeClaudeSteer(uuid) {
-                    heldResult = nil
-                    output.finalText = ""
+                    startOver()
                     continue
                 }
                 if ["cancelled", "discarded", "refused"].contains(lifecycleState),
@@ -559,20 +553,18 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     let uuid = obj["uuid"] as? String,
                     turn.acknowledgeClaudeSteer(uuid)
                 {
-                    heldResult = nil
-                    output.finalText = ""
+                    startOver()
                     continue
                 }
                 if obj["type"] as? String == "result" {
-                    let echoed = Self.echoedPromptUUIDs(in: obj)
+                    let echoed = Self.echoedPromptUUIDs(in: obj) ?? []
                     for uuid in echoed { _ = turn.acknowledgeClaudeSteer(uuid) }
                     let terminalReason = obj["terminal_reason"] as? String
                     let isError = (obj["is_error"] as? Bool) == true
                     if !turn.wasInterrupted, turn.wasSteered,
                         terminalReason == "aborted_streaming" || terminalReason == "aborted_tools"
                     {
-                        heldResult = nil
-                        output.finalText = ""
+                        startOver()
                         continue
                     }
                     if !isError, !turn.wasInterrupted, !echoed.isEmpty, turn.hasPendingClaudeSteers {
@@ -898,10 +890,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
     static func isResumeNotFoundError(_ message: String) -> Bool { containsAny(message, resumeNotFoundNeedles) }
 
-    private static func echoedPromptUUIDs(in obj: [String: Any]) -> [String] {
-        if let uuids = obj["user_message_uuids"] as? [String] { return uuids }
-        if let uuid = obj["user_message_uuid"] as? String { return [uuid] }
-        return []
+    /// The prompts `result` says it answers. Nil from an older Claude, which doesn't say.
+    private static func echoedPromptUUIDs(in result: [String: Any]) -> [String]? {
+        result["user_message_uuids"] as? [String] ?? (result["user_message_uuid"] as? String).map { [$0] }
     }
 
     public static func buildArguments(
@@ -943,14 +934,13 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             if answersPrompts { args += ["--permission-prompt-tool", "stdio"] }
             if let cwd = request.workingDirectory, !cwd.path.isEmpty { args += ["--add-dir", cwd.path] }
         } else {
-            let asks = mode == .askInFolder
-            let tools = mode == .guardMode ? [] : ["Read", "Glob", "Grep"] + (asks ? changingTools : [])
+            let tools = mode == .guardMode ? [] : ["Read", "Glob", "Grep"]
             if hasMCP { args += ["--allowedTools", "mcp__ohm__*"] }
             args += ["--tools", tools.joined(separator: ","), "--disable-slash-commands"]
             if !hasMCP { args.append("--strict-mcp-config") }
             // The person's own default may let Claude use any tool.
             if mode != .guardMode || !request.activeMCPServers.isEmpty { args += ["--permission-mode", "default"] }
-            if asks || request.asksForMCPTools { args += ["--permission-prompt-tool", "stdio"] }
+            if request.asksForMCPTools { args += ["--permission-prompt-tool", "stdio"] }
         }
         if !request.persistSession && request.resumeSessionID == nil { args.append("--no-session-persistence") }
         return args
@@ -960,7 +950,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         var settings: [String: Any] = ["fastMode": request.fastMode, "showThinkingSummaries": true]
         if let files = request.folderInstructions?.ruleFiles, !files.isEmpty { settings["claudeMdExcludes"] = files }
         var askedTools: [String] = []
-        if [.readFolder, .askInFolder].contains(request.effectivePermissionMode) {
+        if request.effectivePermissionMode == .readFolder {
             settings["disableAllHooks"] = true
             askedTools = changingTools
         }
@@ -988,7 +978,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let caches = [_CS_DARWIN_USER_TEMP_DIR, _CS_DARWIN_USER_CACHE_DIR].compactMap { name -> String? in
             var path = [CChar](repeating: 0, count: Int(PATH_MAX))
             guard confstr(name, &path, path.count) > 0 else { return nil }
-            return OhmWorkspaceService.canonicalPath(String(cString: path))
+            return OhmWorkspaceService.canonicalPath(path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
         }
         let history = [OhmWorkspaceService.gitDirectory(of: folder)].compactMap(\.self)
         return [
@@ -1004,7 +994,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         for request: HarnessRequest, extraEnvironment: [String: String] = [:], base: [String: String]? = nil
     ) -> [String: String] {
         var env = SubprocessLifecycle.loginEnvironment(base: base, nonce: request.mcpNonce)
-        for (key, value) in extraEnvironment { env[key] = value }
+        env.merge(extraEnvironment) { $1 }
         if request.mcpSocketPath != nil {
             env["ENABLE_TOOL_SEARCH"] = "false"
             env["MCP_TOOL_TIMEOUT"] = "86400000"

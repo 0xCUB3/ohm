@@ -1780,7 +1780,7 @@ enum BrowserAskEvent: Sendable {
     case stepFinished(id: String, isError: Bool, failure: String? = nil)
     case stepWork(id: String, AgentStepWork)
     case stepOutput(id: String, String)
-    /// What the turn has used so far. What it leaves out stays as it was.
+    /// What the turn has used so far.
     case usage(HarnessUsage)
     case signInUsed(VaultUse)
     case previewTabs(Set<UUID>)
@@ -1821,6 +1821,8 @@ protocol BrowserAskBackend: AnyObject {
     /// returns, so the stop never reaches one that is sent right after.
     @discardableResult
     func beginStop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) -> Task<Void, Never>
+    /// Ends the agent kept for a chat that runs no turn, and returns once it is gone.
+    func endIdleAgent(of threadID: UUID) async
     /// Has a paired Mac stop all of a chat. Nil when it gave no answer.
     func stopSession(_ sessionID: UUID, on hostDeviceID: UUID) async -> Bool?
     @discardableResult
@@ -1885,6 +1887,7 @@ extension BrowserAskBackend {
     { await answer(approvalID: approvalID, allowed: allowed, always: false, hostDeviceID: hostDeviceID) }
     func answerQuestion(_: UUID, with _: UserQuestionResponse, hostDeviceID _: UUID?) async -> Bool { false }
     func memoryReceipts(sessionID _: UUID, hostDeviceID _: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? { nil }
+    func endIdleAgent(of _: UUID) async {}
     func stopSession(_: UUID, on _: UUID) async -> Bool? { nil }
     func chats(on _: UUID) async throws -> BrowserAskHostedChats { throw CancellationError() }
     func turns(of _: UUID, on _: UUID) async throws -> [BrowserAskTurn] { throw CancellationError() }
