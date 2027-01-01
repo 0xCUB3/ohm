@@ -261,6 +261,8 @@ struct OrbitAskTakeoverView: View {
     let ask: AskSessionStore
     let browser: BrowserStore
     let spaceAccess: BrowserSpaceAccessController
+    /// Whether it is a run's own stage, which ends with Hand Back whether or not the person took the page over.
+    let handsBack: Bool
     let onDismiss: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -271,7 +273,7 @@ struct OrbitAskTakeoverView: View {
     @State private var passwords: OrbitLivePasswords
     @State private var wantsKeyboard = false
     @State private var zoomMode = OrbitLiveCanvas.ZoomMode.fit
-    @State private var touchMode = OrbitLiveTouchMode.touchpad
+    @State private var touchMode: OrbitLiveTouchMode
     @State private var fullScreenToggle = 0
     @State private var isPillShown = true
     @State private var isPillHovered = false
@@ -312,15 +314,19 @@ struct OrbitAskTakeoverView: View {
         guard let request, !controller.isWaitingApproval else { return false }
         return request.isManualTakeover || ask.thread(request.chatID)?.leaseHeldByUser == true
     }
+    private var resumeTitle: LocalizedStringKey { handsBack ? "Hand Back" : "Resume" }
+    /// Whether a finger can move a pointer instead of touching what it is on. A simulator is always touched.
+    private var offersTouchpad: Bool { device == nil && (!session.isHandoff || handsBack) }
 
     // MARK: - Initializers
 
     init(
         session: AskLiveSession, controller: AskTakeoverController, ask: AskSessionStore, browser: BrowserStore,
-        spaceAccess: BrowserSpaceAccessController, onDismiss: @escaping () -> Void
+        spaceAccess: BrowserSpaceAccessController, handsBack: Bool = false, onDismiss: @escaping () -> Void
     ) {
         (self.session, self.controller, self.ask, self.onDismiss) = (session, controller, ask, onDismiss)
-        (self.browser, self.spaceAccess) = (browser, spaceAccess)
+        (self.browser, self.spaceAccess, self.handsBack) = (browser, spaceAccess, handsBack)
+        _touchMode = State(initialValue: session.isHandoff ? .direct : .touchpad)
         _passwords = State(initialValue: OrbitLivePasswords(browser: browser, spaceAccess: spaceAccess))
     }
 
@@ -338,7 +344,7 @@ struct OrbitAskTakeoverView: View {
                     hasPicture: controller.hasPicture && controller.phase == .live, isPillHovered: isPillHovered,
                     isHandoff: session.isHandoff, field: controller.field, siteOrigin: controller.siteOrigin,
                     controlsHeight: keepsPill ? Self.pillInset + Self.pillHeight + Self.pillGap : 0,
-                    touchMode: session.isHandoff ? .direct : touchMode,
+                    touchMode: offersTouchpad ? touchMode : .direct,
                     deviceName: device?.title, mac: mac),
                 wantsKeyboard: $wantsKeyboard, zoomMode: $zoomMode,
                 fullScreenToggle: fullScreenToggle,
@@ -495,7 +501,7 @@ struct OrbitAskTakeoverView: View {
                 } else if !session.isHandoff || horizontalSizeClass != .compact || !controller.isControlling {
                     controlToggle
                 }
-                if device == nil && !session.isHandoff && controller.isControlling {
+                if offersTouchpad && controller.isControlling {
                     control(
                         touchMode == .touchpad ? "Direct Touch" : "Touchpad",
                         symbol: touchMode == .touchpad ? "hand.draw" : "hand.tap",
@@ -583,8 +589,8 @@ struct OrbitAskTakeoverView: View {
                 Button("Done", action: finish)
                     .tint(ohmAccent)
                     .accessibilityIdentifier("orbit-takeover-done")
-            } else if offersResume {
-                Button("Resume", action: resume).accessibilityIdentifier("orbit-takeover-resume")
+            } else if offersResume || handsBack {
+                Button(resumeTitle, action: resume).accessibilityIdentifier("orbit-takeover-resume")
             }
         }
         .fontWeight(.semibold)
@@ -686,7 +692,7 @@ struct OrbitAskTakeoverView: View {
                 HStack {
                     Button(problem.waitCondition != nil ? "Cancel" : "Close", action: close)
                     if offersResume {
-                        Button("Resume", action: resume)
+                        Button(resumeTitle, action: resume)
                     } else {
                         if problem.canWatchOnly {
                             Button("Watch Only", action: controller.watchOnly)
@@ -739,9 +745,10 @@ struct OrbitAskTakeoverView: View {
 
     private func resume() {
         guard let request else { return }
+        let resumes = offersResume
         Task {
             await controller.stop(session.id)
-            ask.handBack(request.chatID)
+            if resumes { ask.handBack(request.chatID) }
             onDismiss()
         }
     }
