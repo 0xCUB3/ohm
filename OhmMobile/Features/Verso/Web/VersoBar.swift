@@ -27,6 +27,7 @@ struct VersoBar: View {
     @State private var width: CGFloat = 357
     @GestureState private var isHeld = false
 
+    private var zoom: VersoTabsZoom { .of(model) }
     private var glass: Glass { OrbitMobileTokens.barGlass(for: colorScheme) }
     private var height: CGFloat {
         isOnTop ? OrbitMobileTokens.ipadFieldHeight : OrbitMobileTokens.iphoneCapsuleHeight
@@ -88,7 +89,7 @@ struct VersoBar: View {
                 Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
                     .disabled(model.selectedSpaceIsLocked)
             }
-            Button("Tab Overview", systemImage: "square.on.square") { model.go(.tabs) }
+            Button("Tab Overview", systemImage: "square.on.square") { zoom.open() }
                 .accessibilityValue(Text(model.webTabs.count, format: .number))
                 .contextMenu { VersoTabsMenu(model: model, privateBrowsing: privateBrowsing) }
         }
@@ -118,7 +119,9 @@ struct VersoBar: View {
             .onChanged { if canDrag { drag.move(by: $0.translation, canLift: !isOnTop, in: model) } }
             .onEnded { value in
                 guard canDrag else { return drag.cancel() }
-                if drag.end(velocity: value.velocity, in: model) != nil { model.go(.tabs) }
+                if let frame = drag.end(velocity: value.velocity, in: model) {
+                    zoom.open(from: frame, velocity: value.velocity)
+                }
             }
     }
 

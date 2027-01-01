@@ -4,7 +4,7 @@ import UIKit
 /// Animates the tab overview opening and closing using a UIKit flying card face.
 @Observable
 @MainActor
-final class OrbitMobileOverviewTransition {
+final class OrbitMobileOverviewTransition: OrbitMobileOverviewHost {
     // MARK: - Types
 
     enum Phase {
@@ -52,6 +52,9 @@ final class OrbitMobileOverviewTransition {
     var isTransitioning: Bool {
         animator?.isRunning == true || phase == .opening || phase == .closing || phase == .interactive
     }
+    var showsCards: Bool { phase != .closed }
+    var isLeaving: Bool { phase == .closing }
+    var isAtRest: Bool { phase == .open && !isTransitioning }
     private var reducesMotion: Bool { UIAccessibility.isReduceMotionEnabled }
 
     // MARK: - Initializers
@@ -124,7 +127,7 @@ final class OrbitMobileOverviewTransition {
             if model.browser.shownTab?.surface != .webPage { heldPicture = pagePicture() }
             phase = .interactive
             hiddenTabID = model.browser.shownTab?.id
-            grid?.applyVisibility(for: .interactive)
+            grid?.applyVisibility()
             hiddenTabID.map { grid?.reveal($0) }
         }
         guard phase == .interactive else { return }
@@ -177,7 +180,7 @@ final class OrbitMobileOverviewTransition {
         let wasRevealed = isHeld && tab?.id == hiddenTabID
         phase = .opening
         hiddenTabID = tab?.id
-        grid?.applyVisibility(for: .opening)
+        grid?.applyVisibility()
         if !wasRevealed { tab.map { grid?.reveal($0.id) } }
         let place = pageFrame()
         let start = left ?? place.flatMap { place in frame?.offsetBy(dx: place.minX, dy: place.minY) } ?? place
@@ -210,6 +213,9 @@ final class OrbitMobileOverviewTransition {
             capturedPageTabID = page.tabID
         }
     }
+
+    /// This grid is made before the tabs come up, so nothing waits for its cards.
+    func cardsDidLayOut() {}
 
     // MARK: - Actions - Closing
 
@@ -244,7 +250,7 @@ final class OrbitMobileOverviewTransition {
         let isClosable = targetID.flatMap { model.browser.shownSpace?.shownTab($0) }?.placement.isDurable == false
         phase = .closing
         hiddenTabID = showsCardFlight ? targetID : nil
-        grid?.applyVisibility(for: .closing)
+        grid?.applyVisibility()
         let place = pageFrame()
         let card = showsCardFlight ? (start ?? place).flatMap { fly(picture, from: $0, isCard: true) } : nil
         card?.closeButton.isHidden = !isClosable
@@ -324,7 +330,7 @@ final class OrbitMobileOverviewTransition {
         animator = nil
         setBarAlpha(page: end == .open ? 0 : 1, overview: end == .open ? 1 : 0)
         focus?.clear()
-        grid?.applyVisibility(for: end)
+        grid?.applyVisibility()
         placeGrid(isBack: false, alpha: 1)
         capturedPageTabID = nil
     }

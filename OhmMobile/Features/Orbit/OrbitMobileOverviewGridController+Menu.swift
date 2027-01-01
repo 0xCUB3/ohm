@@ -66,8 +66,8 @@ extension OrbitMobileOverviewGridController {
             if !page.readerModeState.isActive { items += translationItems(for: page.translation) }
             items.append(
                 // The find bar is the page's, so the page comes back for it.
-                item(String(localized: "Find on Page"), "text.page.badge.magnifyingglass") { [model] in
-                    model.overview.close()
+                item(String(localized: "Find on Page"), "text.page.badge.magnifyingglass") { [model, host] in
+                    host.close(to: nil)
                     model.findOnPage()
                 })
             if let item = model.websiteModeItem { items.append(item) }
@@ -90,8 +90,8 @@ extension OrbitMobileOverviewGridController {
         }
         if !model.browser.isPrivateBrowsing, OhmAIFeatures.shared.isEnabled {
             items.append(
-                item(String(localized: "Ask about Page"), "sparkles") { [model] in
-                    model.overview.close()
+                item(String(localized: "Ask about Page"), "sparkles") { [model, host] in
+                    host.close(to: nil)
                     model.askAboutPage(tabID: tab.id)
                 })
         }

@@ -461,7 +461,7 @@ private struct OrbitMobileOverviewGrid: UIViewControllerRepresentable {
         controller.sync = sync
         controller.query = query
         controller.insets = insets
-        controller.applyVisibility(for: model.overview.phase)
+        controller.applyVisibility()
         model.overview.grid = controller
     }
 }
