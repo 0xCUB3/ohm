@@ -87,7 +87,7 @@ public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
     }
 
     private static func origin(of folder: URL) -> WorkspaceFolderFacts {
-        guard let root = gitRoot(of: folder), let address = remote(in: root.appending(path: ".git")) else {
+        guard let root = gitRoot(of: folder), let address = remote(in: root) else {
             return WorkspaceFolderFacts()
         }
         let webRepository = ChatRepository(remoteURL: address)
@@ -110,29 +110,22 @@ public struct WorkspaceFolderFacts: Codable, Sendable, Hashable {
             .first
     }
 
-    private static func gitRoot(of folder: URL) -> URL? {
+    static func gitRoot(of folder: URL) -> URL? {
         var root = folder.standardizedFileURL
         while root.path != "/" {
-            if FileManager.default.fileExists(atPath: root.appending(path: ".git").path) {
-                return root
-            }
+            var info = stat()
+            if lstat(root.appending(path: ".git").path, &info) == 0 { return root }
+            guard errno == ENOENT else { return nil }
             root.deleteLastPathComponent()
         }
         return nil
     }
 
     /// The original address of the checkout's origin. A worktree's is with the repository it belongs to.
-    private static func remote(in git: URL) -> String? {
-        var common = git
-        if let link = try? String(contentsOf: git, encoding: .utf8), let path = link.firstMatch(of: /gitdir: (.+)/)?.1 {
-            let own = URL(filePath: String(path), relativeTo: git.deletingLastPathComponent())
-            let shared = try? String(contentsOf: own.appending(path: "commondir"), encoding: .utf8)
-            common =
-                shared.map {
-                    own.appending(path: $0.trimmingCharacters(in: .whitespacesAndNewlines))
-                } ?? own
-        }
-        guard let config = try? String(contentsOf: common.appending(path: "config"), encoding: .utf8),
+    private static func remote(in root: URL) -> String? {
+        guard let path = OhmWorkspaceService.canonicalPath(root.path),
+            let git = try? OhmWorkspaceService.gitDirectories(at: path),
+            let config = OhmWorkspaceService.readGitFile("config", in: git.common, limit: .max),
             let origin = config.firstMatch(of: /\[remote "origin"\][^\[]*?\n\s*url\s*=\s*(\S+)/)
         else { return nil }
         return String(origin.1)

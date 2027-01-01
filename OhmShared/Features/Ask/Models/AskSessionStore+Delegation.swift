@@ -434,6 +434,17 @@ extension AskSessionStore {
 
     // MARK: - Actions - Stopping
 
+    func discardDelegatedResult(_ taskID: UUID, in parentID: UUID) {
+        #if os(macOS)
+            orchestration.resultImportTokens.removeValue(forKey: taskID)
+            orchestration.resultImportTasks.removeValue(forKey: taskID)?.cancel()
+        #endif
+        changeTask(taskID, in: parentID) {
+            $0.gitImportPending = false
+            $0.delivery.dispose()
+        }
+    }
+
     /// Stops chat `id` and every task it gave away, each chat once, and turns away what would still have woken one of
     /// them. With `onlyOpen`, a task that is done is left alone, since its chat may by now work for the person. Returns
     /// how many were at work.
@@ -446,14 +457,7 @@ extension AskSessionStore {
         // Cancel this task and dispose its wake before its own children so cancelling them can't finish it or wake its
         // parent.
         if let (parentID, task) = delegatedTask(of: id) {
-            #if os(macOS)
-                orchestration.resultImportTokens.removeValue(forKey: task.id)
-                orchestration.resultImportTasks.removeValue(forKey: task.id)?.cancel()
-            #endif
-            changeTask(task.id, in: parentID) {
-                $0.gitImportPending = false
-                $0.delivery.dispose()
-            }
+            discardDelegatedResult(task.id, in: parentID)
             if let mac = task.hostDeviceID,
                 task.isOpen || chat.isRunning || chat.remoteIsWaitingForBackgroundWork
             {

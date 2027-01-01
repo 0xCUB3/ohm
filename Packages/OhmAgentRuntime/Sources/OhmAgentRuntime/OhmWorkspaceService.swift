@@ -714,23 +714,7 @@ public actor OhmWorkspaceService {
         }
         let root = try await authorizedRoot(candidatePath: candidatePath, toolName: "workspace_run", context: context)
         _ = try openRoot(root)
-        guard access(Self.sandboxExecutable, X_OK) == 0 else { throw WorkspaceError.sandboxUnavailable }
-        let scratchURL = try SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-run")
-        let scratch = Self.canonicalPath(scratchURL.path) ?? scratchURL.path
-        do {
-            return OhmBackgroundCommandSpec(
-                executable: Self.sandboxExecutable,
-                arguments: [
-                    "-p", try Self.seatbeltProfile(workspace: root, temporary: scratch, home: homePath), "/bin/sh",
-                    "-c", command,
-                ],
-                workingDirectory: URL(fileURLWithPath: root, isDirectory: true),
-                environment: Self.sandboxEnvironment(workspace: root, temporary: scratch), timeoutSeconds: timeout,
-                scratchDirectory: scratchURL)
-        } catch {
-            SubprocessLifecycle.removePrivateTempDir(scratchURL)
-            throw error
-        }
+        return try Self.sandboxedCommand(command, in: root, home: homePath, timeout: timeout)
     }
 
     // MARK: - Authorization
@@ -855,31 +839,15 @@ public actor OhmWorkspaceService {
     /// The folder of skills at `raw`, wherever a link to it leads, unless it would open up the home folder or a secret.
     /// Skills often live in hidden folders, which no chat works in.
     public static func skillFolder(at raw: String) -> URL? {
-        guard let folder = existingDirectory(raw), let home = canonicalPath(NSHomeDirectory()),
-            !isInside(home, root: folder.path), !isInside(folder.path, root: home + "/Library"),
-            !sharedRoots.contains(folder.path), secretNames.isDisjoint(with: folder.pathComponents)
-        else { return nil }
+        guard let folder = existingDirectory(raw), allowsAdditionalRead(of: folder.path) else { return nil }
         return folder
     }
 
-    /// Where Git keeps the history of `folder`: in it, in a folder above, or for a linked worktree in the repository it
-    /// belongs to. A file that says so may be anyone's, so what it leads to has to look like a repository.
-    static func gitDirectory(of folder: String) -> String? {
-        var place = URL(filePath: folder)
-        while place.path != "/" {
-            let git = place.appending(path: ".git").path
-            if isDirectory(git) { return git }
-            if let link = try? String(contentsOfFile: git, encoding: .utf8) {
-                let named = link.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "gitdir: ").last ?? ""
-                let shared = named.range(of: "/worktrees/").map { named[..<$0.lowerBound] } ?? named
-                guard let found = existingDirectory(String(shared))?.path, isDirectory(found + "/objects"),
-                    FileManager.default.fileExists(atPath: found + "/HEAD")
-                else { return nil }
-                return found
-            }
-            place.deleteLastPathComponent()
-        }
-        return nil
+    /// Extra read access to skills or Git history must never expose a whole home folder or a secret.
+    private static func allowsAdditionalRead(of path: String) -> Bool {
+        guard let home = canonicalPath(NSHomeDirectory()) else { return false }
+        return !isInside(home, root: path) && !isInside(path, root: home + "/Library")
+            && !sharedRoots.contains(path) && secretNames.isDisjoint(with: (path as NSString).pathComponents)
     }
 
     public static func validatedWorkspaceDirectory(
@@ -1189,54 +1157,78 @@ public actor OhmWorkspaceService {
         var remote: String?
     }
 
-    func gitInfo(at path: String) -> GitInfo {
-        guard let candidate = try? Self.openDirectory(path) else { return GitInfo() }
-        let fd = openat(candidate.fd, ".git", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { return GitInfo() }
-        let dotGit = Self.OpenDescriptor(fd)
-        guard let info = try? dotGit.status() else { return GitInfo() }
-        let gitDirectory: OpenDescriptor
-        let commonDirectory: OpenDescriptor
-        switch info.st_mode & S_IFMT {
-        case S_IFDIR:
-            gitDirectory = dotGit
-            commonDirectory = dotGit
-        case S_IFREG:
-            guard let pointer = try? Self.readPrefix(dotGit, limit: 4096, raw: ".git"),
-                let linked = linkedGitDirectories(String(decoding: pointer, as: UTF8.self), from: path),
-                let git = try? Self.openDirectory(linked.gitDir), let common = try? Self.openDirectory(linked.commonDir)
-            else { return GitInfo() }
-            gitDirectory = git
-            commonDirectory = common
-        default:
-            return GitInfo()
+    /// Only the shared repository is added to a command's read allowance. A pointer alone proves nothing.
+    static func gitDirectory(of folder: String) -> String? {
+        guard let root = WorkspaceFolderFacts.gitRoot(of: URL(filePath: folder)),
+            let path = canonicalPath(root.path), let git = try? gitDirectories(at: path)
+        else { return nil }
+        if git.path != path + "/.git" {
+            guard allowsAdditionalRead(of: git.path),
+                (try? openRegularFile("HEAD", in: git.common, raw: "HEAD")) != nil,
+                (try? openSubdirectory(["objects"], in: git.common, create: false, raw: "objects")) != nil
+            else { return nil }
         }
-        let head = Self.readSmallFile("HEAD", in: gitDirectory)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return git.path
+    }
+
+    func gitInfo(at path: String) -> GitInfo {
+        guard let git = try? Self.gitDirectories(at: path, discoveryHome: homePath) else { return GitInfo() }
+        let head = Self.readGitFile("HEAD", in: git.own)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let branch = head.flatMap {
             $0.hasPrefix("ref: refs/heads/") ? String($0.dropFirst("ref: refs/heads/".count)) : nil
         }
         return GitInfo(
             hasGit: true, branch: branch,
-            remote: Self.originURL(inGitConfig: Self.readSmallFile("config", in: commonDirectory) ?? ""))
+            remote: Self.originURL(inGitConfig: Self.readGitFile("config", in: git.common) ?? ""))
     }
 
-    private func linkedGitDirectories(_ pointer: String, from path: String) -> (gitDir: String, commonDir: String)? {
-        guard let line = pointer.split(separator: "\n").first(where: { $0.hasPrefix("gitdir:") }) else { return nil }
-        let target = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
-        guard let gitDir = Self.canonicalPath(target.hasPrefix("/") ? target : path + "/" + target),
-            let marker = gitDir.range(of: "/.git/")
+    /// A checkout owns HEAD. Linked worktrees share config and objects with the repository above worktrees/<name>.
+    /// Discovery may only follow links into an allowed project's worktrees or modules.
+    static func gitDirectories(at path: String, discoveryHome: String? = nil) throws
+        -> (own: OpenDescriptor, common: OpenDescriptor, path: String)?
+    {
+        let dotGit = path + "/.git"
+        if let directory = try? openDirectory(dotGit) { return (directory, directory, dotGit) }
+        guard let (pointer, _) = try openRegularFile(".git", in: openDirectory(path), raw: dotGit),
+            let target = try gitPath(in: pointer, relativeTo: path, prefix: "gitdir: "),
+            let git = canonicalPath(target)
         else { return nil }
-        let project = String(gitDir[..<marker.lowerBound])
-        let rest = gitDir[marker.upperBound...]
-        guard (try? validateAllowedPath(canonicalPath: project, raw: project)) != nil else { return nil }
-        if rest.hasPrefix("worktrees/") { return (gitDir, project + "/.git") }
-        if rest.hasPrefix("modules/") { return (gitDir, gitDir) }
-        return nil
+        let parent = (git as NSString).deletingLastPathComponent
+        let repository = parent.hasSuffix("/worktrees") ? (parent as NSString).deletingLastPathComponent : git
+        if let home = discoveryHome {
+            guard let marker = git.range(of: "/.git/") else { return nil }
+            let project = String(git[..<marker.lowerBound])
+            guard isAllowedWorkspacePath(project, home: home),
+                repository == project + "/.git"
+                    || (repository == git && git[marker.upperBound...].hasPrefix("modules/"))
+            else { return nil }
+        }
+        let own = try openDirectory(target)
+        // Older worktrees may omit commondir. An explicit one cannot redirect reads outside the repository.
+        if let (pointer, _) = try openRegularFile("commondir", in: own, raw: "commondir") {
+            guard let common = try gitPath(in: pointer, relativeTo: git), canonicalPath(common) == repository else {
+                return nil
+            }
+            return (own, try openDirectory(common), repository)
+        }
+        return (own, repository == git ? own : try openDirectory(repository), repository)
     }
 
-    private static func readSmallFile(_ name: String, in directory: OpenDescriptor) -> String? {
+    private static func gitPath(in file: OpenDescriptor, relativeTo base: String, prefix: String = "") throws -> String?
+    {
+        let data = try readPrefix(file, limit: 4097, raw: base)
+        guard data.count <= 4096, let line = String(data: data, encoding: .utf8), line.hasPrefix(prefix) else {
+            return nil
+        }
+        var target = line.dropFirst(prefix.count)
+        while target.last?.isNewline == true { target.removeLast() }
+        guard !target.isEmpty, target.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return target.hasPrefix("/") ? String(target) : base + "/" + String(target)
+    }
+
+    static func readGitFile(_ name: String, in directory: OpenDescriptor, limit: Int = 64 * 1024) -> String? {
         guard let (file, _) = try? openRegularFile(name, in: directory, raw: name),
-            let data = try? readPrefix(file, limit: 64 * 1024, raw: name)
+            let data = try? readPrefix(file, limit: limit, raw: name)
         else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
@@ -1307,23 +1299,40 @@ public actor OhmWorkspaceService {
 
     // MARK: - Sandboxed Shell
 
+    private static func sandboxedCommand(
+        _ command: String, in root: String, home: String, timeout: Double, sandboxExecutable: String = sandboxExecutable
+    ) throws -> OhmBackgroundCommandSpec {
+        guard access(sandboxExecutable, X_OK) == 0 else { throw WorkspaceError.sandboxUnavailable }
+        let scratchURL = try SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-run")
+        let scratch = canonicalPath(scratchURL.path) ?? scratchURL.path
+        do {
+            return OhmBackgroundCommandSpec(
+                executable: sandboxExecutable,
+                arguments: [
+                    "-p", try seatbeltProfile(workspace: root, temporary: scratch, home: home), "/bin/sh",
+                    "-c", command,
+                ],
+                workingDirectory: URL(fileURLWithPath: root, isDirectory: true),
+                environment: sandboxEnvironment(workspace: root, temporary: scratch), timeoutSeconds: timeout,
+                scratchDirectory: scratchURL)
+        } catch {
+            SubprocessLifecycle.removePrivateTempDir(scratchURL)
+            throw error
+        }
+    }
+
     static func runSandboxed(
         _ command: String, in directory: String, home: String, timeout: Double, outputCap: Int,
         sandboxExecutable: String = sandboxExecutable
     ) async throws -> WorkspaceRunResult {
-        guard access(sandboxExecutable, X_OK) == 0 else { throw WorkspaceError.sandboxUnavailable }
-        let scratchURL = try SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-run")
-        defer { SubprocessLifecycle.removePrivateTempDir(scratchURL) }
-        let scratch = canonicalPath(scratchURL.path) ?? scratchURL.path
-        let profile = try seatbeltProfile(workspace: directory, temporary: scratch, home: home)
+        let spec = try sandboxedCommand(
+            command, in: directory, home: home, timeout: timeout, sandboxExecutable: sandboxExecutable)
+        defer { if let scratch = spec.scratchDirectory { SubprocessLifecycle.removePrivateTempDir(scratch) } }
         guard !Task.isCancelled else { throw WorkspaceError.cancelled }
         let headBytes = outputCap >= 3 ? min(Self.runOutputHeadBytes, outputCap / 3) : nil
         let res = await SubprocessLifecycle.runCaptured(
-            executable: sandboxExecutable,
-            arguments: ["-p", profile, "/bin/sh", "-c", command],
-            cwd: URL(fileURLWithPath: directory, isDirectory: true),
-            environment: sandboxEnvironment(workspace: directory, temporary: scratch),
-            timeoutSeconds: timeout,
+            executable: spec.executable, arguments: spec.arguments, cwd: spec.workingDirectory,
+            environment: spec.environment, timeoutSeconds: spec.timeoutSeconds,
             maxOutputBytes: outputCap,
             headBytes: headBytes,
             terminateProcessGroupOnExit: true)

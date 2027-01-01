@@ -19,19 +19,17 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let fastMode: Bool
         let compactLimit: AskCompactionLimit?
         let systemPrompt: String
-        let mcpServers: String
 
         // MARK: - Initializers
 
         init(request: HarnessRequest) {
-            process = request.processIdentity
+            process = request.processIdentity()
             sessionID = request.persistSession ? request.sessionID : nil
             model = request.model
             reasoningEffort = request.reasoningEffort
             fastMode = request.fastMode
             compactLimit = request.compactLimit
             systemPrompt = request.staticResolvedSystemInstructions ?? ""
-            mcpServers = OhmUserMCPServer.fingerprint(of: request.activeMCPServers)
         }
     }
 
@@ -357,11 +355,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        // The person's MCP servers don't start before they have asked for something.
-        guard request.persistSession, warm.streamTask == nil, request.activeMCPServers.isEmpty else { return }
-        let key = WarmKey(request: request)
-        let resumeID = resumeID(for: request)
-        await prewarm(key: key) { harness in
+        await prewarm(for: request) { harness, key, resumeID in
             guard let session = try? harness.spawnSession(for: request, key: key, resumeID: resumeID) else {
                 return nil
             }
@@ -372,13 +366,12 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     }
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
-        let key = WarmKey(request: request)
         let explicitResume = request.explicitResumeID
         let current = warm.savedSessionIDs[request.sessionID] ?? request.sessionID.uuidString
         let canResumeWarm = explicitResume == nil || explicitResume == current
         return await startTurn(
-            for: request, key: key, usesPrewarm: canResumeWarm, canResume: { _ in canResumeWarm },
-            start: { generation, resumed, resumeID in
+            for: request, usesPrewarm: canResumeWarm, canResume: { _ in canResumeWarm },
+            start: { key, generation, resumed, resumeID in
                 installStream { continuation in
                     do {
                         try await self.runTurn(
@@ -924,10 +917,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     ? "WebSearch,WebFetch,Agent,Task" : "WebSearch,WebFetch",
             ]
         }
+        if hasMCP, !request.isFullAccess { args += ["--allowedTools", "mcp__ohm__*"] }
         let mode = request.effectivePermissionMode
         if mode == .fullAccess {
             args += ["--permission-mode", request.isFullAccess ? "bypassPermissions" : "acceptEdits"]
-            if !request.isFullAccess, hasMCP { args += ["--allowedTools", "mcp__ohm__*"] }
             // Claude offers `AskUserQuestion` only to one that answers its prompts, Full Access or not.
             let answersPrompts =
                 request.questionHandler != nil || !request.isFullAccess && request.policyContext.approvalHandler != nil
@@ -935,7 +928,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             if let cwd = request.workingDirectory, !cwd.path.isEmpty { args += ["--add-dir", cwd.path] }
         } else {
             let tools = mode == .guardMode ? [] : ["Read", "Glob", "Grep"]
-            if hasMCP { args += ["--allowedTools", "mcp__ohm__*"] }
             args += ["--tools", tools.joined(separator: ","), "--disable-slash-commands"]
             if !hasMCP { args.append("--strict-mcp-config") }
             // The person's own default may let Claude use any tool.

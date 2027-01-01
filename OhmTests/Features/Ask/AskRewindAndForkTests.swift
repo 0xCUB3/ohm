@@ -231,9 +231,7 @@ final class AskRewindAndForkTests: XCTestCase {
                 spawnDirectoryPath: "/tmp", transport: transport, handoffDelivered: true)
         }
         func save(_ transport: HeldTransport, _ sessionID: UUID) async -> Bool {
-            await backend.saveSession(
-                for: id, providerID: "claude", spawnDirectoryPath: "/tmp", transport: transport, sessionID: sessionID,
-                isPrivateSpace: false)
+            await backend.saveSession(entry(transport, sessionID), for: id, isPrivateSpace: false)
         }
         for replaces in [false, true] {
             let old = HeldTransport()

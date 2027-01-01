@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "agent-relative-git-paths",
+      "category": "fixed",
+      "message": "Agents can now read Git history in checkouts and linked worktrees that use relative Git paths.",
+      "platforms": ["mac"]
+    }
+  ]
+}

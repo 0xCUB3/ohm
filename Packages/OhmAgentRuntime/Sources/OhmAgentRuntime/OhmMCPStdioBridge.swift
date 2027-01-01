@@ -75,7 +75,7 @@ public struct OhmSocketClient: Sendable {
         return keyFileURL.flatMap { OhmUnixMCPServer.readPersistentKey(at: $0) }
     }
 
-    public func ping() throws { _ = try call(method: "ping", params: [:]) }
+    public func ping() throws { _ = try statusInfo() }
     public func statusInfo() throws -> [String: Any] { try call(method: "ping", params: [:]) }
 
     public func callTool(_ name: String, arguments: [String: Any] = [:]) throws -> String {
@@ -133,17 +133,7 @@ public struct OhmSocketClient: Sendable {
         }
         // Tool calls may wait on the person; closing Ohm drops the socket.
         if method == "tools/call", waitsForPerson { OhmMCPStdioBridge.setReceiveTimeout(fd: fd, seconds: 0) }
-        let body = try JSONSerialization.data(
-            withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
-        let frame = MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: false)
-        guard OhmMCPStdioBridge.writeAll(fd: fd, data: frame), let line = OhmMCPStdioBridge.readLineFromFD(fd),
-            !line.isEmpty, let response = OhmJSON.parseObject(line)
-        else { throw OhmSocketClientError.noResponse }
-        if let error = response["error"] as? [String: Any] {
-            if error["code"] as? Int == -32001 { throw OhmSocketClientError.needsSessionKey }
-            throw OhmSocketClientError.toolFailed((error["message"] as? String) ?? "Ohm returned an error.")
-        }
-        return (response["result"] as? [String: Any]) ?? [:]
+        return try OhmMCPStdioBridge.request(fd: fd, id: 1, method: method, params: params)
     }
 }
 
@@ -302,16 +292,24 @@ public enum OhmMCPStdioBridge {
         if let clientVersion { params["clientVersion"] = clientVersion }
         if let spaceID { params["spaceID"] = spaceID.uuidString }
         if let run { params["run"] = run.argument }
-        guard
-            let body = try? JSONSerialization.data(withJSONObject: [
-                "jsonrpc": "2.0", "id": id, "method": "ohm_auth", "params": params,
-            ]),
-            writeAll(fd: fd, data: MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: false)),
-            let line = readLineFromFD(fd), !line.isEmpty, let response = OhmJSON.parseObject(line)
+        _ = try request(fd: fd, id: id, method: "ohm_auth", params: params, rejectedError: rejectedError)
+    }
+
+    fileprivate static func request(
+        fd: Int32, id: Any, method: String, params: [String: Any],
+        rejectedError: OhmSocketClientError = .needsSessionKey
+    ) throws -> [String: Any] {
+        let body = try JSONSerialization.data(
+            withJSONObject: ["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+        guard writeAll(fd: fd, data: MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: false)),
+            let line = readLineFromFD(fd), let response = OhmJSON.parseObject(line)
         else { throw OhmSocketClientError.noResponse }
-        guard let error = response["error"] as? [String: Any] else { return }
-        if error["code"] as? Int == -32001 { throw rejectedError }
-        throw OhmSocketClientError.toolFailed((error["message"] as? String) ?? "Ohm refused the connection.")
+        if let error = response["error"] as? [String: Any] {
+            if error["code"] as? Int == -32001 { throw rejectedError }
+            let fallback = method == "ohm_auth" ? "Ohm refused the connection." : "Ohm returned an error."
+            throw OhmSocketClientError.toolFailed((error["message"] as? String) ?? fallback)
+        }
+        return (response["result"] as? [String: Any]) ?? [:]
     }
 
     static func unavailableReply(id: MCPRequestID, method: String, message: String) -> [String: Any] {

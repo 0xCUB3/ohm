@@ -488,8 +488,10 @@ struct UserMCPServerTests {
             #expect(ACPHarness.WarmKey(request: one) != ACPHarness.WarmKey(request: other))
         }
         let same = request([Self.github, off])
-        #expect(CodexHarness.WarmKey(request: one).mcpServers == CodexHarness.WarmKey(request: same).mcpServers)
-        #expect(!CodexHarness.WarmKey(request: one).mcpServers.contains("s3cret"))
+        #expect(
+            CodexHarness.WarmKey(request: one).process.mcpServers
+                == CodexHarness.WarmKey(request: same).process.mcpServers)
+        #expect(!CodexHarness.WarmKey(request: one).process.mcpServers.contains("s3cret"))
     }
 
     @Test("Claude gets the servers in its private config, and only Ohm's tools run without asking")

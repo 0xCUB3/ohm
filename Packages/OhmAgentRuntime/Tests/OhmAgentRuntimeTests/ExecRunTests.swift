@@ -145,6 +145,64 @@ final class ExecRunTests {
         #expect(OhmWorkspaceService.gitDirectory(of: worktree.path) == nil)
     }
 
+    @Test("A relative Git directory exposes history for reads without making it a workspace candidate")
+    func separateGitDirectory() async throws {
+        let git = Git(folder.path)
+        try git("init", "-q", "--separate-git-dir=../metadata")
+        try git("remote", "add", "origin", "https://github.com/Team/Repo.git")
+        let pointer = folder.appending(path: ".git")
+        try Data("gitdir: ../metadata\n".utf8).write(to: pointer)
+        let common = try git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        #expect(OhmWorkspaceService.gitDirectory(of: folder.path) == common)
+        #expect(WorkspaceFolderFacts.repository(of: folder) != nil)
+        #expect(await !OhmWorkspaceService().gitInfo(at: folder.path).hasGit)
+        #expect(try String(contentsOf: pointer, encoding: .utf8) == "gitdir: ../metadata\n")
+    }
+
+    @Test("A relative worktree reads its own branch and only its repository's shared history and origin")
+    func relativeWorktree() async throws {
+        let git = Git(folder.path)
+        try git("init", "-q", "-b", "main")
+        try git("remote", "add", "origin", "https://github.com/Team/Repo.git")
+        try git("commit", "-qm", "root", "--allow-empty")
+        let tree = root.appending(path: "tree")
+        try git("worktree", "add", "-q", "-b", "feature", tree.path)
+        try Data("gitdir: ../work/.git/worktrees/tree\n".utf8).write(to: tree.appending(path: ".git"))
+        let shared = folder.appending(path: ".git/worktrees/tree/commondir")
+        try Data("../..\n".utf8).write(to: shared)
+        let common = try Git(tree.path)("rev-parse", "--path-format=absolute", "--git-common-dir")
+        #expect(OhmWorkspaceService.gitDirectory(of: tree.path) == common)
+        let service = OhmWorkspaceService()
+        let info = await service.gitInfo(at: tree.path)
+        #expect(info.branch == "feature")
+        #expect(info.remote == "https://github.com/Team/Repo.git")
+        #expect(WorkspaceFolderFacts.repository(of: tree) == WorkspaceFolderFacts.repository(of: folder))
+
+        try Git(stranger.path)("init", "-q")
+        try Git(stranger.path)("remote", "add", "origin", "https://github.com/Other/Repo.git")
+        for invalid in ["", "missing", "HEAD", "../../../../stranger/.git"] {
+            try Data(invalid.utf8).write(to: shared)
+            #expect(OhmWorkspaceService.gitDirectory(of: tree.path) == nil)
+            #expect(await !service.gitInfo(at: tree.path).hasGit)
+            #expect(WorkspaceFolderFacts.repository(of: tree) == nil)
+        }
+    }
+
+    @Test("Malformed or missing Git targets cannot grant access to a nearby repository")
+    func invalidGitPointers() throws {
+        try Git(stranger.path)("init", "-q")
+        let pointer = folder.appending(path: ".git")
+        for invalid in [
+            "../stranger/.git", "gitdir: ", "gitdir: ../missing", "gitdir: ../stranger/.git/HEAD",
+            "gitdir: ../stranger/.git\0ignored", "gitdir: ../stranger/.git/worktrees/missing",
+            "ignored\ngitdir: ../stranger/.git", "gitdir: \n../stranger/.git", "gitdir: loose/.git",
+            "gitdir: \(stranger.path)/.git/worktrees/missing",
+        ] {
+            try Data(invalid.utf8).write(to: pointer)
+            #expect(OhmWorkspaceService.gitDirectory(of: folder.path) == nil)
+        }
+    }
+
     // MARK: - Actions - Commands
 
     @Test("An ACP agent's sandboxed command runs unasked, and one that leaves the sandbox waits")
