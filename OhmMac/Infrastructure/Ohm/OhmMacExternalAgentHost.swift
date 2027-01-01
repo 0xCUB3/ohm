@@ -50,9 +50,7 @@ final class OhmMacExternalAgentHost {
         }
 
         func end() {
-            bridge.release()
-            if bridge.keepsBackgroundAgentTabs { return bridge.reapIdleAgentTabs() }
-            bridge.closeOwnTabs()
+            bridge.endConnection()
         }
     }
 

@@ -62,7 +62,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static let maxGlobalWarmAgentTabs = 12
     private static let maxKeptWarmAgentTabs = 12
     private static let pageLoadGate = OhmHiddenCopies.LoadGate(limit: 6)
-    private static let idleAgentTabTTL: Duration = .seconds(600)
     private static let freshAgentTabGrace: Duration = .seconds(30)
     private static let customScriptMessage =
         "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first."
@@ -92,7 +91,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
         var isKept: Bool { keptWarm.contains(tab.id) }
         var isFresh: Bool { touched.map { now - $0 < freshAgentTabGrace } ?? false }
-        var isExpired: Bool { touched.map { now - $0 > idleAgentTabTTL } ?? false }
     }
     private static let readOnlyQueries = [
         "title", "url", "selection", "headings", "status_text", "visible_text", "links_count", "payment_page",
@@ -162,8 +160,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var marked: Set<UUID> = []
     private var isReleased = false
     private var personsTurnStart: ContinuousClock.Instant?
-    /// When true, background tabs opened here remain in `TabPlacement.Agent` after disconnect for CLI reuse.
-    let keepsBackgroundAgentTabs: Bool
+    /// One-shot commands share an owner so the next command can use its tabs until the idle deadline.
+    private let keepsBackgroundAgentTabs: Bool
     var isRunningScript = false
     private var opening: Set<UUID> = []
     private var hasEnded = false
@@ -192,6 +190,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         self.agentName = agentName
         self.agentClient = agentClient
         self.agentID = agentID
+        if keepsBackgroundAgentTabs { application.agentTabCleanup.cancel(agentID) }
         Self.liveBridges[ObjectIdentifier(self)] = WeakBridge(self)
         hiddenCopies.onEvict = { [weak self] id in
             self?.closeCopy(id)
@@ -218,7 +217,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Closes the agent's tabs that the turn which just ended left alone. Only one the person's message began does,
     /// since that message answers whatever was left open for them. A turn Ohm woke the chat for leaves them be.
     func closeTabsLeftAlone() {
-        guard let personsTurnStart else { return }
+        guard let personsTurnStart, application.agentTabCleanup.closesAutomatically else { return }
         let left = Self.idleAgentTabs(in: application).filter { idle in
             idle.tab.agentID == agentID && idle.touched.map { $0 < personsTurnStart } ?? true
         }
@@ -277,11 +276,33 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         held.removeAll()
     }
 
-    /// Closes the agent's own tabs as its connection ends, keeping any the person is viewing.
-    func closeOwnTabs() {
+    /// One-shot commands can overlap and share their tabs. Only the last one starts the idle clock.
+    func endConnection() {
         hasEnded = true
-        application.browser.closeAgentTabs(of: agentID, keepingShown: true)
-        application.pages.reconcile()
+        release()
+        if keepsBackgroundAgentTabs {
+            let busy = Self.bridges.contains { $0.agentID == agentID && !$0.hasEnded && $0.application === application }
+            guard !busy else { return }
+            reapIdleAgentTabs()
+        }
+        application.agentTabCleanup.finished(agentID)
+    }
+
+    static func closeFinishedTabs(of agentID: UUID, in application: BrowserMacApplication) {
+        let browser = application.browser
+        // A script can explicitly reserve individual tabs for its next invocation with --keep-tab.
+        if !keptWarm.isEmpty,
+            browser.spaceModels.contains(where: { space in
+                space.tabs.models.contains { $0.agentID == agentID && keptWarm.contains($0.id) }
+            })
+        {
+            let closing = idleAgentTabs(in: application).filter { $0.tab.agentID == agentID && !$0.isKept }
+            close(closing, in: application)
+        } else {
+            browser.closeAgentTabs(of: agentID, keepingShown: true)
+            application.pages.reconcile()
+        }
+        forgetGoneAgentTabs(in: application)
     }
 
     func keep(_ tabID: UUID, in space: SpaceModel) {
@@ -363,15 +384,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    /// Closes the agent's own idle tabs in `space`, or everywhere, that nobody used for long or that are too many, and then
-    /// what all agents have too many of. Those a script keeps stay.
+    /// Bounds the warm tabs of one agent and then all agents. Those a script keeps stay.
     func reapIdleAgentTabs(in space: SpaceModel? = nil, keeping keepID: UUID? = nil) {
+        guard application.agentTabCleanup.closesAutomatically else { return }
         let own = Self.idleAgentTabs(in: application, keeping: keepID).filter {
             $0.tab.agentID == agentID && !$0.isKept && (space == nil || $0.space.id == space?.id)
         }
         let left = Dictionary(grouping: own, by: \.space.id).values.flatMap { tabs in
             let overflow = tabs.count - Self.maxWarmAgentTabs
-            return tabs.enumerated().filter { !$1.isFresh && ($1.isExpired || $0 < overflow) }.map(\.element)
+            return tabs.prefix(max(0, overflow)).filter { !$0.isFresh }
         }
         Self.close(left, in: application)
         Self.reapAgentTabOverflow(in: application, keeping: keepID)
@@ -379,13 +400,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// Keeps parallel agents from leaving dozens of idle pages resident at once, however few each has.
     private static func reapAgentTabOverflow(in application: BrowserMacApplication, keeping keepID: UUID? = nil) {
+        guard application.agentTabCleanup.closesAutomatically else { return }
         let idle = idleAgentTabs(in: application, keeping: keepID).filter { !$0.isKept }
         let overflow = max(0, idle.count - maxGlobalWarmAgentTabs)
         close(Array(idle.filter { $0.touched != nil && !$0.isFresh }.prefix(overflow)), in: application)
     }
 
-    /// Closes every idle agent tab as memory runs short, even those a script keeps.
+    /// Memory pressure can reclaim even a script's reserved tabs unless the person chose Never.
     static func reapAgentTabsUnderPressure(in application: BrowserMacApplication) {
+        guard application.agentTabCleanup.closesAutomatically else { return }
         close(idleAgentTabs(in: application).filter { !$0.isFresh }, in: application)
         forgetGoneAgentTabs(in: application)
     }
@@ -2154,10 +2177,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private func isShown(_ tabID: UUID) -> Bool { Self.shownTabIDs(in: application).contains(tabID) }
 
     private static func shownTabIDs(in application: BrowserMacApplication) -> Set<UUID> {
-        Set(
-            application.normalWindowModels().flatMap { model in
-                model.browser.spaceModels.compactMap { model.browser.selectedTabID(in: $0.id) }
-            })
+        Set(application.browser.core.state.windows.values.flatMap { $0.shownTabs.compactMap(\.tabID) })
     }
 
     func locate(_ tabID: UUID) -> (SpaceModel, TabStateModel)? {

@@ -1107,10 +1107,107 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
     }
 
+    func testDisconnectedAgentReleasesItsHoldsAndItsTabsKeepTheirOriginalIdleTime() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = AgentTabLifetime.storageKey
+        XCTAssertEqual(AgentTabLifetime.current(in: defaults).delay, .seconds(900))
+        defaults.set(AgentTabLifetime.oneHour.rawValue, forKey: key)
+        XCTAssertEqual(AgentTabLifetime.current(in: try XCTUnwrap(UserDefaults(suiteName: suite))), .oneHour)
+
+        let app = try BrowserMacApplication()
+        var now = ContinuousClock.now
+        app.agentTabCleanup = AgentTabCleanup(application: app, defaults: defaults, now: { now })
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let owner = UUID()
+        let tab = try XCTUnwrap(app.browser.openAgentTab(try Self.url("about:blank"), for: owner, in: space.id))
+        weak var released: OhmOhmBrowserBridge?
+        do {
+            let bridge = OhmOhmBrowserBridge(application: app, agentClient: "ohm-cli", agentID: owner)
+            released = bridge
+            _ = try bridge.page(tab)
+            XCTAssertTrue(bridge.hasRenderingHold(for: tab))
+            bridge.endConnection()
+            XCTAssertFalse(bridge.hasRenderingHold(for: tab))
+            XCTAssertFalse(bridge.hasResidencyHold(for: tab))
+        }
+        XCTAssertNil(released)
+        XCTAssertNotNil(space.tabs.model(tab))
+        now += .seconds(360)
+        defaults.set(AgentTabLifetime.never.rawValue, forKey: key)
+        XCTAssertNotNil(space.tabs.model(tab))
+        defaults.set(AgentTabLifetime.fifteenMinutes.rawValue, forKey: key)
+        XCTAssertNotNil(space.tabs.model(tab))
+        defaults.set(AgentTabLifetime.fiveMinutes.rawValue, forKey: key)
+        XCTAssertNil(space.tabs.model(tab), "The tab has already been idle for six minutes")
+    }
+
+    func testNeverCancelsAnExistingDeadlineAndKeepsNewlyIdleTabsUntilTheSettingChanges() async throws {
+        let app = try BrowserMacApplication()
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let start = ContinuousClock.now
+        var wake: CheckedContinuation<Void, Never>?
+        var woke = false
+        app.agentTabCleanup = AgentTabCleanup(
+            application: app, defaults: defaults, now: { start },
+            sleepUntil: { deadline in
+                if woke {
+                    XCTAssertEqual(deadline - start, .seconds(3600))
+                    return
+                }
+                XCTAssertEqual(deadline - start, .seconds(900))
+                await withCheckedContinuation { wake = $0 }
+                woke = true
+            })
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let page = try Self.url("about:blank")
+        let first = UUID()
+        let tab = try XCTUnwrap(app.browser.openAgentTab(page, for: first, in: space.id))
+        app.agentTabCleanup.finished(first)
+        try await waitUntil { wake != nil }
+        defaults.set(AgentTabLifetime.never.rawValue, forKey: AgentTabLifetime.storageKey)
+        let second = UUID()
+        let other = try XCTUnwrap(app.browser.openAgentTab(page, for: second, in: space.id))
+        app.agentTabCleanup.finished(second)
+        wake?.resume()
+        try await waitUntil { woke }
+        XCTAssertNotNil(space.tabs.model(tab))
+        XCTAssertNotNil(space.tabs.model(other))
+        defaults.set(AgentTabLifetime.oneHour.rawValue, forKey: AgentTabLifetime.storageKey)
+        try await waitUntil { space.tabs.model(tab) == nil && space.tabs.model(other) == nil }
+    }
+
+    func testOverlappingCommandsShareOneDeadlineAndRespectExplicitlyKeptTabs() throws {
+        let app = try BrowserMacApplication()
+        let defaults = try tabPreferences(for: app)
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let owner = UUID()
+        let page = try Self.url("about:blank")
+        let first = OhmOhmBrowserBridge(application: app, agentID: owner, keepsBackgroundAgentTabs: true)
+        let kept = try XCTUnwrap(app.browser.openAgentTab(page, for: owner, in: space.id))
+        let idle = try XCTUnwrap(app.browser.openAgentTab(page, for: owner, in: space.id))
+        first.keepWarm([kept])
+        first.endConnection()
+        let second = OhmOhmBrowserBridge(application: app, agentID: owner, keepsBackgroundAgentTabs: true)
+        let third = OhmOhmBrowserBridge(application: app, agentID: owner, keepsBackgroundAgentTabs: true)
+        defaults.set(AgentTabLifetime.immediately.rawValue, forKey: AgentTabLifetime.storageKey)
+        second.endConnection()
+        XCTAssertNotNil(space.tabs.model(idle))
+        third.endConnection()
+        XCTAssertNil(space.tabs.model(idle))
+        XCTAssertEqual(space.tabs.model(kept)?.agentID, owner)
+        XCTAssertTrue(app.browser.closeAgentTabs(of: owner, keepingShown: false))
+        XCTAssertNil(space.tabs.model(kept))
+    }
+
     /// One-shot commands share background tabs. A lasting connection owns its own tabs,
     /// and disconnecting closes the unseen ones without giving the others to the person.
     func testATabOneCommandOpensIsThereForTheNextAndALastingAgentLeavesItsOwn() async throws {
         let app = try BrowserMacApplication()
+        let defaults = try tabPreferences(for: app)
         let (host, socket) = try await commandLine(of: app)
         defer { host.stop() }
         let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
@@ -1155,6 +1252,10 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertEqual(opened().map(\.placement), [.agent, .agent])
         _ = try await ohm("browser_close", ["tabID": id])
         XCTAssertFalse(opened().contains { $0.id == tab.id })
+
+        // Switching to immediate cleanup also retires the previous command's idle tab.
+        defaults.set(AgentTabLifetime.immediately.rawValue, forKey: AgentTabLifetime.storageKey)
+        try await waitUntil("the command's idle tabs to close") { opened().isEmpty }
 
         // An agent's lasting connection, as `ohm mcp` holds.
         let left = Set(space.tabs.models.map(\.id))
@@ -1255,6 +1356,8 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
     /// person lets them continue.
     func testStoppedCommandLineAgentsDoNothingUntilThePersonLetsThemContinue() async throws {
         let app = try BrowserMacApplication()
+        let defaults = try tabPreferences(for: app)
+        defaults.set(AgentTabLifetime.immediately.rawValue, forKey: AgentTabLifetime.storageKey)
         try await withNormalWindow(in: app) { model in
             model.pages.bindNativeWindow(NSWindow())
             let (host, socket) = try await commandLine(of: app)
@@ -1274,13 +1377,12 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             XCTAssertTrue(host.isStopped)
             let ended = await script.value
             XCTAssertTrue(ended.contains("stopped"), ended)
-            let left = space.tabs.models.map(\.id)
-            XCTAssertLessThanOrEqual(left.count, before.count + 1)
+            XCTAssertEqual(space.tabs.models.map(\.id), before)
             for (tool, args) in [("browser_open", ["url": server.url.absoluteString]), ("browser_tabs", [:])] {
                 let answer = await ohm(tool, args)
                 XCTAssertTrue(answer.contains("stopped"), answer)
             }
-            XCTAssertEqual(space.tabs.models.map(\.id), left)
+            XCTAssertEqual(space.tabs.models.map(\.id), before)
 
             host.letAgentsContinue()
             XCTAssertFalse(host.isStopped)
@@ -1536,6 +1638,14 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
     }
 
     // MARK: - Mutators
+
+    private func tabPreferences(for app: BrowserMacApplication) throws -> UserDefaults {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        app.agentTabCleanup = AgentTabCleanup(application: app, defaults: defaults)
+        return defaults
+    }
 
     /// The command line letting agents into `app`, and the socket of this test's own it listens on.
     private func commandLine(of app: BrowserMacApplication) async throws -> (OhmMacExternalAgentHost, URL) {

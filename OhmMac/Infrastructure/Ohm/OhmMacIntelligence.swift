@@ -223,6 +223,7 @@ extension BrowserMacApplication {
     /// app quits; nothing waits for the agents to finish. Their turns are saved for the next launch first, before an
     /// agent's end can look like a failure.
     func stopOhm() {
+        agentTabCleanup.stop()
         guard let intelligence else { return }
         intelligence.ask.suspendForRestart()
         SubprocessLifecycle.terminateAllTrackedProcessGroupsSynchronously()

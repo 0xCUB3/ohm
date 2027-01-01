@@ -1617,9 +1617,11 @@
     "1 week": {},
     "1 year": {},
     "15 min": {},
+    "15 minutes": {},
     "30 Days": {},
     "30 days": {},
     "30 min": {},
+    "5 minutes": {},
     "90 Days": {},
     "90 days": {},
     "@ Filters": {},
@@ -3330,6 +3332,8 @@
         }
       }
     },
+    "Close agent tabs after": {},
+    "Close clanker tabs after": {},
     "Close every tab this chat opened": {},
     "Close on %@": {},
     "Closed": {
@@ -5477,6 +5481,7 @@
     "If your passkey is in Apple Passwords, import it into Ohm. Or cancel, and choose another way to sign in on the page.": {},
     "Image": {},
     "Image isn’t available": {},
+    "Immediately": {},
     "Import": {},
     "Import Backup…": {},
     "Import Browser Data…": {
