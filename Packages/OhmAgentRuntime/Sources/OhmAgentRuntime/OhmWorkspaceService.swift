@@ -1194,24 +1194,28 @@ public actor OhmWorkspaceService {
             let git = canonicalPath(target)
         else { return nil }
         let parent = (git as NSString).deletingLastPathComponent
-        let repository = parent.hasSuffix("/worktrees") ? (parent as NSString).deletingLastPathComponent : git
+        var modulePrefix: String?
         if let home = discoveryHome {
             guard let marker = git.range(of: "/.git/") else { return nil }
             let project = String(git[..<marker.lowerBound])
-            guard isAllowedWorkspacePath(project, home: home),
-                repository == project + "/.git"
-                    || (repository == git && git[marker.upperBound...].hasPrefix("modules/"))
-            else { return nil }
+            guard isAllowedWorkspacePath(project, home: home) else { return nil }
+            if parent != project + "/.git/worktrees" {
+                let prefix = project + "/.git/modules/"
+                guard git.hasPrefix(prefix) else { return nil }
+                modulePrefix = prefix
+            }
         }
         let own = try openDirectory(target)
-        // Older worktrees may omit commondir. An explicit one cannot redirect reads outside the repository.
-        if let (pointer, _) = try openRegularFile("commondir", in: own, raw: "commondir") {
-            guard let common = try gitPath(in: pointer, relativeTo: git), canonicalPath(common) == repository else {
-                return nil
-            }
-            return (own, try openDirectory(common), repository)
+        // A separate Git directory or a submodule can itself live under a folder named worktrees.
+        guard let (pointer, _) = try openRegularFile("commondir", in: own, raw: "commondir") else {
+            return (own, own, git)
         }
-        return (own, repository == git ? own : try openDirectory(repository), repository)
+        let repository = (parent as NSString).deletingLastPathComponent
+        if let modulePrefix, !repository.hasPrefix(modulePrefix) { return nil }
+        guard parent.hasSuffix("/worktrees"), let common = try gitPath(in: pointer, relativeTo: git),
+            canonicalPath(common) == repository
+        else { return nil }
+        return (own, try openDirectory(common), repository)
     }
 
     private static func gitPath(in file: OpenDescriptor, relativeTo base: String, prefix: String = "") throws -> String?
@@ -1221,8 +1225,8 @@ public actor OhmWorkspaceService {
             return nil
         }
         var target = line.dropFirst(prefix.count)
-        while target.last?.isNewline == true { target.removeLast() }
-        guard !target.isEmpty, target.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        while let last = target.last, last == "\n" || last == "\r" || last == "\r\n" { target.removeLast() }
+        guard !target.isEmpty, !hasASCIIControl(target) else { return nil }
         return target.hasPrefix("/") ? String(target) : base + "/" + String(target)
     }
 
@@ -1391,8 +1395,12 @@ public actor OhmWorkspaceService {
             """
     }
 
+    private static func hasASCIIControl(_ path: some StringProtocol) -> Bool {
+        path.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+    }
+
     static func seatbeltString(_ path: String) throws -> String {
-        guard !path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+        guard !hasASCIIControl(path) else {
             throw WorkspaceError.invalidArguments("Refusing a path with control characters: \(path.debugDescription)")
         }
         let escaped = path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
