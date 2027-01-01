@@ -1130,6 +1130,10 @@ struct OrbitTabWindowMove {
 @MainActor
 enum OrbitTabActions {
     static func select(tab: TabStateModel, model: BrowserRootModel) {
+        // A sidebar button still receives the release after its press selected the tab.
+        guard !model.selectedSpaceIsLocked,
+            model.browser.shownTab?.id != tab.id || model.pages.activeTabID != tab.id
+        else { return }
         model.browser.selectTab(tab.id)
         model.pages.select()
     }

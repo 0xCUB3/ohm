@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Gives a tab of a strip its click and its drag, in place of its button's. The button stays for VoiceOver.
+/// The strip tracks a press even when selection replaces the button with the address field.
 struct OrbitTabPress: ViewModifier {
     // MARK: - Variables
 
@@ -19,6 +19,13 @@ struct OrbitTabPress: ViewModifier {
                 OrbitTabPressArea { drag.press(tab, with: $0, click: click) }.accessibilityHidden(true)
             }
         }
+    }
+
+    // MARK: - Actions - Selection
+
+    /// Leave modified clicks to their usual handlers.
+    static func selectsOnPress(_ event: NSEvent) -> Bool {
+        event.type == .leftMouseDown && event.modifierFlags.isDisjoint(with: [.command, .shift, .option, .control])
     }
 }
 

@@ -38,7 +38,10 @@ struct OrbitTabBehavior<Accessories: View, FieldItems: View>: ViewModifier {
                     item: isInStrip
                         ? nil
                         : BrowserTabDragItem(
-                            tabID: tab.id, spaceID: space.id, profileID: space.profileID, windowID: model.windowID))
+                            tabID: tab.id, spaceID: space.id, profileID: space.profileID, windowID: model.windowID)
+                ) {
+                    OrbitTabActions.select(tab: tab, model: model)
+                }
             )
             .overlay { accessories(audio) }
             .contextMenu {
@@ -90,11 +93,27 @@ extension OrbitTabBehavior where FieldItems == EmptyView {
 
 /// Hands a tab of the sidebar to a drag of the system's. A strip's tab follows the pointer itself.
 private struct OrbitSidebarTabDrag: ViewModifier {
+    // MARK: - Variables
+
     let item: BrowserTabDragItem?
+    let select: @MainActor () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    // MARK: - Body
 
     func body(content: Content) -> some View {
         if let item {
-            content.draggable(OrbitTabDragTracker.shared.beginDrag(item))
+            content
+                // Hear the press alongside the button and the system drag, below the close and audio buttons.
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0).onChanged { _ in
+                        guard isEnabled, let event = NSApp.currentEvent, OrbitTabPress.selectsOnPress(event) else {
+                            return
+                        }
+                        select()
+                    }
+                )
+                .draggable(OrbitTabDragTracker.shared.beginDrag(item))
         } else {
             content
         }
