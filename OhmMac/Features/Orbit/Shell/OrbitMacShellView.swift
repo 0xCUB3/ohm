@@ -497,7 +497,7 @@ struct OrbitMacShellView: View {
         let base = BrowserMacWindowKind.browserMinimumContentSize.width
         guard usesToolbar, isAskDrawerVisible else { return base }
         let page = BrowserToolbarState.minimumPageWidth(besideSidebar: false)
-        return max(base, page + 1 + Self.minimumAskWidth)
+        return max(base, page + Self.dividerWidth + Self.minimumAskWidth)
     }
 
     private func updateToolbar(_ state: BrowserToolbarState, _ actions: BrowserToolbarState.Actions) {
@@ -2090,9 +2090,9 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
         private weak var observedSplit: NSSplitView?
         var wantedWidth: Double?
         private var pendingWidth: Double?
-        /// Whether the mouse last went down on the line beside the pane, rather than anywhere else in the window.
+        /// Whether the mouse went down on the line beside the pane, and hasn't since come up or gone down elsewhere.
         private var isDividerPressed = false
-        override var events: NSEvent.EventTypeMask { [.leftMouseDown] }
+        override var events: NSEvent.EventTypeMask { [.leftMouseDown, .leftMouseUp] }
         /// The width last asked for and the room there was, so that one the window has no room for isn't asked again.
         private var asked: (width: Double, room: CGFloat)?
         private var commitTask: Task<Void, Never>?
@@ -2126,19 +2126,30 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             attachSplitObserver()
+            let center = NotificationCenter.default
+            for (name, sender) in [
+                (NSWindow.didResignKeyNotification, window as Any?), (NSApplication.didResignActiveNotification, NSApp),
+            ] {
+                center.removeObserver(self, name: name, object: nil)
+                guard window != nil else { continue }
+                center.addObserver(self, selector: #selector(releaseDivider), name: name, object: sender)
+            }
+        }
+
+        override func handle(_ event: NSEvent) -> Bool {
+            isDividerPressed = event.type == .leftMouseDown && pressesDivider(event)
+            return false
         }
 
         /// The split takes a press on its line itself, or has a view of its own there, outside its panes.
-        override func handle(_ event: NSEvent) -> Bool {
-            guard let window, event.window === window else { return false }
-            let pressed = window.contentView?.superview?.hitTest(event.locationInWindow)
-            isDividerPressed =
-                observedSplit.map { split in
-                    pressed?.isDescendant(of: split) == true
-                        && !split.arrangedSubviews.contains { pressed?.isDescendant(of: $0) == true }
-                } ?? false
-            return false
+        private func pressesDivider(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window, let split = observedSplit,
+                let pressed = window.contentView?.superview?.hitTest(event.locationInWindow)
+            else { return false }
+            return pressed.isDescendant(of: split) && !split.arrangedSubviews.contains(where: pressed.isDescendant)
         }
+
+        @objc private func releaseDivider() { isDividerPressed = false }
 
         func attachSplitObserver() {
             let split = onResize == nil ? nil : enclosingSplitView()
@@ -2202,7 +2213,9 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
             dressDivider()
             guard onResize != nil, let window, !window.inLiveResize, let (_, pane, _) = openPane else { return }
             // A drag anywhere else can go on while the pane slides or the window takes its room.
-            if isDividerPressed, pane.frame.width > 0, NSApp.currentEvent?.type == .leftMouseDragged {
+            if isDividerPressed, pane.frame.width > 0, let event = NSApp.currentEvent,
+                event.type == .leftMouseDragged, event.window === window
+            {
                 pendingWidth = Double(pane.frame.width)
             }
             scheduleCommit()

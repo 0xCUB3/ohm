@@ -37,7 +37,7 @@ final class OrbitMacShellAskSidebarTests: XCTestCase {
     /// another one first.
     func testTheToolbarTakesTheWidthANarrowWindowGives() async throws {
         let windows: [(BrowserTabLayout, CGFloat)] = [
-            (.standard, 800), (.compact, 800), (.vertical, 800), (.vertical, 1000),
+            (.standard, 600), (.standard, 800), (.compact, 800), (.vertical, 800), (.vertical, 1000),
         ]
         for (layout, width) in windows {
             let shell = try open(layout: layout, width: width, askWidth: 640)
@@ -99,6 +99,25 @@ final class OrbitMacShellAskSidebarTests: XCTestCase {
         XCTAssertEqual(shell.defaults.double(forKey: "ohm.ask.drawerWidth"), dragged)
     }
 
+    /// A press of the divider is over once the mouse goes down or up anywhere else, in another window too.
+    func testAPressOfTheDividerEndsInAnotherWindow() async throws {
+        let (first, second) = (try open(askWidth: 640), try open())
+        first.toggle()
+        try await first.rest()
+        let divider = try first.pane.convert(try first.pane.bounds, to: nil).minX
+
+        try first.drag(from: divider, by: 0)
+        try first.resize(to: 352, duringADragAt: 200, in: second)
+        try await first.rest()
+        XCTAssertEqual(first.defaults.double(forKey: "ohm.ask.drawerWidth"), 640)
+
+        // Another window's drag says nothing of this one, even where its press went unheard.
+        try first.drag(from: divider, by: 0)
+        try first.resize(to: 352, duringADragAt: nil, in: second)
+        try await first.rest()
+        XCTAssertEqual(first.defaults.double(forKey: "ohm.ask.drawerWidth"), 640)
+    }
+
     // MARK: - Support
 
     private struct Shell {
@@ -135,10 +154,11 @@ final class OrbitMacShellAskSidebarTests: XCTestCase {
             NSApp.sendEvent(try event(.leftMouseDown, at: x))
         }
 
-        /// Resizes the sidebar while a drag that started at `x` goes on.
-        @MainActor func resize(to width: CGFloat, duringADragAt x: CGFloat) throws {
-            NSApp.sendEvent(try event(.leftMouseDown, at: x))
-            NSApp.postEvent(try event(.leftMouseDragged, at: x + 60), atStart: true)
+        /// Resizes the sidebar while a drag goes on in `other` or here, which started at `x` or unheard.
+        @MainActor func resize(to width: CGFloat, duringADragAt x: CGFloat?, in other: Shell? = nil) throws {
+            let source = other ?? self
+            if let x { NSApp.sendEvent(try source.event(.leftMouseDown, at: x)) }
+            NSApp.postEvent(try source.event(.leftMouseDragged, at: (x ?? 200) + 60), atStart: true)
             _ = NSApp.nextEvent(matching: .leftMouseDragged, until: .now + 1, inMode: .default, dequeue: true)
             XCTAssertEqual(NSApp.currentEvent?.type, .leftMouseDragged)
             let split = try split
