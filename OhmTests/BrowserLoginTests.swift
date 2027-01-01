@@ -308,7 +308,8 @@ final class BrowserLoginTests: XCTestCase {
     }
 }
 
-private final class FixtureServer: @unchecked Sendable {
+/// Serves sign-in pages at 127.0.0.1, and at localhost as another site.
+final class FixtureServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "ohm.login.fixture")
     let port: UInt16
@@ -360,6 +361,28 @@ private final class FixtureServer: @unchecked Sendable {
     }
 
     private static let pages: [String: String] = [
+        "/passkey-page": """
+        <!doctype html><html><body>
+        <iframe id="allowed" allow="publickey-credentials-get" src="http://localhost:PORT/passkey-frame"></iframe>
+        <iframe id="kept-out" src="http://localhost:PORT/passkey-frame"></iframe>
+        <script>
+        const ask = (id, rpId) => new Promise((resolve) => {
+          addEventListener('message', (event) => resolve(event.data), { once: true });
+          const frame = document.getElementById(id);
+          frame.focus();
+          frame.contentWindow.postMessage(rpId, '*');
+        });
+        </script></body></html>
+        """,
+        "/passkey-frame": """
+        <!doctype html><html><body><script>
+        addEventListener('message', async (event) => {
+          const answer = await navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: event.data } })
+            .then((key) => new TextDecoder().decode(key.response.clientDataJSON), (error) => error.name);
+          parent.postMessage(answer, '*');
+        });
+        </script></body></html>
+        """,
         "/step1-totp": """
         <!doctype html><html><body><form action="/step2-totp" method="post">
         <input id="email" type="email" autocomplete="username" style="width:200px;height:32px">

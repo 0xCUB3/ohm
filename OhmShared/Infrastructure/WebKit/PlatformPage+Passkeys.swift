@@ -13,27 +13,33 @@ struct PasskeyRefusal: Sendable {
         message: String(
             localized:
                 "If your passkey is in Apple Passwords, import it into Ohm. Or cancel, and choose another way to sign in on the page."
-        ), offersImport: true)
+        ), offersImport: true, isAnsweredElsewhere: true)
     static let securityKey = PasskeyRefusal(
         title: { String(localized: "Ohm Can’t Use Security Keys for “\($0)”") },
         message: String(localized: "Choose another way to sign in on the page, or use a passkey saved in Ohm."),
-        offersImport: false)
+        offersImport: false, isAnsweredElsewhere: true)
     static let uncreatable = PasskeyRefusal(
         title: { String(localized: "Ohm Can’t Create This Passkey for “\($0)”") },
-        message: String(localized: "The website asks for a kind of passkey Ohm can’t save."), offersImport: false)
+        message: String(localized: "The website asks for a kind of passkey Ohm can’t save."), offersImport: false,
+        isAnsweredElsewhere: false)
 
     // MARK: - Variables
 
     let title: @Sendable (_ site: String) -> String
     let message: String
     let offersImport: Bool
+    /// Whether the person's phone or security key might answer where Ohm can't.
+    let isAnsweredElsewhere: Bool
 
     // MARK: - Initializers
 
-    private init(title: @escaping @Sendable (String) -> String, message: String, offersImport: Bool) {
+    private init(
+        title: @escaping @Sendable (String) -> String, message: String, offersImport: Bool, isAnsweredElsewhere: Bool
+    ) {
         self.title = title
         self.message = message
         self.offersImport = offersImport
+        self.isAnsweredElsewhere = isAnsweredElsewhere
     }
 
     /// Why the request `message` describes, which nothing answered, can't be.
@@ -42,6 +48,12 @@ struct PasskeyRefusal: Sendable {
             message["isForSecurityKey"] as? Bool == true
             ? .securityKey : message["kind"] as? String == "create" ? .uncreatable : .missing
     }
+}
+
+/// What the person can do about a passkey request Ohm can't answer.
+struct PasskeyRemedy {
+    let title: String
+    let take: @MainActor () -> Void
 }
 
 /// A passkey as the person tells it from their others for the same site.
@@ -71,12 +83,13 @@ extension BrowserPlatformPage {
     private static let sharedWebAuthnPageScript = WKUserScript(
         source: ProbeScript.webAuthnMainWorldSharedBodyScript,
         injectionTime: .atDocumentStart,
-        forMainFrameOnly: true,
+        forMainFrameOnly: false,
         in: .page)
 
     /// Puts Ohm's passkeys behind `CredentialsContainer.prototype` via an
     /// isolated-world relay in `WKContentWorld.ohm`, keeping `.page` free of
-    /// Ohm message handlers and globals.
+    /// Ohm message handlers and globals. Frames get it too, since sites such
+    /// as iCloud sign in inside a frame from another origin.
     static func installPasskeyBridge(
         in controller: WKUserContentController, receive: @escaping @MainActor (WKScriptMessage) -> Void
     ) -> BrowserScriptMessageProxy {
@@ -87,13 +100,13 @@ extension BrowserPlatformPage {
             WKUserScript(
                 source: ProbeScript.webAuthnIsolatedRelayScript(channelNonce: channelNonce),
                 injectionTime: .atDocumentStart,
-                forMainFrameOnly: true,
+                forMainFrameOnly: false,
                 in: .ohm))
         controller.addUserScript(
             WKUserScript(
                 source: ProbeScript.webAuthnMainWorldHandshakePreamble(channelNonce: channelNonce),
                 injectionTime: .atDocumentStart,
-                forMainFrameOnly: true,
+                forMainFrameOnly: false,
                 in: .page))
         controller.addUserScript(sharedWebAuthnPageScript)
         return proxy
@@ -110,11 +123,13 @@ extension BrowserPlatformPage {
                 .receiveWebAuthnScriptMessage(scriptMessage)
             return
         }
-        let sender = scriptMessage.frameInfo.securityOrigin
+        let frame = scriptMessage.frameInfo
+        let sender = frame.securityOrigin
         receiveWebAuthnMessage(
-            scriptMessage.body, isMainFrame: scriptMessage.frameInfo.isMainFrame,
+            scriptMessage.body, isMainFrame: frame.isMainFrame,
             senderOrigin: ProbeScript.originString(
-                scheme: sender.protocol, host: sender.host, port: sender.port))
+                scheme: sender.protocol, host: sender.host, port: sender.port),
+            subframe: frame.isMainFrame ? nil : frame)
     }
 
     /// True when the page's Space is currently locked, a Space that is gone
@@ -129,16 +144,21 @@ extension BrowserPlatformPage {
 
     /// Routes an in-page WebAuthn (`navigator.credentials.get` / `.create`) request to Ohm Vault's
     /// local P-256 virtual passkey authenticator, resolving back into the page or falling back to
-    /// the system's `ASAuthorization` (Apple Passkeys) where the system lets Ohm.
-    func receiveWebAuthnMessage(_ body: Any, isMainFrame: Bool, senderOrigin: String?) {
-        guard isMainFrame else { return }
+    /// the system's `ASAuthorization` (Apple Passkeys) where the system lets Ohm. A frame is answered as its own
+    /// origin, in that frame, and only where the page lets it use passkeys.
+    func receiveWebAuthnMessage(
+        _ body: Any, isMainFrame: Bool, senderOrigin: String?, subframe: WKFrameInfo? = nil
+    ) {
+        guard isMainFrame || subframe != nil else { return }
         guard let dict = body as? [String: Any], let requestID = dict["requestId"] as? String else { return }
         let document = committedNavigationCount
-        let expectedOrigin = ProbeScript.originString(for: live.documentURL)
-        guard let senderOrigin, !senderOrigin.isEmpty, senderOrigin != "null", expectedOrigin == senderOrigin else {
-            answerPasskeyRequest(requestID, with: ["fallback": true], expectedOrigin: nil)
+        guard let senderOrigin, !senderOrigin.isEmpty, senderOrigin != "null",
+            let pageOrigin = ProbeScript.originString(for: live.documentURL), !isMainFrame || pageOrigin == senderOrigin
+        else {
+            answerPasskeyRequest(requestID, with: ["fallback": true], expectedOrigin: nil, in: subframe)
             return
         }
+        let frame = isMainFrame ? nil : PasskeyFrame(dict, origin: senderOrigin, pageOrigin: pageOrigin)
         let vault = isPrivateBrowsing ? nil : OhmAgentVaultController.active
         switch dict["kind"] as? String {
         case "support":
@@ -147,7 +167,7 @@ extension BrowserPlatformPage {
             answerPasskeyRequest(
                 requestID,
                 with: ["supported": isSupported, "system": Self.systemAnswersPasskeys() || !isShownByWebKit],
-                expectedOrigin: senderOrigin)
+                expectedOrigin: senderOrigin, in: subframe)
             return
         case "cancel":
             // The page stopped waiting for a passkey, so none is offered any more.
@@ -155,14 +175,19 @@ extension BrowserPlatformPage {
             return
         default: break
         }
+        // A frame its page keeps from passkeys hears so at once, before it could hold up the page's own request.
+        if let frame, !frame.isDelegated {
+            answerPasskeyRequest(requestID, with: ["fallback": true], expectedOrigin: senderOrigin, in: subframe)
+            return
+        }
         // A request that waits for a choice from a field's suggestions waits
         // from now on, whatever else the page asked for, and isn't told that
         // nothing answered. Only an agent's choice answers it below.
-        let waiting = PasskeyChoiceRequest(dict, origin: senderOrigin, document: document)
+        let waiting = isMainFrame ? PasskeyChoiceRequest(dict, origin: senderOrigin, document: document) : nil
         if let waiting {
             passkeySuggestions?.passkeyRequest = waiting
         } else if isWebAuthnRequestInFlight {
-            answerPasskeyRequest(requestID, with: ["fallback": true], expectedOrigin: senderOrigin)
+            answerPasskeyRequest(requestID, with: ["fallback": true], expectedOrigin: senderOrigin, in: subframe)
             return
         } else {
             isWebAuthnRequestInFlight = true
@@ -182,7 +207,7 @@ extension BrowserPlatformPage {
                     spaceID: spaceID,
                     isPrivate: isPrivateBrowsing,
                     isLocked: isSpaceLockedForVault,
-                    isMainFrame: isMainFrame,
+                    frame: frame,
                     isPersonsOwn: !isUsedByAgent,
                     answersAlone: answersAlone,
                     chooser: PasskeyChooser(
@@ -190,12 +215,14 @@ extension BrowserPlatformPage {
                             await self?.choosePasskey(from: $0, for: dict["rpId"] as? String ?? "", in: document)
                         },
                         isSameDocument: { [weak self] in self?.committedNavigationCount == document },
-                        origin: { [weak self] in ProbeScript.originString(for: self?.live.documentURL) },
+                        origin: { [weak self] in
+                            ProbeScript.originString(for: self?.live.documentURL) == pageOrigin ? senderOrigin : nil
+                        },
                         isLocked: { [weak self] in self?.isLockedForPasskeys ?? true })
                 )
             }
             guard committedNavigationCount == document,
-                ProbeScript.originString(for: live.documentURL) == senderOrigin, !isPrivateBrowsing
+                ProbeScript.originString(for: live.documentURL) == pageOrigin, !isPrivateBrowsing
             else { return }
             // The page still hears that it gets nothing, rather than wait for an answer that never comes.
             if isSpaceLockedForVault { response = ["refused": "NotAllowedError"] }
@@ -204,28 +231,37 @@ extension BrowserPlatformPage {
                 if passkeySuggestions?.passkeyRequest?.id == waiting.id { passkeySuggestions?.passkeyRequest = nil }
             } else if response["fallback"] != nil, answersAlone {
                 response = ["refused": "NotAllowedError"]
-                await explainPasskeyRefusal(of: dict, in: document)
+                // A frame that names a site it isn't part of gets no question in that site's name.
+                let site = dict["rpId"] as? String ?? ""
+                if isMainFrame || (try? VaultOriginMatcher.validateRPID(site, forTabOrigin: senderOrigin)) != nil {
+                    await explainPasskeyRefusal(of: dict, in: document)
+                }
             }
-            answerPasskeyRequest(requestID, with: response, expectedOrigin: senderOrigin)
+            answerPasskeyRequest(requestID, with: response, expectedOrigin: senderOrigin, in: subframe)
         }
     }
 
     private var isLockedForPasskeys: Bool { isPrivateBrowsing || isSpaceLockedForVault }
 
+    /// Whether the page still shows `document`, in a Space that isn't locked, so that what the person answers to a
+    /// question about its passkeys may still be done.
+    func takesPasskeyAnswers(for document: Int) -> Bool {
+        committedNavigationCount == document && !isLockedForPasskeys
+    }
+
     /// Has the person pick one of `passkeys`, last used first, while they look at the page. The question closes
     /// by itself, as cancelled, once `document` is gone or its Space locks.
     private func choosePasskey(from passkeys: [VaultPasskeyMetadata], for site: String, in document: Int) async -> UUID?
     {
-        guard committedNavigationCount == document, !isLockedForPasskeys, isSeen else { return nil }
+        guard takesPasskeyAnswers(for: document), isSeen else { return nil }
         let dismissal = BrowserPromptDismissal()
         dismissOnceGone(dismissal, document: document)
-        guard !dismissal.isDismissed else { return nil }
         return await choosePasskey(among: passkeys.map(PasskeyAccount.init), for: site, dismissal: dismissal)
     }
 
     private func dismissOnceGone(_ dismissal: BrowserPromptDismissal, document: Int) {
         let isGone = withObservationTracking {
-            committedNavigationCount != document || isLockedForPasskeys
+            !takesPasskeyAnswers(for: document)
         } onChange: { [weak self, weak dismissal] in
             Task { @MainActor in
                 guard let dismissal else { return }
@@ -237,23 +273,32 @@ extension BrowserPlatformPage {
 
     /// Says why a page's request went unanswered, while the person looks at
     /// the page. A page gets one such question by itself, and more only as
-    /// the person asks for them.
+    /// the person asks for them. The question closes by itself once `document`
+    /// is gone or its Space locks.
     private func explainPasskeyRefusal(of request: [String: Any], in document: Int) async {
         guard request["mediation"] as? String != "silent", request["mediation"] as? String != "conditional",
             request["isActivated"] as? Bool == true || explainedPasskeyDocument != document,
-            let site = request["rpId"] as? String, isSeen
+            let site = request["rpId"] as? String, takesPasskeyAnswers(for: document), isSeen
         else { return }
         explainedPasskeyDocument = document
-        await explain(PasskeyRefusal(request), to: site)
+        let dismissal = BrowserPromptDismissal()
+        dismissOnceGone(dismissal, document: document)
+        await explain(PasskeyRefusal(request), to: site, in: document, dismissal: dismissal)
     }
 
-    private func answerPasskeyRequest(_ requestID: String, with response: [String: Any], expectedOrigin: String?) {
+    private func answerPasskeyRequest(
+        _ requestID: String, with response: [String: Any], expectedOrigin: String?, in subframe: WKFrameInfo?
+    ) {
         Task { @MainActor [weak self] in
-            await self?.sendWebAuthnResponse(response, requestID: requestID, expectedOrigin: expectedOrigin)
+            await self?.sendWebAuthnResponse(
+                response, requestID: requestID, expectedOrigin: expectedOrigin, in: subframe)
         }
     }
 
-    func sendWebAuthnResponse(_ response: [String: Any], requestID: String, expectedOrigin: String?) async {
+    /// Answers the document that asked, which is the page's own unless `subframe` names a frame in it.
+    func sendWebAuthnResponse(
+        _ response: [String: Any], requestID: String, expectedOrigin: String?, in subframe: WKFrameInfo? = nil
+    ) async {
         guard let payloadData = try? JSONSerialization.data(withJSONObject: response),
             let payloadJSON = String(data: payloadData, encoding: .utf8),
             let idLiteral = BrowserContentMessage.jsonStringLiteral(requestID)
@@ -267,7 +312,7 @@ extension BrowserPlatformPage {
             js = "globalThis.__ohmResolveWebAuthnRelay?.(\(idLiteral), \(payloadJSON));"
         }
         if let webView = webKitView {
-            _ = try? await webView.callAsyncJavaScript(js, arguments: [:], in: nil, contentWorld: .ohm)
+            _ = try? await webView.callAsyncJavaScript(js, arguments: [:], in: subframe, contentWorld: .ohm)
             return
         }
         #if os(macOS)

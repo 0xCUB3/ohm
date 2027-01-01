@@ -46,9 +46,11 @@ extension BrowserPage {
         }
     }
 
-    /// Moves the page alone to `engine`. False when the core refused it.
-    func move(to engine: EngineKind) async -> Bool {
+    /// Moves the page alone to `engine`. False when the core refused it, or when the page no longer shows
+    /// `document`, which a choice made for one document names.
+    func move(to engine: EngineKind, from document: Int? = nil) async -> Bool {
         await prepareToLeaveEngine()
+        guard document == nil || document == committedNavigationCount else { return false }
         return corePage.move(to: engine)
     }
 

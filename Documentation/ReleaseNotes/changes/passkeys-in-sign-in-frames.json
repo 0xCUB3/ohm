@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "passkeys-in-sign-in-frames",
+      "category": "fixed",
+      "message": "Passkeys saved in Ohm now work in sign-in forms that a site embeds from another site, and Ohm says so when it has no passkey for one.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "phone-passkeys-from-webkit-pages",
+      "category": "fixed",
+      "message": "Signing in to iCloud with your Apple Account passkey no longer fails without a word: Ohm offers to use your iPhone or a security key when it doesn’t have the passkey itself.",
+      "platforms": ["mac"]
+    }
+  ]
+}

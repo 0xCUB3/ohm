@@ -49,11 +49,41 @@ extension BrowserPage {
         return await dialogPresenter.presentPasskeyChoice(accounts, site: site, on: window, dismissal: dismissal)
     }
 
-    func explain(_ refusal: PasskeyRefusal, to site: String) async {
+    /// Whether the page can go on in Chromium, whose own passkey sheet reaches phones and security keys without the
+    /// capability WebKit needs. A popup that reports to the page that opened it would lose that page.
+    private func canMoveForPasskeys() async -> Bool {
+        let engines = downloadCenter.core.state.engines?.engines ?? []
+        guard isShownByWebKit, engines.contains(where: { $0.kind == .chromium }) else { return false }
+        let answer = await enginePage.evaluate("return window.opener === null", in: .agent, timeout: .seconds(1))
+        return answer?.json == "true"
+    }
+
+    func explain(
+        _ refusal: PasskeyRefusal, to site: String, in document: Int, dismissal: BrowserPromptDismissal
+    ) async {
         if let window = nativeView.window, window.isVisible && !window.isMiniaturized {
-            if await dialogPresenter.presentPasskeyRefusal(refusal, site: site, on: window) {
-                Self.importPasskeys?(self)
+            var (message, remedies) = (refusal.message, [PasskeyRemedy]())
+            if refusal.isAnsweredElsewhere, await canMoveForPasskeys() {
+                message += "\n\n"
+                message += String(
+                    localized:
+                        "For a passkey on your phone or a security key, Ohm reloads the page in Chromium, where you sign in again."
+                )
+                remedies.append(
+                    PasskeyRemedy(title: String(localized: "Use Phone or Security Key…")) { [weak self] in
+                        Task { await self?.move(to: .chromium, from: document) }
+                    })
             }
+            if refusal.offersImport {
+                remedies.append(
+                    PasskeyRemedy(title: String(localized: "Import Passkey…")) { [weak self] in
+                        if let self { Self.importPasskeys?(self) }
+                    })
+            }
+            let remedy = await dialogPresenter.presentPasskeyRefusal(
+                refusal, site: site, message: message, remedies: remedies, on: window, dismissal: dismissal)
+            // The page can change between the person's choice and its question closing.
+            if takesPasskeyAnswers(for: document) { remedy?.take() }
             return
         }
         BrowserNoticeCenter.shared.post(.info("\(refusal.title(site)) \(refusal.message)"))

@@ -377,6 +377,93 @@ final class BrowserPageAutofillTests: XCTestCase {
         XCTAssertEqual(answer["unknown"] as? String, "NotAllowedError")
     }
 
+    /// A sign-in in a frame from another site, as iCloud's is, gets the passkeys of the frame's own site, and only
+    /// where the page lets the frame use them.
+    func testAFrameOfAnotherSiteSignsInOnlyWhereThePageLetsIt() async throws {
+        OhmAgentVaultController.active = approvingVault
+        for site in ["localhost", "127.0.0.1"] {
+            let record = VaultPasskeyRecord(
+                metadata: VaultPasskeyMetadata(
+                    spaceID: page.spaceID, credentialID: Data(site.utf8), rpId: site, userHandle: Data([9]),
+                    userName: "maple", userDisplayName: "Maple"),
+                privateKeyData: P256.Signing.PrivateKey().rawRepresentation)
+            try await approvingVault.passkeyStore.savePasskey(record)
+        }
+        let server = try FixtureServer()
+        defer { server.stop() }
+        // WebKit answers only a focused frame, which takes a key window.
+        let window = KeyWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: .borderless, backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        page.nativeView.frame = window.contentLayoutRect
+        window.contentView?.addSubview(page.nativeView)
+        window.orderBack(nil)
+        let completed = page.completedNavigationCount
+        page.load(URLRequest(url: server.url("/passkey-page")))
+        try await waitUntil { self.page.completedNavigationCount > completed }
+        window.makeFirstResponder(page.webView)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        func ask(_ frame: String, for site: String) async throws -> String? {
+            try await page.webView.callAsyncJavaScript(
+                "return await ask(frame, site)", arguments: ["frame": frame, "site": site], contentWorld: .page)
+                as? String
+        }
+
+        let answer = try await ask("allowed", for: "localhost")
+        let signed = try XCTUnwrap(answer)
+        let client = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(signed.utf8)) as? [String: Any], signed)
+        XCTAssertEqual(client["origin"] as? String, "http://localhost:\(server.port)")
+        XCTAssertEqual(client["topOrigin"] as? String, "http://127.0.0.1:\(server.port)")
+        XCTAssertEqual(asker.asked, 1)
+
+        let borrowed = try await ask("allowed", for: "127.0.0.1")
+        XCTAssertEqual(borrowed, "NotAllowedError", "A frame must not use the passkeys of the page around it.")
+        let keptOut = try await ask("kept-out", for: "localhost")
+        XCTAssertEqual(keptOut, "NotAllowedError")
+        XCTAssertEqual(asker.asked, 1)
+    }
+
+    /// What the person answers when Ohm has no passkey moves only the document that asked to Chromium. The question
+    /// closes once that document is gone or its Space locks.
+    func testOnlyTheDocumentThatAskedGoesOnInChromium() async throws {
+        browser.core.engines.register(IdleChromiumBinding(), isDefault: false)
+        let window = showPage()
+        defer { window.close() }
+        func ask() async throws -> NSWindow {
+            _ = try await page.webView.evaluateJavaScript(
+                "navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32) } }).catch(() => {}); 0")
+            try await waitUntil { window.attachedSheet != nil }
+            return try XCTUnwrap(window.attachedSheet)
+        }
+
+        try await load(Self.site)
+        _ = try await ask()
+        try await load(Self.site)
+        try await waitUntil { window.attachedSheet == nil }
+
+        _ = try await ask()
+        spaceAccess.lock(page.spaceID)
+        try await waitUntil { window.attachedSheet == nil }
+        unlock()
+
+        // The choice lands in the same turn as another document, before the question can close.
+        try await load(Self.site)
+        let late = try await ask()
+        page.committedNavigationCount += 1
+        window.endSheet(late, returnCode: .alertFirstButtonReturn)
+        try await waitUntil { window.attachedSheet == nil }
+        let moved = await page.move(to: .chromium, from: page.committedNavigationCount - 1)
+        XCTAssertFalse(moved)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(page.corePage.state?.engine, .webKit)
+
+        try await load(Self.site)
+        window.endSheet(try await ask(), returnCode: .alertFirstButtonReturn)
+        try await waitUntil { self.page.corePage.state?.engine == .chromium }
+    }
+
     /// An agent's click can have the page ask, which the policy over agents then answers: never, unless the
     /// person let them.
     func testAPageAnAgentClickedGetsNoPasskey() async throws {
@@ -711,4 +798,10 @@ final class BrowserPageAutofillTests: XCTestCase {
         try await page.webView.evaluateJavaScript(
             "Array.from(document.querySelectorAll('input'), (input) => input.value)") as? [String]
     }
+}
+
+/// A window the system counts as key without the tests coming to the front.
+private final class KeyWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var canBecomeKey: Bool { true }
 }
