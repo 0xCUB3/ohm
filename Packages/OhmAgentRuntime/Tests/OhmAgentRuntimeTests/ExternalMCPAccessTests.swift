@@ -912,7 +912,8 @@ struct NewMCPToolTests {
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let schedStore = OhmScheduledTaskStore(storeURL: tempDir.appendingPathComponent("schedules.json"))
         let seededTask = try schedStore.create(
-            title: "Ping", prompt: "hi", schedule: .interval(everySeconds: 120))
+            OhmScheduledTask(
+                title: "Ping", prompt: "hi", schedule: .interval(everySeconds: 120)))
         let cliDispatcher = AgentToolDispatcher(artifactsDirectory: tempDir, scheduledTaskStore: schedStore)
         let listed = await call(cliDispatcher, "schedule_task", ["action": "list"])
         #expect(listed.isError && !listed.contentJSON.contains(seededTask.id.uuidString))
@@ -961,6 +962,22 @@ struct NewMCPToolTests {
             try OhmCLIArgParser.parseSkills(["install", "--target", "claude", "--force"])
                 == .install(target: "claude", force: true))
         #expect(try OhmCLIArgParser.parseSkills(["uninstall", "--target", "codex"]) == .uninstall(target: "codex"))
+        #expect(throws: AgentSessionRegistryError.self) {
+            try OhmCLIArgParser.parseSkills(["uninstall", "--target", "codex", "--target", "claude"])
+        }
+    }
+
+    @Test("ohm ask sends the prompt as it was typed, options of other commands included")
+    func askPrompt() throws {
+        for prompt in ["Explain --mode queue", "Explain --max-turns", "list", "Why --query --limit ?"] {
+            let words = prompt.split(separator: " ").map(String.init)
+            let (launch, asJSON) = try OhmCLIArgParser.parseAsk(["--folder", "/tmp/work"] + words + ["--json"])
+            #expect(launch["message"] as? String == prompt && launch["verb"] as? String == "launch")
+            #expect(launch["folder"] as? String == "/tmp/work" && asJSON && launch.count == 4)
+        }
+        for args in [[], ["--json"], ["hi", "--folder"], ["hi", "--folder", "--json"]] {
+            #expect(throws: AgentSessionRegistryError.self) { try OhmCLIArgParser.parseAsk(args) }
+        }
     }
 
     @Test("resources/read serves tabs, spaces and tab text, and never a Private Space tab")
@@ -1299,17 +1316,16 @@ struct AgentShellAdmissionTests {
 
     @Test("Cached tools/list matches full, compact, and excluded tool catalogs")
     func cachedToolsListParity() {
-        for includeWorkspace in [false, true] {
-            let full = OhmMCPProtocol.toolsListResult(includeWorkspaceTools: includeWorkspace)
-            let fullAgain = OhmMCPProtocol.toolsListResult(includeWorkspaceTools: includeWorkspace)
+        for names in [AgentToolCatalog.mcpToolNames, AgentToolCatalog.askMCPToolNames] {
+            let full = OhmMCPProtocol.toolsListResult(named: names)
+            let fullAgain = OhmMCPProtocol.toolsListResult(named: names)
             let fullTools = (full["tools"] as? [[String: Any]]) ?? []
             let fullAgainTools = (fullAgain["tools"] as? [[String: Any]]) ?? []
             #expect(OhmJSON.string(fullTools) == OhmJSON.string(fullAgainTools))
             #expect(fullTools.contains { $0["name"] as? String == "browser_login" })
 
             let excluded = Set(fullTools.prefix(2).compactMap { $0["name"] as? String })
-            let filtered = OhmMCPProtocol.toolsListResult(
-                includeWorkspaceTools: includeWorkspace, excludedTools: excluded)
+            let filtered = OhmMCPProtocol.toolsListResult(named: names.subtracting(excluded))
             let filteredNames = Set(
                 ((filtered["tools"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String })
             #expect(filteredNames.isDisjoint(with: excluded))

@@ -128,7 +128,8 @@ final class AskOrchestrationTests: XCTestCase {
         let wakeStore = makeStore(local: wakeBackend)
         let bound = wakeStore.startThread(in: spaceID)
         let woke = wakeStore.deliverScheduledWake(
-            taskID: UUID().uuidString, title: "Ping", prompt: "Wake up", in: bound.id, steerIfRunning: false)
+            .init(source: .scheduledTask, outcome: "fired", summary: "Ping", taskIDs: [UUID().uuidString]),
+            prompt: "Wake up", in: bound.id, steerIfRunning: false)
         XCTAssertTrue(woke)
         if woke {
             await wakeBackend.waitForRun(threadID: bound.id)
@@ -204,6 +205,221 @@ final class AskOrchestrationTests: XCTestCase {
         let missingReq = try XCTUnwrap(backend.lastRequest(for: missingThread.id))
         XCTAssertEqual(missingReq.providerID, "removed-provider")
         XCTAssertEqual(missingReq.modelID, "removed-model")
+    }
+
+    /// `ohm exec` gives tasks away from outside Ohm. Nothing of it may run before the person's yes, go further than the
+    /// run may, or start a turn in Ohm once the run is over.
+    func testAnExecRunDelegatesFromOneChatThatNothingWakes() async throws {
+        let backend = makeBackend(defaultProviderID: "claude")
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (folder, skills) = (dir.appending(path: "work"), dir.appending(path: "skills"))
+        for place in [folder, skills] {
+            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        }
+        let run = MCPAgentRun(
+            title: "Fix the build", providerID: "codex", effortID: "high",
+            request: HarnessRequest(
+                prompt: "Fix the build", model: "gpt-6.2-astra", workingDirectory: folder, skillFolders: [skills],
+                policyContext: AgentPolicyContext(trustDialMode: .look), permissionMode: .fullAccess))
+        var (asked, allows) = ([[String]](), false)
+        let host = store.orchestrationHost(for: run, in: UUID()) { folders in
+            asked.append(folders)
+            return allows
+        }
+        do {
+            _ = try await host.delegateTask(AgentDelegateTaskRequest(task: "Look"))
+            XCTFail("Nobody allowed it")
+        } catch AgentDelegationError.invalidTarget {}
+        XCTAssertTrue(store.threads.isEmpty && store.orchestration.runs.isEmpty)
+
+        allows = true
+        async let one = host.delegateTask(AgentDelegateTaskRequest(task: "First", callerTrustDial: .handsFree))
+        async let two = host.delegateTask(AgentDelegateTaskRequest(task: "Second", callerTrustDial: .handsFree))
+        let given = try await [one, two]
+        XCTAssertEqual(asked.count, 2, "Tasks given at once ask once.")
+        XCTAssertEqual(asked.last?.last, run.skillFolders.first)
+        XCTAssertTrue(given.allSatisfy { $0.next?.contains("task_status") == true })
+        let children = given.compactMap { UUID(uuidString: $0.childThreadId).flatMap(store.thread) }
+        XCTAssertEqual(children.count, 2)
+        for child in children {
+            XCTAssertEqual(child.parentThreadID, run.id)
+            XCTAssertEqual([child.providerID, child.modelID, child.effortID], ["codex", "gpt-6.2-astra", "high"])
+            XCTAssertEqual(child.delegatedTrustCeiling, .look, "A run that only looks gives away no more.")
+            await backend.waitForRun(threadID: child.id)
+            XCTAssertEqual(backend.lastRequest(for: child.id)?.runGrant?.skillFolders, run.skillFolders)
+        }
+        // What each task used is told with it, also by what it gave away in turn, and adds up for the run.
+        let (first, second) = (children[0].id, children[1].id)
+        backend.emit(.usage([.inputTokens: 100, .outputTokens: 5]), threadID: first)
+        backend.emit(.usage([.inputTokens: 100, .outputTokens: 5, .costMicros: 7]), threadID: first)
+        backend.emit(.usage([.inputTokens: 1, .outputTokens: 1, .costMicros: 1]), threadID: second)
+        let inner = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Deeper"), from: second,
+            turn: XCTUnwrap(store.thread(second)?.turns.last?.id))
+        let grandchild = try XCTUnwrap(UUID(uuidString: inner.childThreadId))
+        await backend.waitForRun(threadID: grandchild)
+        XCTAssertEqual(backend.lastRequest(for: grandchild)?.runGrant?.skillFolders, run.skillFolders)
+        backend.emit(.usage([.inputTokens: 20, .outputTokens: 1, .costMicros: 3]), threadID: grandchild)
+        try await waitUntil("the usage") {
+            store.thread(second)?.delegatedTasks.first?.usageByTurn?.values.first != [:]
+        }
+
+        let ended = try await host.taskStatus(taskID: run.id)
+        XCTAssertTrue(store.orchestration.runs.isEmpty)
+        let used = Dictionary(uniqueKeysWithValues: (ended.tasks ?? []).map { ($0.childThreadId, $0.usage) })
+        XCTAssertEqual(
+            used,
+            [
+                first.uuidString: [.inputTokens: 100, .outputTokens: 5, .costMicros: 7],
+                second.uuidString: [.inputTokens: 21, .outputTokens: 2, .costMicros: 4],
+            ])
+        XCTAssertEqual(ended.usage, [.inputTokens: 121, .outputTokens: 7, .costMicros: 11])
+
+        try await waitUntil("the tasks to stop") { children.allSatisfy { store.thread($0.id)?.isRunning == false } }
+        XCTAssertEqual(store.thread(run.id)?.delegatedTasks.filter(\.isOpen).count, 0)
+        XCTAssertEqual(store.thread(run.id)?.turns.count, 1, "No result starts a turn in the run's chat.")
+        XCTAssertNil(backend.lastRequest(for: run.id))
+
+        store.send("Go on", in: first)
+        try await waitUntil("the next turn") { backend.lastRequest(for: first)?.prompt.contains("Go on") == true }
+        XCTAssertNil(backend.lastRequest(for: first)?.runGrant, "A later message is the person's own, not the run's.")
+    }
+
+    /// A task that is done is over, however long its run goes on. What the person then asks its chat is their own.
+    func testAMessageToAFinishedTaskIsNoPartOfItsRun() async throws {
+        let backend = makeBackend(defaultProviderID: "codex")
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let run = MCPAgentRun(
+            title: "Run", providerID: "codex", effortID: nil,
+            request: HarnessRequest(
+                prompt: "", skillFolders: [dir], policyContext: AgentPolicyContext(trustDialMode: .ask)))
+        let host = store.orchestrationHost(for: run, in: UUID()) { _ in true }
+        let task = try await host.delegateTask(AgentDelegateTaskRequest(task: "Look"))
+        let child = try XCTUnwrap(UUID(uuidString: task.childThreadId))
+        await backend.waitForRun(threadID: child)
+        XCTAssertNotNil(backend.lastRequest(for: child)?.runGrant)
+        backend.emit(.usage([.inputTokens: 10]), threadID: child)
+        backend.complete(child)
+        try await waitUntil("the task to end") { store.thread(run.id)?.delegatedTasks.first?.isOpen == false }
+
+        store.send("Now something else", in: child)
+        try await waitUntil("the message") { backend.lastRequest(for: child)?.prompt.contains("else") == true }
+        XCTAssertNotNil(store.orchestration.runs[run.id])
+        XCTAssertNil(backend.lastRequest(for: child)?.runGrant)
+        let given = try await give(
+            "Theirs", from: child, turn: XCTUnwrap(store.thread(child)?.runningTurn?.id), in: store)
+        await backend.waitForRun(threadID: given.child)
+        XCTAssertNil(backend.lastRequest(for: given.child)?.runGrant)
+        backend.emit(.usage([.inputTokens: 7]), threadID: given.child)
+        backend.emit(.usage([.inputTokens: 500]), threadID: child)
+        backend.complete(child)
+        try await waitUntil("the answer") { store.thread(child)?.isRunning == false }
+        let ended = try await host.taskStatus(taskID: run.id)
+        XCTAssertEqual(ended.usage, [.inputTokens: 10])
+    }
+
+    /// A task below one still at work may be long done, and its chat the person's since.
+    func testARunsEndStopsOnlyWhatStillWorksForIt() async throws {
+        let backend = makeBackend(defaultProviderID: "codex")
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let run = MCPAgentRun(
+            title: "Run", providerID: "codex", effortID: nil,
+            request: HarnessRequest(prompt: "", policyContext: AgentPolicyContext(trustDialMode: .ask)))
+        let host = store.orchestrationHost(for: run, in: UUID()) { _ in true }
+        let task = try await host.delegateTask(AgentDelegateTaskRequest(task: "Look"))
+        let child = try XCTUnwrap(UUID(uuidString: task.childThreadId))
+        await backend.waitForRun(threadID: child)
+        let turn = try XCTUnwrap(store.thread(child)?.runningTurn?.id)
+        let done = try await give("Done soon", from: child, turn: turn, in: store)
+        let busy = try await give("At work", from: child, turn: turn, in: store)
+        for id in [done.child, busy.child] { await backend.waitForRun(threadID: id) }
+        backend.complete(done.child)
+        try await waitUntil("the task to end") { store.delegatedTask(done.task)?.task.isOpen == false }
+        store.send("Now mine", in: done.child)
+        try await waitUntil("the message") { backend.lastRequest(for: done.child)?.prompt.contains("mine") == true }
+
+        await store.runEnded(run.id).value
+        try await waitUntil("the run's own to stop") {
+            store.thread(child)?.isRunning == false && store.thread(busy.child)?.isRunning == false
+        }
+        XCTAssertEqual(store.delegatedTask(busy.task)?.task.isOpen, false)
+        XCTAssertEqual(store.thread(done.child)?.isRunning, true, "The person's own turn goes on.")
+        XCTAssertEqual(store.delegatedTask(done.task)?.task.result?.status, "done")
+    }
+
+    /// The agents of a run are real processes, which nobody would end once the run is forgotten.
+    func testNoAgentOfARunOutlivesIt() async throws {
+        let folder = dir.appending(path: "work")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let agent = dir.appending(path: "codex")
+        let log = dir.appending(path: "pids")
+        try """
+        #!/usr/bin/env python3
+        import json, os, subprocess, sys
+        def say(value): print(json.dumps(value), flush=True)
+        for raw in sys.stdin:
+            message = json.loads(raw)
+            method = message.get("method")
+            if method == "initialize": say({"id": message["id"], "result": {}})
+            if method == "thread/start": say({"id": message["id"], "result": {"thread": {"id": "t"}}})
+            if method == "turn/start":
+                say({"id": message["id"], "result": {"turn": {"id": "u"}}})
+                command = subprocess.Popen(["sleep", "60"])
+                with open("\(log.path)", "a") as pids: pids.write("%d %d %s\\n" % (os.getpid(), command.pid, os.getcwd()))
+                if "stuck" not in raw:
+                    say({"method": "item/completed", "params": {"item": {"type": "agentMessage", "id": "m", "text": "Done"}}})
+                    say({"method": "turn/completed", "params": {"turn": {"id": "u", "status": "completed"}}})
+        """.write(to: agent, atomically: true, encoding: .utf8)
+        chmod(agent.path, 0o755)
+
+        let kept = OhmAskTrust.saved
+        defer { kept.save() }
+        var trust = kept
+        trust.dial = .ask
+        trust.save()
+        let app = try BrowserMacApplication()
+        let harness = DiscoveredHarness(
+            name: "codex", executablePath: agent.path, authStatus: .authenticated, providerID: "codex")
+        let backend = OhmMacAskBackend(
+            browser: OhmOhmBrowserBridge(application: app),
+            memory: try XCTUnwrap(app.ohm.activate().ask.memoryLearner),
+            providerSettings: LocalProviderSettingsService(
+                storageURL: dir.appending(path: "providers.json"),
+                scanOverride: { _, _ in .init(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: [harness]) }),
+            sessionArchive: OhmLocalArchive(url: dir.appending(path: "sessions.json")))
+        let store = AskSessionStore(
+            local: backend, remote: TestBrowserAskBackend(),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil), archive: archive)
+        store.isSpaceLocked = { _ in false }
+        await store.refreshProviders()
+        let saved = UserDefaultsWorkspaceApprovalStore().approvedPaths()
+        let run = MCPAgentRun(
+            title: "Run", providerID: "codex", effortID: nil,
+            request: HarnessRequest(
+                prompt: "", workingDirectory: folder, policyContext: AgentPolicyContext(trustDialMode: .ask)))
+        let host = store.orchestrationHost(for: run, in: app.browser.shownSpace?.id) { _ in true }
+        _ = try await host.delegateTask(AgentDelegateTaskRequest(task: "Finish"))
+        _ = try await host.delegateTask(AgentDelegateTaskRequest(task: "Get stuck"))
+        func lines() -> [[Substring]] {
+            ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map {
+                $0.split(separator: " ")
+            }
+        }
+        try await waitUntil("one to finish and one to be at work") {
+            lines().count == 2 && store.thread(run.id)?.delegatedTasks.filter(\.isOpen).count == 1
+        }
+        let place = AgentWorktreeManager.canonicalPath(folder.path)
+        XCTAssertEqual(lines().map { String($0[2]) }, [place, place], "Both work in the folder allowed for the run.")
+        XCTAssertEqual(UserDefaultsWorkspaceApprovalStore().approvedPaths(), saved, "Nothing of that is saved.")
+        let pids = lines().flatMap { $0.prefix(2).compactMap { pid_t($0) } }
+        XCTAssertEqual(pids.filter { kill($0, 0) == 0 }.count, 4)
+
+        await store.runEnded(run.id).value
+        XCTAssertEqual(pids.filter { kill($0, 0) == 0 }, [])
+        await backend.shutdown()
     }
 
     func testASubagentWorksOnTheChatsOwnModelUnlessAnotherIsNamed() async throws {
@@ -1583,7 +1799,7 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(
             store.thread(parent)?.delegatedTasks.filter(\.isOpen).count,
             AgentDelegationLimits.maxActiveSubagents)
-        XCTAssertEqual(store.orchestration.reservedDelegationsByRoot[parent], nil)
+        XCTAssertTrue(store.orchestration.reservations.isEmpty)
         XCTAssertNotNil(remote)
     }
 

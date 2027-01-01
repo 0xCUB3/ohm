@@ -215,7 +215,7 @@ struct ACPLatencyTests {
             permissionMode: .guardMode,
             mcpSocketPath: "/tmp/ohm.sock"
         )
-        let guardPrompt = ACPHarness.combinedPrompt(for: guardReq)
+        let guardPrompt = ACPHarness.combinedPromptText(for: guardReq)
         #expect(guardPrompt.contains("ohm-chart"))
         #expect(guardPrompt.contains("browser_search"))
         #expect(guardPrompt.contains(AskPack.current[.guardShell]))
@@ -231,16 +231,16 @@ struct ACPLatencyTests {
             executablePath: "claude", request: fullAccessReq, mcpConfigPath: "/tmp/mcp.json")
         #expect(withoutHost.contains("WebSearch,WebFetch"))
         #expect(!guardPrompt.contains("delegate_task"))
-        #expect(!ACPHarness.combinedPrompt(for: fullAccessReq).contains("delegate_task"))
+        #expect(!ACPHarness.combinedPromptText(for: fullAccessReq).contains("delegate_task"))
         var forbidden = HarnessRequest(prompt: "Summarize", mcpSocketPath: "/tmp/ohm.sock", forbidsTools: true)
         forbidden.hasOrchestrationTools = true
-        #expect(!ACPHarness.combinedPrompt(for: forbidden).contains("delegate_task"))
+        #expect(!ACPHarness.combinedPromptText(for: forbidden).contains("delegate_task"))
         let noTools = ClaudeCodeHarness.buildArguments(
             executablePath: "claude", request: forbidden, mcpConfigPath: "/tmp/mcp.json")
         #expect(!noTools.contains("WebSearch,WebFetch,Agent,Task"))
 
         fullAccessReq.hasOrchestrationTools = true
-        let fullPrompt = ACPHarness.combinedPrompt(for: fullAccessReq)
+        let fullPrompt = ACPHarness.combinedPromptText(for: fullAccessReq)
         #expect(fullPrompt.contains(AskPack.current[.orchestration]))
         #expect(fullPrompt.contains("ohm-chart"))
         #expect(!fullPrompt.contains(AskPack.current[.guardShell]))
@@ -255,7 +255,7 @@ struct ACPLatencyTests {
             executablePath: "claude", request: HarnessRequest(prompt: "Review"), mcpConfigPath: nil)
         #expect(!standalone.contains("--disallowedTools"))
 
-        let codexFullPrompt = CodexHarness.combinedPrompt(for: fullAccessReq)
+        let codexFullPrompt = CodexHarness.combinedPromptText(for: fullAccessReq)
         #expect(codexFullPrompt.contains("ohm-chart"))
         #expect(!codexFullPrompt.contains("local shell execution is blocked in Guard Mode"))
 

@@ -660,6 +660,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         threadID: UUID,
         requestedProviderID: String?,
         workspacePath: String?,
+        runFolders: Set<String> = [],
         access: MemoryAccessContext,
         requireConfiguredHarness: Bool = false,
         isValid: () -> Bool,
@@ -695,7 +696,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard isValid() else { return nil }
         if let onHostReady, !(await onHostReady(host)) { return nil }
         guard isValid() else { return nil }
-        async let chosenFolderTask = host.dispatcher.workspaceService.setPreboundWorkspace(workspacePath)
+        async let chosenFolderTask = host.dispatcher.workspaceService.setPreboundWorkspace(
+            workspacePath, runFolders: runFolders)
         async let mcpSocketPathTask = host.server.socketURL.path
         async let mcpNonceTask = host.server.sessionNonce
         let chosenFolder = await chosenFolderTask
@@ -870,8 +872,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             continuation.yield(.stepOutput(id: callID, chunk))
         case .approvalRequired(let approval):
             continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
-        case .usage:
-            break
+        case .usage(let usage):
+            continuation.yield(.usage(usage))
         case .completed, .failed:
             return false
         }
@@ -921,7 +923,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard
             let session = await prepareSession(
                 threadID: request.threadID, requestedProviderID: request.providerID,
-                workspacePath: request.workspacePath, access: origin.access,
+                workspacePath: request.workspacePath, runFolders: request.runGrant?.folders ?? [],
+                access: origin.access,
                 isValid: { self.canContinue(threadID: request.threadID, turnID: request.turnID, active: activated) },
                 onHostReady: { host in
                     guard self.canContinue(threadID: request.threadID, turnID: request.turnID, active: false),
@@ -1204,6 +1207,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             resumeFallbackPrompt: resumeFallbackPrompt,
             dynamicContextPrompt: turnContext,
             modelID: request.modelID, effortID: request.effortID, compactLimit: request.compactLimit,
+            runGrant: request.runGrant,
             policy: approvals.policy(threadID: request.threadID, seat: seat, access: origin.access))
         let readPage =
             contextIsPrivate
@@ -1316,6 +1320,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         modelID: String?,
         effortID: String?,
         compactLimit: AskCompactionLimit?,
+        runGrant: AskRunGrant? = nil,
         policy: AgentPolicyContext
     ) -> HarnessRequest {
         let server = session.host.server
@@ -1332,6 +1337,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             fastMode: transports[threadID]?.transport.kind == .codex,
             compactLimit: compactLimit,
             workingDirectory: isOnDevice ? nil : session.folder,
+            skillFolders: (runGrant?.skillFolders ?? []).map { URL(filePath: $0, directoryHint: .isDirectory) },
             includeFolderInstructions: !isOnDevice && hasExplicitFolder,
             policyContext: policy,
             permissionMode: isOnDevice ? .guardMode : session.mode,
@@ -1346,6 +1352,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             isWaitingForPerson: { [personWait] in personWait.isWaiting },
             runTool: isOnDevice ? toolRunner(of: threadID, on: session.host.dispatcher) : nil,
             questionHandler: { [weak self] in await self?.askQuestion($0, threadID: threadID) ?? .cancelled })
+        request.sandboxesCommands = runGrant != nil
         request.hasOrchestrationTools =
             !isOnDevice && !policy.isPrivateSpace && !session.host.excludedTools.contains("delegate_task")
         // A locked Space counts as private here.
@@ -1474,6 +1481,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let stopped = stopWork(in: threadID)
         finish(threadID: threadID, turnID: turnID)
         return stopped
+    }
+
+    func endIdleAgent(of threadID: UUID) async {
+        // A turn that was just stopped ends its agent in there.
+        await threadHosts[threadID]?.cleanup?.value
+        if !hasActiveTurn(for: threadID) { await stopCachedTransport(for: threadID) }
     }
 
     func revokeLease(threadID: UUID, tabID: UUID?) async {

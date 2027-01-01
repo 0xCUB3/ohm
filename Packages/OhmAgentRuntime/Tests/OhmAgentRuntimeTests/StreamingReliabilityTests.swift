@@ -107,7 +107,10 @@ struct SubprocessNDJSONTests {
         let events = await run(CodexHarness(executablePath: try fixture.wrapper("codex")))
         #expect(events.contains(.textDelta(NDJSONFixture.big)))
         // Usage rides only on the unterminated `turn.completed`; exit status 0 alone would still complete.
-        #expect(events.contains { if case .usage(1, 2, _) = $0 { true } else { false } })
+        #expect(
+            events.contains {
+                if case .usage(let used) = $0 { used[.inputTokens] == 1 && used[.outputTokens] == 2 } else { false }
+            })
         #expect(events.last == .completed(finalText: NDJSONFixture.big))
     }
 

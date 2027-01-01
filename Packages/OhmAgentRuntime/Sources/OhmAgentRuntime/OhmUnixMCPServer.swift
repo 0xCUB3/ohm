@@ -586,8 +586,11 @@ public actor OhmUnixMCPServer {
                 let n = Darwin.read(clientFD, &chunk, chunk.count)
                 if n == 0 {
                     // A half-close (`OhmMCPStdioBridge` when its stdin ends) still reads replies: let in-flight
-                    // requests answer, cancelling them (in the defer) only once the client hangs up fully.
-                    while inFlight.wait(timeout: .now() + .milliseconds(200)) == .timedOut, !peerHungUp(clientFD) {}
+                    // requests answer, cancelling them (in the defer) only once the client hangs up fully. The agent of an
+                    // `ohm exec` run is gone then, so what still waits for the person goes at once.
+                    while session.identity?.run == nil,
+                        inFlight.wait(timeout: .now() + .milliseconds(200)) == .timedOut, !peerHungUp(clientFD)
+                    {}
                     break
                 }
                 if n < 0 { break }
@@ -631,7 +634,8 @@ public actor OhmUnixMCPServer {
                         clientVersion: nonEmptyPrefix(params?["clientVersion"], 60),
                         clientPID: (params?["clientPID"] as? NSNumber)?.int32Value,
                         peerPID: session.peerPID,
-                        spaceID: (params?["spaceID"] as? String).flatMap(UUID.init(uuidString:)))
+                        spaceID: (params?["spaceID"] as? String).flatMap(UUID.init(uuidString:)),
+                        run: (params?["run"] as? String).flatMap(MCPAgentRun.init(argument:)))
                     let sendAuthOK: @Sendable () -> Void = {
                         session.authenticate(identity)
                         context.notifyClientsChanged()
@@ -728,8 +732,7 @@ public actor OhmUnixMCPServer {
             return OhmMCPProtocol.result(
                 id: id,
                 OhmMCPProtocol.toolsListResult(
-                    includeWorkspaceTools: context.allowWorkspaceTools, excludedTools: excluded,
-                    pack: context.pack))
+                    named: context.toolNames(for: session).subtracting(excluded), pack: context.pack))
         case "resources/list":
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourcesListResult())
         case "resources/templates/list":
@@ -739,18 +742,18 @@ public actor OhmUnixMCPServer {
                 return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing tool name")
             }
             let excluded = await context.excludedToolNamesProvider()
-            let isAllowed: (String) -> Bool = { context.toolNames.contains($0) && !excluded.contains($0) }
+            let toolNames = context.toolNames(for: session).subtracting(excluded)
             func unknownToolError(_ unknown: String) async -> [String: Any] {
                 let policy = await context.policy()
                 let hint =
                     excluded.contains(unknown)
                     ? nil
                     : await AgentToolCatalog.unknownToolHint(
-                        for: unknown, allowed: context.toolNames.subtracting(excluded), context: policy)
+                        for: unknown, allowed: toolNames, context: policy)
                 let msg = hint.map { "Tool not found: \(unknown). \($0)" } ?? "Tool not found: \(unknown)"
                 return OhmMCPProtocol.error(id: id, code: -32601, message: msg)
             }
-            guard isAllowed(name) else {
+            guard toolNames.contains(name) else {
                 return await unknownToolError(name)
             }
             guard !context.registry.isStopped(peer: session.peerPID) else {
@@ -762,7 +765,7 @@ public actor OhmUnixMCPServer {
                 let nestedName = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !nestedName.isEmpty
             {
-                guard nestedName != AgentToolCatalog.toolCallToolName, isAllowed(nestedName) else {
+                guard nestedName != AgentToolCatalog.toolCallToolName, toolNames.contains(nestedName) else {
                     return await unknownToolError(nestedName)
                 }
                 var nestedArgs = (args["arguments"] as? [String: Any]) ?? [:]
@@ -781,7 +784,7 @@ public actor OhmUnixMCPServer {
             }
             let policy = await context.policy(excluding: excluded)
             let dispatcher = await session.dispatcher(from: context.dispatcherSource)
-            if !context.allowWorkspaceTools { await dispatcher.restrictTools(to: context.toolNames) }
+            if !context.allowWorkspaceTools { await dispatcher.restrictTools(to: toolNames) }
             let result = await dispatcher.dispatch(
                 AgentToolCall(name: name, argumentsJSON: OhmJSON.string(args)), context: policy)
             let wantsStructured = (params?["structured"] as? Bool) == true
@@ -846,9 +849,10 @@ private struct ServeContext: Sendable {
         }
     }
 
-    /// The tools this socket lists and accepts.
-    var toolNames: Set<String> {
-        allowWorkspaceTools ? AgentToolCatalog.askMCPToolNames : AgentToolCatalog.mcpToolNames
+    /// The tools this socket lists and accepts from `session`.
+    func toolNames(for session: ClientSession) -> Set<String> {
+        allowWorkspaceTools
+            ? AgentToolCatalog.askMCPToolNames : AgentToolCatalog.mcpToolNames(for: session.identity?.run)
     }
 
     // MARK: - Actions - Policy & Notifications

@@ -10,7 +10,7 @@ import Testing
 final class FolderInstructionsTests {
     // MARK: - Types
 
-    enum Agent: CaseIterable { case claude, claudeOnce, codexServer, codexExec, pi, acp }
+    enum Agent: CaseIterable { case claude, codexServer, codexExec, pi, acp }
 
     enum Mode: CaseIterable {
         case guarded, readOnly, look, ask, fullAccess, privateSpace
@@ -20,16 +20,14 @@ final class FolderInstructionsTests {
             switch self {
             case .guarded, .privateSpace: .guardMode
             case .readOnly, .look: .readFolder
-            case .ask: .askInFolder
-            case .fullAccess: .fullAccess
+            case .ask, .fullAccess: .fullAccess
             }
         }
         var permission: HarnessPermissionMode {
             switch self {
             case .guarded: .guardMode
             case .readOnly: .readFolder
-            case .ask: .askInFolder
-            case .look, .fullAccess, .privateSpace: .fullAccess
+            case .look, .ask, .fullAccess, .privateSpace: .fullAccess
             }
         }
     }
@@ -247,7 +245,6 @@ final class FolderInstructionsTests {
         }
         #expect(hears(.handsFree, .fullAccess))
         #expect(!hears(.ask, .fullAccess))
-        #expect(!hears(.ask, .askInFolder))
         #expect(!hears(.look, .readFolder))
         #expect(!hears(.handsFree, .fullAccess, isPrivate: true))
     }
@@ -310,24 +307,23 @@ final class FolderInstructionsTests {
             ["--system-prompt", "--append-system-prompt"].compactMap { value(after: $0, in: arguments) }.joined()
         }
         switch agent {
-        case .claude, .claudeOnce:
+        case .claude:
             return instructions(
                 ClaudeCodeHarness.buildArguments(
                     executablePath: "claude", request: request,
-                    mcpConfigPath: request.mcpSocketPath.map { _ in "/m.json" },
-                    inputFormatStreamJSON: agent == .claude))
+                    mcpConfigPath: request.mcpSocketPath.map { _ in "/m.json" }))
         case .codexServer:
             let key = CodexHarness.WarmKey(request: request)
             let (_, params) = CodexHarness.appServerThreadParams(
                 request: request, baseInstructions: key.baseInstructions, resumeThreadID: nil)
             return params["baseInstructions"] as? String ?? ""
-        case .codexExec: return CodexHarness.combinedPrompt(for: request)
+        case .codexExec: return CodexHarness.combinedPromptText(for: request)
         case .pi:
             return instructions(
                 PiHarness.buildArguments(
                     executablePath: "pi", request: request, extensionPath: "/x.ts", resumeID: nil,
                     environment: ["PI_CODING_AGENT_DIR": "/nowhere"]))
-        case .acp: return ACPHarness.combinedPrompt(for: request)
+        case .acp: return ACPHarness.combinedPromptText(for: request)
         }
     }
 

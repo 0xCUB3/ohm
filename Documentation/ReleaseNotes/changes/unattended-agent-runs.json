@@ -1,0 +1,52 @@
+{
+  "entries": [
+    {
+      "id": "exec-trusted-skill-folders",
+      "category": "new",
+      "message": "ohm exec --skills lets an agent read a folder of shared skills outside the one it works in.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "exec-sandboxed-commands",
+      "category": "improved",
+      "message": "Agents started with ohm exec run commands such as tests in a sandbox, where nothing outside the folder changes.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "exec-goes-on-without-approval",
+      "category": "fixed",
+      "message": "ohm exec goes on when a step needs approval nobody can give, and lists what it left out.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "exec-subagents",
+      "category": "new",
+      "message": "Agents started with ohm exec can give tasks to subagents in Ohm, each with its own agent, model or worktree.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "exec-json-usage",
+      "category": "improved",
+      "message": "ohm exec --json prints one event a line and ends with the tokens and cost of the run and each subagent, even after a timeout or Control-C.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "schedule-command-errors",
+      "category": "fixed",
+      "message": "ohm schedule says what is wrong with a schedule or model instead of showing an error number.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

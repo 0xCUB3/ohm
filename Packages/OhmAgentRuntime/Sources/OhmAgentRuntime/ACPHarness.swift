@@ -13,7 +13,6 @@ public actor ACPHarness: WarmSessionHarness {
         // MARK: - Variables
 
         let process: HarnessProcessIdentity
-        let isHandsFree: Bool
         let persistSession: Bool
         let hasOrchestrationTools: Bool
         let mcpServers: String
@@ -23,7 +22,6 @@ public actor ACPHarness: WarmSessionHarness {
         init(request: HarnessRequest) {
             process = request.processIdentity
             hasOrchestrationTools = request.hasOrchestrationTools
-            isHandsFree = request.policyContext.trustDialMode == .handsFree
             persistSession = request.persistSession
             mcpServers = OhmUserMCPServer.fingerprint(of: request.activeMCPServers)
         }
@@ -61,12 +59,13 @@ public actor ACPHarness: WarmSessionHarness {
         let supportsLoadSession: Bool
         var hasInstructions: Bool
         var didFallbackFromResume: Bool
+        /// What the session had cost when last heard, or nil for one that went on from a cost nobody told.
+        var costUSD: Double?
         let initialModelID: String?
         var resolvedModelID: String?
         var options: [ConfigOption]
         var appliedEffortValue: String?
-        let promptSteerSupported: Bool
-        let promptSteerMetaJSON: Data?
+        let promptSteer: (supported: Bool, metaJSON: Data?)
 
         var child: SubprocessLifecycle.PersistentChild { connection.child }
         var readBuffer: LineBuffer {
@@ -77,18 +76,18 @@ public actor ACPHarness: WarmSessionHarness {
         init(
             key: WarmKey, connection: Connection, sessionID: String, reply: [String: Any],
             supportsLoadSession: Bool, didLoad: Bool, didFallbackFromResume: Bool,
-            promptSteerSupported: Bool = false, promptSteerMetaJSON: Data? = nil
+            promptSteer: (supported: Bool, metaJSON: Data?)
         ) {
             (self.key, self.connection, self.sessionID) = (key, connection, sessionID)
             (self.supportsLoadSession, hasInstructions, self.didFallbackFromResume) = (
                 supportsLoadSession, didLoad, didFallbackFromResume
             )
+            costUSD = didLoad ? nil : 0
             initialModelID = ACPHarness.currentModel(in: reply)
             resolvedModelID = initialModelID
             options = ConfigOption.all(in: reply)
             appliedEffortValue = SubprocessLifecycle.sanitizedNonEmpty(ACPHarness.effortOption(in: options)?.current)
-            self.promptSteerSupported = promptSteerSupported
-            self.promptSteerMetaJSON = promptSteerMetaJSON
+            self.promptSteer = promptSteer
         }
     }
 
@@ -116,6 +115,8 @@ public actor ACPHarness: WarmSessionHarness {
         "source_path", "sourcepath", "uri",
     ]
     private static let blockedEditCommandKeys: Set<String> = ["command", "cmd", "script"]
+    /// How often a turn goes on past a call that nobody was there to allow.
+    private static let maxRefusedRounds = 3
     private static let authErrorNeedles = [
         "no browser is available", "authentication required", "not authenticated", "unauthenticated",
     ]
@@ -181,8 +182,6 @@ public actor ACPHarness: WarmSessionHarness {
     var warm: WarmSessionState<WarmSession>
     public private(set) var lastSessionID: String?
 
-    public func canResumeSession(sessionID: UUID) async -> Bool { warm.savedSessionIDs[sessionID] != nil }
-
     // MARK: - Initializers
 
     init(
@@ -232,16 +231,13 @@ public actor ACPHarness: WarmSessionHarness {
         "Ohm can't stop \(displayName) from changing files or running commands, so it only runs in Full Access, in a folder you choose."
     }
 
-    private nonisolated static func effectiveACPMode(for request: HarnessRequest) -> HarnessPermissionMode {
-        let mode = request.effectivePermissionMode
-        if mode == .fullAccess, request.policyContext.trustDialMode != .handsFree {
-            return .askInFolder
-        }
-        return mode
+    private nonisolated func canRun(_ request: HarnessRequest) -> Bool {
+        guardSetup != nil || request.isFullAccess
     }
 
-    private nonisolated func canRun(_ request: HarnessRequest) -> Bool {
-        guardSetup != nil || Self.effectiveACPMode(for: request) == .fullAccess
+    /// The sandbox that holds the agent's commands in `request`. The older `antigravity-acp` has none.
+    private nonisolated func sandbox(for request: HarnessRequest) -> ACPGuard.Sandbox? {
+        request.confinesCommands && arguments.first == "acp" ? guardSetup?.sandbox : nil
     }
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
@@ -300,45 +296,50 @@ public actor ACPHarness: WarmSessionHarness {
             }
             if !session.hasInstructions { await noteTold(request) }
             let told = await telling(request)
-            let acpMode = Self.effectiveACPMode(for: told)
             var promptText =
                 session.hasInstructions
                 ? told.userMessageForPersistentTurn
-                : Self.combinedPrompt(for: session.didFallbackFromResume ? told.withPrompt(told.fallbackPrompt) : told)
+                : Self.combinedPromptText(
+                    for: session.didFallbackFromResume ? told.withPrompt(told.fallbackPrompt) : told)
             // A slash command can name another agent or run a shell of its own, so only Full Access has them.
-            if acpMode != .fullAccess, promptText.drop(while: \.isWhitespace).hasPrefix("/") {
+            if !told.isFullAccess, promptText.drop(while: \.isWhitespace).hasPrefix("/") {
                 promptText = "## User Request\n\(promptText)"
             }
-            let parts =
+            var parts =
                 told.commandParts.map {
                     [$0.words, session.hasInstructions ? nil : told.staticResolvedSystemInstructions, $0.context]
                         .compactMap(\.self)
                 } ?? [promptText]
-            var (updates, work) = (SessionUpdates(), AgentWorkReader())
+            var (updates, work) = (SessionUpdates(sessionCostUSD: session.costUSD), AgentWorkReader())
             let steerConfig: (sessionID: String, metaJSON: Data?, guardSlashCommands: Bool, sink: SteerableEventSink)? =
-                session.promptSteerSupported
-                ? (session.sessionID, session.promptSteerMetaJSON, acpMode != .fullAccess, sink)
+                session.promptSteer.supported
+                ? (session.sessionID, session.promptSteer.metaJSON, !told.isFullAccess, sink)
                 : nil
-            let result = try await call(
-                "session/prompt",
-                ["sessionId": session.sessionID, "prompt": parts.map { ["type": "text", "text": $0] }],
-                on: &session.connection, in: turn, liveTurn: liveTurn, promptSteer: steerConfig
-            ) { notification in
-                if liveTurn.takeOutputReset() {
-                    updates.finalText = ""
-                    updates.lastAnswerText = ""
+            var result: [String: Any] = [:]
+            for round in 1...Self.maxRefusedRounds {
+                turn.deniedPermission = false
+                result = try await call(
+                    "session/prompt",
+                    ["sessionId": session.sessionID, "prompt": parts.map { ["type": "text", "text": $0] }],
+                    on: &session.connection, in: turn, liveTurn: liveTurn, promptSteer: steerConfig
+                ) { notification in
+                    if liveTurn.takeOutputReset() { updates.clearAnswer() }
+                    if let update = (notification["params"] as? [String: Any])?["update"] as? [String: Any],
+                        let kind = update["sessionUpdate"] as? String,
+                        Self.promptActivityUpdates.contains(kind)
+                    {
+                        liveTurn.markPromptStarted()
+                    }
+                    for event in updates.events(from: notification) + work.acp(notification) { sink.yield(event) }
                 }
-                if let update = (notification["params"] as? [String: Any])?["update"] as? [String: Any],
-                    let kind = update["sessionUpdate"] as? String,
-                    Self.promptActivityUpdates.contains(kind)
-                {
-                    liveTurn.markPromptStarted()
-                }
-                for event in updates.events(from: notification) + work.acp(notification) { sink.yield(event) }
-            }
-            if liveTurn.takeOutputReset() {
-                updates.finalText = ""
-                updates.lastAnswerText = ""
+                if liveTurn.takeOutputReset() { updates.clearAnswer() }
+                if let usage = updates.promptEnded(with: result["usage"] as? [String: Any]) { sink.yield(usage) }
+                session.costUSD = updates.sessionCostUSD
+                // Antigravity ends its turn at a refused call. With nobody there, it goes on without that one.
+                guard turn.deniedPermission, request.policyContext.isUnattended, round < Self.maxRefusedRounds,
+                    SubprocessLifecycle.sanitizedNonEmpty(updates.finalText) == nil, !liveTurn.wasInterrupted
+                else { break }
+                parts = [request.refusalNote]
             }
             let wasInterrupted = liveTurn.wasInterrupted
             await noteTold(told, ifHeard: !wasInterrupted)
@@ -349,7 +350,8 @@ public actor ACPHarness: WarmSessionHarness {
             outcome = Self.outcome(
                 finalText: updates.finalText, fallbackText: updates.lastAnswerText,
                 stopReason: result["stopReason"] as? String, agentName: displayName,
-                deniedPermission: turn.deniedPermission,
+                // A run with nobody there says what it was refused, which is no failure of its own.
+                deniedPermission: turn.deniedPermission && !request.policyContext.isUnattended,
                 // A folder wouldn't have helped when it was a tool of the person's own server they declined.
                 hasWorkingDirectory: turn.request.workingDirectory != nil || !turn.request.activeMCPServers.isEmpty)
             if request.persistSession, !Task.isCancelled || wasInterrupted, session.isRunning {
@@ -411,17 +413,14 @@ public actor ACPHarness: WarmSessionHarness {
     private nonisolated func spawnAgent(
         for request: HarnessRequest
     ) -> Result<SubprocessLifecycle.PersistentChild, SubprocessLifecycle.SpawnError> {
-        let acpMode = Self.effectiveACPMode(for: request)
-        let allowSkipPermissions = acpMode == .fullAccess
-        return SubprocessLifecycle.spawnPersistentChild(
+        SubprocessLifecycle.spawnPersistentChild(
             // The person can give an agent arguments of their own, but not this one outside Full Access.
             arguments: [executablePath]
-                + arguments.filter { allowSkipPermissions || !$0.contains("dangerously-skip-permissions") },
+                + arguments.filter { request.isFullAccess || !$0.contains("dangerously-skip-permissions") }
+                + (sandbox(for: request)?.arguments ?? []),
             environment: Self.childEnvironment(
                 nonce: request.mcpNonce,
-                extraEnvironment: extraEnvironment.merging(
-                    guardSetup?.environment(acpMode, request.asksForMCPTools ? request.activeMCPServers : []) ?? [:]
-                ) { $1 },
+                extraEnvironment: extraEnvironment.merging(guardSetup?.environment(request) ?? [:]) { $1 },
                 strippedEnvironmentKeys: strippedEnvironmentKeys),
             workingDirectory: request.spawnDirectory)
     }
@@ -460,36 +459,23 @@ public actor ACPHarness: WarmSessionHarness {
             ohmExecutablePath: ohmExecutablePath, ohmMCPBaseArgs: ohmMCPBaseArgs,
             socketPath: request.mcpSocketPath, nonce: request.mcpNonce, userServers: request.activeMCPServers,
             remoteKinds: Self.remoteMCPKinds(in: initResult))
-        let cwd = request.spawnDirectory.path
-        let acpMode = Self.effectiveACPMode(for: request)
-        let sessionPermissionMode: HarnessPermissionMode =
-            switch acpMode {
-            case .fullAccess: .fullAccess
-            case .askInFolder: .askInFolder
-            case .guardMode, .readFolder: .guardMode
-            }
+        let mode = request.askingMode == .readFolder ? HarnessPermissionMode.guardMode : request.askingMode
+        let sessionParams: [String: Any] = [
+            "cwd": request.spawnDirectory.path, "mcpServers": mcpServers, "permissionMode": mode.rawValue,
+        ]
         if loadSupported, let resumeID {
             do throws(CallError) {
                 let loaded = try await call(
-                    "session/load",
-                    [
-                        "sessionId": resumeID, "cwd": cwd, "mcpServers": mcpServers,
-                        "permissionMode": sessionPermissionMode.rawValue,
-                    ],
-                    on: &connection, in: turn)
+                    "session/load", sessionParams.merging(["sessionId": resumeID]) { $1 }, on: &connection, in: turn)
                 return WarmSession(
                     key: key, connection: connection, sessionID: Self.sessionID(in: loaded) ?? resumeID,
                     reply: loaded, supportsLoadSession: true, didLoad: true, didFallbackFromResume: false,
-                    promptSteerSupported: promptSteer.supported, promptSteerMetaJSON: promptSteer.metaJSON)
+                    promptSteer: promptSteer)
             } catch {
                 if error.code == nil || Task.isCancelled { throw error }
                 await forgetSession(request.sessionID)
             }
         }
-        let sessionParams: [String: Any] = [
-            "cwd": cwd, "mcpServers": mcpServers,
-            "permissionMode": sessionPermissionMode.rawValue,
-        ]
         let reply: [String: Any]
         do throws(CallError) {
             do throws(CallError) {
@@ -506,7 +492,7 @@ public actor ACPHarness: WarmSessionHarness {
         return WarmSession(
             key: key, connection: connection, sessionID: sessionID, reply: reply,
             supportsLoadSession: loadSupported, didLoad: false, didFallbackFromResume: resumeID != nil,
-            promptSteerSupported: promptSteer.supported, promptSteerMetaJSON: promptSteer.metaJSON)
+            promptSteer: promptSteer)
     }
 
     @discardableResult
@@ -528,7 +514,7 @@ public actor ACPHarness: WarmSessionHarness {
     }
 
     private nonisolated func applyGuard(to session: inout WarmSession, in turn: TurnContext) async throws(CallError) {
-        guard Self.effectiveACPMode(for: turn.request) != .fullAccess, let mode = guardSetup?.mode else { return }
+        guard !turn.request.isFullAccess, let mode = guardSetup?.mode else { return }
         do throws(CallError) {
             _ = try await call(
                 "session/set_mode", ["sessionId": session.sessionID, "modeId": mode], on: &session.connection, in: turn)
@@ -613,36 +599,30 @@ public actor ACPHarness: WarmSessionHarness {
             let id = update["toolCallId"] as? String, !id.isEmpty
         else { return false }
         let status = Self.normalizedLower(update["status"])
+        let printed =
+            (update["content"] as? [[String: Any]])?
+            .compactMap { ($0["content"] as? [String: Any])?["text"] as? String }.joined(separator: "\n") ?? ""
         if ["completed", "failed", "cancelled", "canceled"].contains(status) {
             let raw = update["rawOutput"] as? [String: Any]
-            let blocks = (update["content"] as? [[String: Any]] ?? []).compactMap {
-                ($0["content"] as? [String: Any])?["text"] as? String
-            }
             return backgroundTasks.ended(
                 id, outcome: status, exitCode: (raw?["exit_code"] ?? raw?["exitCode"]) as? Int,
-                output: update["rawOutput"] as? String ?? raw?["output"] as? String ?? blocks.joined(separator: "\n"))
+                output: update["rawOutput"] as? String ?? raw?["output"] as? String ?? printed)
         }
         if Self.canOutliveTurn(update) {
             let title = update["title"] as? String ?? update["name"] as? String ?? ""
             let kind = Self.normalizedLower(update["kind"])
             let input = update["rawInput"] as? [String: Any] ?? update["args"] as? [String: Any]
             let command = (input?["CommandLine"] ?? input?["command"] ?? input?["cmd"]) as? String
-            let blocks = (update["content"] as? [[String: Any]] ?? []).compactMap {
-                ($0["content"] as? [String: Any])?["text"] as? String
-            }
-            let output = blocks.isEmpty ? nil : blocks.joined(separator: "\n")
             let mappedKind =
                 Self.toolDetail(from: update, name: update["name"] as? String ?? "").kind == .agent
                 ? "subagent" : (Self.timerTitles.contains(Self.normalizedLower(update["title"])) ? "timer" : kind)
             backgroundTasks.callBegan(
                 HarnessBackgroundJob(
                     id: id, title: Self.cleanACPTitle(title, rawKind: kind) ?? title, kind: mappedKind,
-                    command: command, output: output,
+                    command: command, output: printed,
                     stop: (params["sessionId"] as? String).map(Self.cancelNotice(for:))))
-        } else if let blocks = update["content"] as? [[String: Any]] {
-            let chunk =
-                blocks.compactMap { ($0["content"] as? [String: Any])?["text"] as? String }.joined(separator: "\n")
-            if !chunk.isEmpty { backgroundTasks.update(id: id, appendingOutput: chunk) }
+        } else if !printed.isEmpty {
+            backgroundTasks.update(id: id, appendingOutput: printed)
         }
         return pendingBackgroundTasks.contains { $0.id == id }
     }
@@ -764,8 +744,6 @@ public actor ACPHarness: WarmSessionHarness {
         return matching(fallback) ?? fallback
     }
 
-    static func combinedPrompt(for request: HarnessRequest) -> String { combinedPromptText(for: request) }
-
     static func buildMCPServersPayload(
         ohmExecutablePath: String, ohmMCPBaseArgs: [String], socketPath: String?, nonce: String?,
         userServers: [OhmUserMCPServer] = [], remoteKinds: Set<OhmUserMCPServer.RemoteKind> = []
@@ -797,6 +775,53 @@ public actor ACPHarness: WarmSessionHarness {
         /// normally completed reply.
         var lastAnswerText = ""
         private var calls: [String: CallState] = [:]
+        private let earlierCostUSD: Double?
+        /// What the session has cost, its earlier turns included, once the prompt under way told it.
+        private var toldCostUSD: Double?
+        /// The same as of the last prompt that ended, or nil when that one didn't tell.
+        private(set) var sessionCostUSD: Double?
+        private var hasTold = false
+        /// What each prompt of the turn used, the one under way last.
+        private var prompts: [HarnessUsage] = [[:]]
+
+        init(sessionCostUSD: Double? = nil) { earlierCostUSD = sessionCostUSD }
+
+        mutating func clearAnswer() { (finalText, lastAnswerText) = ("", "") }
+
+        /// The turn's count once a prompt of it ended, with what the agent `said` of that prompt.
+        mutating func promptEnded(with said: [String: Any]?) -> HarnessEvent? {
+            _ = note(said)
+            defer {
+                prompts.append([:])
+                (sessionCostUSD, toldCostUSD) = (toldCostUSD, nil)
+            }
+            return hasTold ? used : nil
+        }
+
+        private var used: HarnessEvent {
+            var usage = HarnessUsage.total(prompts)
+            usage[.costMicros] = toldCostUSD.flatMap { now in
+                earlierCostUSD.map { Int(((now - $0) * 1_000_000).rounded()) }
+            }
+            return .usage(usage)
+        }
+
+        /// Keeps what the agent says of the prompt under way, and answers whether that was anything.
+        private mutating func note(_ counts: [String: Any]?, sessionCost: [String: Any]? = nil) -> Bool {
+            let told = HarnessUsage(
+                counts,
+                named: [
+                    .inputTokens: "inputTokens", .cacheReadTokens: "cachedReadTokens",
+                    .cacheWriteTokens: "cachedWriteTokens", .outputTokens: "outputTokens",
+                    .reasoningTokens: "thoughtTokens",
+                ])
+            let cost = sessionCost?["currency"] as? String == "USD" ? sessionCost?["amount"] as? Double : nil
+            prompts.append(prompts.removeLast().updated(by: told ?? [:]))
+            toldCostUSD = cost ?? toldCostUSD
+            let isNews = told != nil || cost != nil
+            hasTold = hasTold || isNews
+            return isNews
+        }
 
         private mutating func detailEvent(
             for update: [String: Any], callID: String, name: String,
@@ -828,6 +853,13 @@ public actor ACPHarness: WarmSessionHarness {
             case "agent_thought_chunk":
                 guard let text = ACPHarness.extractChunkText(from: update), !text.isEmpty else { return [] }
                 return [.reasoningDelta(text)]
+
+            case "usage_update":
+                // Antigravity counts a prompt as it goes. Others count it once it ended, and tell only the cost here.
+                let meta = (update["_meta"] as? [String: Any])?["antigravity"] as? [String: Any]
+                let isNews = note(
+                    meta?["turnUsage"] as? [String: Any], sessionCost: update["cost"] as? [String: Any])
+                return isNews ? [used] : []
 
             case "tool_call", "tool_call_update":
                 let isStart = kind == "tool_call"
@@ -1096,10 +1128,11 @@ public actor ACPHarness: WarmSessionHarness {
                 if let requestID = obj["id"] {
                     let reply = await Self.reply(
                         toAgentRequest: requestMethod, id: requestID, params: obj["params"],
-                        for: turn.request, wrapsMCPCalls: guardSetup?.wrapsMCPCalls == true, clock: turn.clock)
+                        for: turn.request, wrapsMCPCalls: guardSetup?.wrapsMCPCalls == true,
+                        sandbox: sandbox(for: turn.request), clock: turn.clock)
                     if reply.deniedPermission { turn.deniedPermission = true }
                     _ = SubprocessLifecycle.writeJSONLine(reply.payload, to: child.inWriteFD)
-                } else if !hears(obj, from: child, in: Self.effectiveACPMode(for: turn.request)), !hearsJob(in: obj) {
+                } else if !hears(obj, from: child, in: turn.request.askingMode), !hearsJob(in: obj) {
                     onNotification(obj)
                 }
             } else if let responseID = Self.rpcIDString(obj["id"]),
@@ -1174,27 +1207,6 @@ public actor ACPHarness: WarmSessionHarness {
             && (own + inputs.flatMap(mcpServerNames(in:))).allSatisfy { $0 == ExternalAgentSetup.serverName }
     }
 
-    private static func canonicalizeWithAncestors(_ url: URL) -> URL? {
-        var tail: [String] = []
-        var probe = url.standardizedFileURL
-        while true {
-            var st = stat()
-            if lstat(probe.path, &st) == 0 {
-                // Reject dangling symlinks and unreadable realpaths fail-closed.
-                guard let cResolved = realpath(probe.path, nil) else { return nil }
-                defer { free(cResolved) }
-                var resolved = URL(fileURLWithPath: String(cString: cResolved)).standardizedFileURL
-                for part in tail.reversed() { resolved = resolved.appendingPathComponent(part, isDirectory: false) }
-                return resolved.standardizedFileURL
-            }
-            guard errno == ENOENT else { return nil }
-            let parent = probe.deletingLastPathComponent()
-            if parent.path == probe.path { return nil }
-            tail.append(probe.lastPathComponent)
-            probe = parent
-        }
-    }
-
     private static func isToolCallInsideFolder(_ toolCall: [String: Any]?, folder: URL?) -> Bool {
         guard let toolCall, let folder, !folder.path.isEmpty else { return false }
         var candidates: [String] = []
@@ -1225,7 +1237,9 @@ public actor ACPHarness: WarmSessionHarness {
                 }
             }
         }
-        guard !candidates.isEmpty, let canonicalRoot = canonicalizeWithAncestors(folder) else { return false }
+        guard !candidates.isEmpty, let canonicalRoot = OhmWorkspaceService.resolvingAncestors(of: folder) else {
+            return false
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         for raw in candidates {
             guard !raw.isEmpty, raw == raw.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1237,7 +1251,7 @@ public actor ACPHarness: WarmSessionHarness {
                 pathText.hasPrefix("/")
                 ? URL(fileURLWithPath: pathText).standardizedFileURL
                 : canonicalRoot.appendingPathComponent(pathText).standardizedFileURL
-            guard let resolved = canonicalizeWithAncestors(targetURL),
+            guard let resolved = OhmWorkspaceService.resolvingAncestors(of: targetURL),
                 resolved.path != canonicalRoot.path,
                 OhmWorkspaceService.isInside(resolved.path, root: canonicalRoot.path)
             else { return false }
@@ -1249,7 +1263,8 @@ public actor ACPHarness: WarmSessionHarness {
     /// Auto with an attached folder auto-allows read-only kinds, verified Ohm MCP calls, and edits inside that folder.
     static func reply(
         toAgentRequest method: String, id: Any, params: Any?,
-        for request: HarnessRequest, wrapsMCPCalls: Bool = false, clock: ActivityClock = ActivityClock()
+        for request: HarnessRequest, wrapsMCPCalls: Bool = false, sandbox: ACPGuard.Sandbox? = nil,
+        clock: ActivityClock = ActivityClock()
     ) async -> (payload: [String: Any], deniedPermission: Bool) {
         guard method == "session/request_permission" else {
             return (OhmMCPProtocol.error(id: id, code: -32601, message: "Method not found: \(method)"), false)
@@ -1258,18 +1273,19 @@ public actor ACPHarness: WarmSessionHarness {
         let options = (params?["options"] as? [[String: Any]]) ?? []
         let toolCall = params?["toolCall"] as? [String: Any]
         let kind = (toolCall?["kind"] as? String)?.lowercased() ?? ""
-        let isUnrestricted =
-            request.effectivePermissionMode == .fullAccess && request.policyContext.trustDialMode == .handsFree
         // The agent names the kind and the files of a call, which say nothing of what another server's tool does. Not
         // every agent names the server, so beside the person's own servers only Ohm's calls are known for what they are.
         let isAgentsOwn = request.activeMCPServers.isEmpty && !isMCPToolCall(toolCall)
         let isAutoFolderEdit =
-            isAgentsOwn && request.effectivePermissionMode == .fullAccess && !isUnrestricted
-            && autoEditPermissionKinds.contains(kind)
+            isAgentsOwn && request.sandbox == .workspaceWrite && autoEditPermissionKinds.contains(kind)
             && isToolCallInsideFolder(toolCall, folder: request.workingDirectory)
+        // Only the one command that was asked about is known to stay in the sandbox.
+        let isConfined =
+            isAgentsOwn && sandbox?.confines(toolCall) == true
+            && options.contains { $0["kind"] as? String == "allow_once" }
         var allow =
-            isUnrestricted || isAgentsOwn && guardAllowedPermissionKinds.contains(kind)
-            || isAutoFolderEdit
+            request.isFullAccess || isAgentsOwn && guardAllowedPermissionKinds.contains(kind)
+            || isAutoFolderEdit || isConfined
             || isOhmMCPToolCall(
                 toolCall, hasOhmMCP: request.hasOhmMCP, wrapsMCPCalls: wrapsMCPCalls,
                 otherServers: request.activeMCPServers.map(\.name))
@@ -1278,8 +1294,9 @@ public actor ACPHarness: WarmSessionHarness {
             allow = await request.allows(makeApprovalRequest(toolCall: toolCall, kind: kind), clock: clock)
         }
         let answer = allow ? "allow" : "reject"
-        // Keep prompted calls and folder-scoped auto edits single-use so future out-of-folder edits still ask.
-        let preferred = (wasPrompted || isAutoFolderEdit) ? ["\(answer)_once"] : ["\(answer)_once", "\(answer)_always"]
+        // Keep prompted calls, confined commands and folder-scoped auto edits single-use so later ones still ask.
+        let isSingleUse = wasPrompted || isAutoFolderEdit || isConfined
+        let preferred = isSingleUse ? ["\(answer)_once"] : ["\(answer)_once", "\(answer)_always"]
         let optionID = preferred.lazy.compactMap { wanted in
             options.first { ($0["kind"] as? String) == wanted }?["optionId"] as? String
         }.first
@@ -1300,7 +1317,8 @@ public actor ACPHarness: WarmSessionHarness {
         if let string = rawInput as? String { return CodexHarness.sanitizedNonEmpty(string).map { ($0, $0) } }
         let fields = rawInput as? [String: Any]
         guard let rawInput, fields?.isEmpty == false || (rawInput as? [Any])?.isEmpty == false else { return nil }
-        let primary = ["command", "cmd", "script", "path", "filePath", "url", "code"].lazy.compactMap { key in
+        let names = ["command", "cmd", "CommandLine", "script", "path", "filePath", "url", "code"]
+        let primary = names.lazy.compactMap { key in
             CodexHarness.sanitizedNonEmpty(fields?[key] as? String)
                 ?? CodexHarness.sanitizedNonEmpty((fields?[key] as? [String])?.joined(separator: " "))
         }.first
@@ -1320,9 +1338,6 @@ public actor ACPHarness: WarmSessionHarness {
             [toolCall["toolName"] as? String, toolCall["name"] as? String].compactMap(CodexHarness.sanitizedNonEmpty)
             .first
             ?? CodexHarness.sanitizedNonEmpty(kind) ?? "tool"
-        return AgentApprovalRequest(
-            toolName: String(rawToolName.prefix(64)), domain: "",
-            actionSummary: ApprovalTextSanitizer.bounded(operation.summary, limit: 180), reversibility: .irreversible,
-            detail: ApprovalTextSanitizer.bounded(operation.detail, limit: 16_000), kind: .command)
+        return .ofAgent(rawToolName, summary: operation.summary, detail: operation.detail)
     }
 }

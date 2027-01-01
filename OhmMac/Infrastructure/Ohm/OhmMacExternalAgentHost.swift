@@ -16,15 +16,17 @@ final class OhmMacExternalAgentHost {
     private final class Client {
         let bridge: OhmOhmBrowserBridge
         let dispatcher: AgentToolDispatcher
+        let run: MCPAgentRun?
         private var repl: OhmJSREPL?
         private let artifacts: URL
 
-        init(bridge: OhmOhmBrowserBridge, memory: MemoryVault?, artifacts: URL) {
+        init(bridge: OhmOhmBrowserBridge, memory: MemoryVault?, artifacts: URL, run: MCPAgentRun?) {
             self.bridge = bridge
             self.artifacts = artifacts
+            self.run = run
             dispatcher = AgentToolDispatcher(
                 bridge: bridge, memoryVault: memory, artifactsDirectory: artifacts,
-                allowedToolNames: AgentToolCatalog.mcpToolNames)
+                allowedToolNames: AgentToolCatalog.mcpToolNames(for: run))
         }
 
         func run(
@@ -55,6 +57,12 @@ final class OhmMacExternalAgentHost {
     }
 
     private final class Question: Sendable {}
+
+    private struct Refusal: LocalizedError {
+        let errorDescription: String?
+
+        init(_ reason: String) { errorDescription = reason }
+    }
 
     // MARK: - Static Variables
 
@@ -194,7 +202,7 @@ final class OhmMacExternalAgentHost {
                 requiredNonce: key, maxLineBytes: CapacityLimits.current.filterListBytes * 2
             ) { [weak self] action, rawJSON in
                 guard let self else { return OhmJSON.string(["ok": false, "error": "Ohm is shutting down."]) }
-                return await self.handleDeviceControl(action: action, rawJSON: rawJSON)
+                return await self.handleControl(action: action, rawJSON: rawJSON)
             }
             try? control.start()
             controlServer = control
@@ -212,8 +220,7 @@ final class OhmMacExternalAgentHost {
         }
         unlinkStartedSocket()
         removeOwnedArtifacts()
-        for client in clients.values { client.end() }
-        clients.removeAll()
+        for id in clients.keys { await release(id)?.value }
     }
 
     private static func statMatching(
@@ -265,18 +272,18 @@ final class OhmMacExternalAgentHost {
     var isListening: Bool { server != nil }
     var connectedClients: [MCPConnectedClient] { server?.connectedClients ?? [] }
 
-    func stopAgents() {
+    /// Stops every command line agent, and returns once the subagents of their runs are gone as well.
+    func stopAgents() async {
         guard let server, !server.isStopped else { return }
         server.stopAllClients()
         approvals.dismissAll()
-        for client in clients.values {
-            client.end()
+        let runs = clients.compactMap { id, client in
             Task {
                 await client.dispatcher.stopComputerUse()
                 await client.dispatcher.endComputerUse()
             }
+            return release(id)
         }
-        clients.removeAll()
         application.stackedWindowIDs.lazy.compactMap(application.windowCoordinator.existingModel).first?.chrome
             .showNotice(
                 BrowserNotice(
@@ -284,6 +291,7 @@ final class OhmMacExternalAgentHost {
                     action: BrowserNoticeAction(title: String(localized: "Let Them Continue")) { [weak self] in
                         self?.letAgentsContinue()
                     }))
+        for run in runs { await run.value }
     }
 
     func letAgentsContinue() {
@@ -304,7 +312,8 @@ final class OhmMacExternalAgentHost {
         let isIsolated =
             BrowserLaunchEnvironment.current.requiresIsolation
             && ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] == nil
-        let client = Client(bridge: bridge, memory: isIsolated ? nil : memory.vault, artifacts: artifacts)
+        let client = Client(
+            bridge: bridge, memory: isIsolated ? nil : memory.vault, artifacts: artifacts, run: identity.run)
         guard !isStopped else {
             client.end()
             return client.dispatcher
@@ -332,15 +341,57 @@ final class OhmMacExternalAgentHost {
             return try await client.run(
                 code, policy, isOneCommand: identity.isOneCommand, timeoutSeconds: timeoutSeconds)
         }
+        if let run = identity.run {
+            await client.dispatcher.setOrchestrationHost(
+                application.ohm.activate().ask.orchestrationHost(
+                    for: run, in: identity.spaceID ?? shownSpaceID,
+                    mayStart: { [weak self] in
+                        await self?.letsSubagents(workIn: $0) ?? false
+                    }))
+        }
         return client.dispatcher
+    }
+
+    /// The Space on screen, unless agents have no business there.
+    private var shownSpaceID: UUID? {
+        let bridge = OhmOhmBrowserBridge(application: application)
+        let visible = Set(bridge.spaces().map(\.id))
+        return bridge.activeBrowser?.shownSpace.flatMap { visible.contains($0.id) ? $0.id : nil }
+    }
+
+    /// Asks for a folder or skills the person hasn't approved yet. A yes lasts as long as the run.
+    private func letsSubagents(workIn folders: [String]) async -> Bool {
+        let approved = UserDefaultsWorkspaceApprovalStore().approvedPaths()
+        guard OhmAskTrust.saved.dial != .handsFree, let folder = folders.first, !approved.isSuperset(of: folders) else {
+            return true
+        }
+        let place = (folder as NSString).abbreviatingWithTildeInPath
+        let skills = folders.dropFirst().joined(separator: ", ")
+        let summary =
+            skills.isEmpty
+            ? String(localized: "Let a command line agent start subagents in folder “\(place)” until it ends")
+            : String(
+                localized:
+                    "Let a command line agent start subagents in folder “\(place)” until it ends, and read \(skills)")
+        // Without a site there is no "Always allow", which the run's end would break.
+        return await askApproval(
+            BrowserAgentAction(agentName: askingAgent, summary: summary, site: "", isUndoable: true))
+    }
+
+    /// Lets go of a connection, and of its run with the last one of that, which has ended with the task.
+    @discardableResult
+    private func release(_ id: UUID) -> Task<Void, Never>? {
+        guard let client = clients.removeValue(forKey: id) else { return nil }
+        client.end()
+        guard let run = client.run, !clients.values.contains(where: { $0.run?.id == run.id }) else { return nil }
+        return application.intelligence?.ask.runEnded(run.id)
     }
 
     private func releaseDisconnectedClients() {
         let connected = Set(server?.connectedClients.map(\.id) ?? [])
         for (id, client) in clients where !connected.contains(id) {
-            client.end()
             Task { await client.dispatcher.endComputerUse() }
-            clients[id] = nil
+            release(id)
         }
     }
 
@@ -404,378 +455,233 @@ final class OhmMacExternalAgentHost {
 
     // MARK: - Actions - Sync and linked devices
 
-    private func handleDeviceControl(action: String, rawJSON: String) async -> String {
-        guard !isStopped else { return OhmJSON.string(["ok": false, "error": OhmMCPProtocol.stoppedByUserMessage]) }
+    /// What `ohm` asks of the app itself. Whatever it can't do is told as an error.
+    private func handleControl(action: String, rawJSON: String) async -> String {
         let params = OhmJSON.parseObject(rawJSON) ?? [:]
-        if action == "adblock" { return OhmJSON.string(await controlAdBlocker(params)) }
-        if action == "schedule" { return OhmJSON.string(await controlSchedule(params)) }
-        if action == "thread" { return OhmJSON.string(await controlThread(params)) }
-        return OhmJSON.string(await dispatchDeviceControl(action: action, params: params))
+        do {
+            guard !isStopped else { throw Refusal(OhmMCPProtocol.stoppedByUserMessage) }
+            let reply =
+                switch action {
+                case "adblock": try await controlAdBlocker(params)
+                case "schedule": try await controlSchedule(params)
+                case "thread": try await controlThread(params)
+                case "status": await deviceStatusReply()  // Never wakes Device Link.
+                default: try await controlDevices(action, params)
+                }
+            return OhmJSON.string(["ok": true].merging(reply) { $1 })
+        } catch { return OhmJSON.string(["ok": false, "error": error.localizedDescription]) }
     }
 
-    private static var hasPersistedSchedules: Bool {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: OhmScheduledTaskStore.defaultStoreURL.path),
-            let size = (attrs[.size] as? NSNumber)?.uint64Value
-        else { return false }
-        return size > 2
-    }
-
-    private static func resolveScheduleModel(
-        params: [String: Any], existing: OhmScheduledTask?, ask: AskSessionStore
-    ) throws -> OhmScheduledTask.ModelSelection {
-        let providers = ask.providers(for: nil).map { provider in
-            AgentOrchestratorProviderInfo(
-                id: provider.id, label: provider.title, isReady: provider.isReady, status: provider.status,
-                models: provider.models.map { model in
-                    AgentOrchestratorModelInfo(
-                        id: model.id, label: model.title, isDefault: model.isDefault,
-                        defaultEffort: model.defaultEffortID,
-                        efforts: model.efforts.map { .init(id: $0.id, label: $0.title) })
-                })
-        }
-        return try OhmScheduledTask.resolveModel(
-            provider: params["provider"] as? String,
-            model: params["model"] as? String,
-            effort: params["effort"] as? String,
-            existing: existing,
-            in: providers)
-    }
-
-    private func liveScheduledTaskStore(activateIfPersisted: Bool) -> OhmScheduledTaskStore? {
+    private var scheduledTasks: OhmScheduledTaskStore? {
         if let existing = application.intelligence?.ask.scheduledTaskStore { return existing }
-        guard activateIfPersisted, Self.hasPersistedSchedules else { return nil }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: OhmScheduledTaskStore.defaultStoreURL.path)
+        guard let size = (attributes?[.size] as? NSNumber)?.uint64Value, size > 2 else { return nil }
         return application.ohm.activate().ask.scheduledTaskStore
     }
 
-    private func controlSchedule(_ params: [String: Any]) async -> [String: Any] {
-        func fail(_ error: String) -> [String: Any] { ["ok": false, "error": error] }
-        let verb = (params["verb"] as? String) ?? "list"
+    private func controlSchedule(_ params: [String: Any]) async throws -> [String: Any] {
+        let verb = params["verb"] as? String ?? "list"
         let bridge = OhmOhmBrowserBridge(application: application)
-        let visibleSpaces = bridge.spaces()
-        let visibleSpaceIDs = Set(visibleSpaces.map(\.id))
-        let isVisible: (OhmScheduledTask) -> Bool = { [weak self] task in
-            if let spaceID = task.ownerSpaceID, !visibleSpaceIDs.contains(spaceID) { return false }
-            if let boundThreadID = task.boundThreadID,
-                let ask = self?.application.intelligence?.ask,
-                let thread = ask.threadMetadata(boundThreadID)
-            {
-                return ask.isVisible(thread)
-            }
-            return true
+        guard verb != "create" else { return try await createSchedule(params, in: bridge) }
+        let spaceIDs = Set(bridge.spaces().map(\.id))
+        guard let store = scheduledTasks else {
+            guard verb == "list" else { throw Refusal("Scheduled task not found.") }
+            return ["tasks": [] as [Any]]
         }
-        switch verb {
-        case "list":
-            guard let store = liveScheduledTaskStore(activateIfPersisted: true) else {
-                return ["ok": true, "tasks": [] as [Any]]
-            }
-            let visible = store.allTasks().filter(isVisible)
+        let tasks = store.allTasks().filter { task in
+            if let spaceID = task.ownerSpaceID, !spaceIDs.contains(spaceID) { return false }
+            guard let ask = application.intelligence?.ask, let thread = task.boundThreadID.flatMap(ask.threadMetadata)
+            else { return true }
+            return ask.isVisible(thread)
+        }
+        func reply(_ task: OhmScheduledTask) async -> [String: Any] {
             let base = await store.webhookServer?.publicBaseURL()
-            return ["ok": true, "tasks": visible.map { store.reply(for: $0, publicBase: base) }]
-        case "create":
-            guard let title = params["title"] as? String, !title.isEmpty,
-                let prompt = params["prompt"] as? String, !prompt.isEmpty
-            else { return fail("schedule create requires title and prompt.") }
-            let scheduleType = (params["scheduleType"] as? String) ?? ""
-            let schedule: OhmTaskSchedule
-            switch scheduleType {
-            case "interval":
-                guard let secs = params["everySeconds"] as? Int else {
-                    return fail("interval requires everySeconds.")
-                }
-                schedule = .interval(everySeconds: secs)
-            case "fixed_time":
-                guard let hour = params["hour"] as? Int, let minute = params["minute"] as? Int else {
-                    return fail("fixed_time requires hour and minute.")
-                }
-                schedule = .fixedTime(hour: hour, minute: minute, weekdays: params["weekdays"] as? [Int])
-            case "webhook": schedule = .webhook(.init())
-            case "once":
-                guard let raw = params["runAt"] as? String,
-                    let date = Self.isoFormatter.date(from: raw)
-                else { return fail("once requires ISO-8601 runAt.") }
-                schedule = .once(runAt: date)
-            default:
-                return fail("scheduleType must be interval, fixed_time, once or webhook.")
-            }
-            let activeShownSpace = bridge.activeBrowser?.shownSpace
-            if let activeShownSpace, !visibleSpaceIDs.contains(activeShownSpace.id) {
-                return fail("Switch to an unlocked, non-private Space before creating a scheduled task.")
-            }
-            guard let spaceID = activeShownSpace?.id ?? bridge.workingSpace?.id ?? visibleSpaces.first?.id else {
-                return fail("No unlocked, non-private Space is available for this scheduled task.")
-            }
-            let ask = application.ohm.activate().ask
-            if ask.runsLocally, ask.providers.isEmpty { await ask.refreshProviders() }
-            let modelChoice: OhmScheduledTask.ModelSelection
-            do {
-                modelChoice = try Self.resolveScheduleModel(params: params, existing: nil, ask: ask)
-            } catch { return fail(error.localizedDescription) }
-            let skipIfBusy = params["skipIfBusy"] as? Bool ?? false
-            let notifyOnlyIfActionNeeded = params["notifyOnlyIfActionNeeded"] as? Bool ?? false
-            let bound: BrowserAskThread?
-            if let raw = params["threadID"] as? String {
-                guard let id = UUID(uuidString: raw), let thread = ask.visibleThread(id),
-                    thread.spaceID == spaceID, thread.hostDeviceID == nil, !thread.isDelegatedChild,
-                    !ask.touchesPrivateSpace(thread)
-                else { return fail("Choose a visible local thread in this Space.") }
-                bound = thread
-            } else {
-                bound = nil
-            }
-            let freshSession = params["freshSession"] as? Bool ?? (bound == nil)
-            guard bound != nil || freshSession else { return fail("Choose a thread or start a fresh session.") }
-            let command = params["gateCommand"] as? String
-            let workspace = params["workspacePath"] as? String ?? bound?.workspacePath
-            if let command {
-                let directory = workspace ?? FileManager.default.homeDirectoryForCurrentUser.path
-                guard OhmAskTrust.saved.dial != .look else { return fail("Read only mode blocks shell gates.") }
-                let approved =
-                    OhmAskTrust.saved.permissions.hasFullAccess
-                    ? false
-                    : await approves(
-                        AgentApprovalRequest(
-                            toolName: "schedule_task", domain: "",
-                            actionSummary: "Run scheduled shell command in \(directory)\n\(command)",
-                            reversibility: .irreversible, detail: prompt, kind: .command))
-                let current = OhmAskTrust.saved.permissions
-                guard
-                    ScheduledTaskGatePolicy().allows(
-                        isPrivate: !bridge.spaces().contains { $0.id == spaceID },
-                        readOnly: current.mode == .look, fullAccess: current.hasFullAccess, approved: approved)
-                else { return fail("Gate command not approved.") }
-            } else if !schedule.isOnce, OhmAskTrust.saved.dial == .ask {
-                guard
-                    await confirmDeviceControl(
-                        summary: "Create recurring scheduled task “\(title)”",
-                        site: String(localized: "Scheduled Tasks"), isUndoable: true)
-                else { return fail("Cancelled in Ohm.") }
-            }
-            guard let live = ask.scheduledTaskStore, !Task.isCancelled, !isStopped else {
-                return fail("Couldn’t activate the scheduled task store.")
-            }
-            do {
-                let candidate = OhmScheduledTask(
-                    title: title, prompt: prompt, schedule: schedule,
-                    enabled: params["enabled"] as? Bool ?? true, boundThreadID: bound?.id, ownerSpaceID: spaceID,
-                    freshSession: freshSession,
-                    providerID: modelChoice.providerID, modelID: modelChoice.modelID, effortID: modelChoice.effortID,
-                    gateCommand: command, gateTimeoutSeconds: params["gateTimeoutSeconds"] as? Int ?? 30,
-                    skipIfBusy: skipIfBusy, notifyOnlyIfActionNeeded: notifyOnlyIfActionNeeded,
-                    workspacePath: workspace)
-                try ask.checkScheduledWake(candidate, checkBusy: false)
-                let created = try live.create(candidate)
-                let base = await live.webhookServer?.publicBaseURL()
-                return ["ok": true, "task": live.reply(for: created, publicBase: base), "id": created.id.uuidString]
-            } catch { return fail(error.localizedDescription) }
+            return ["task": store.reply(for: task, publicBase: base), "id": task.id.uuidString]
+        }
+        if verb == "list" {
+            let base = await store.webhookServer?.publicBaseURL()
+            return ["tasks": tasks.map { store.reply(for: $0, publicBase: base) }]
+        }
+        let id = try Self.id("id", in: params)
+        guard let existing = tasks.first(where: { $0.id == id }) else { throw Refusal("Scheduled task not found.") }
+        let (owner, space) = (existing.ownerThreadID, existing.ownerSpaceID)
+        switch verb {
         case "update":
-            guard let rawID = params["id"] as? String, let id = UUID(uuidString: rawID) else {
-                return fail("Missing or invalid task UUID.")
+            let schedule = try AgentToolDispatcher.parseTaskSchedule(params, existing: existing.schedule)
+            let model = try await scheduleModel(params, existing: existing)
+            let workspace = params["workspacePath"] as? String ?? existing.workspacePath
+            var changed = existing
+            changed.change(by: params, schedule: schedule, workspace: workspace, model: model)
+            if changed.gateCommand != existing.gateCommand || workspace != existing.workspacePath {
+                try await approveGate(of: changed, verb: "Update", in: bridge)
             }
-            guard let store = liveScheduledTaskStore(activateIfPersisted: true),
-                let existing = store.allTasks().first(where: { $0.id == id }), isVisible(existing)
-            else {
-                return fail("Scheduled task not found.")
-            }
-            let ask = application.ohm.activate().ask
-            if ask.runsLocally, ask.providers.isEmpty { await ask.refreshProviders() }
-            let modelChoice: OhmScheduledTask.ModelSelection
-            do {
-                modelChoice = try Self.resolveScheduleModel(params: params, existing: existing, ask: ask)
-            } catch { return fail(error.localizedDescription) }
-            let schedule: OhmTaskSchedule
-            if let scheduleType = params["scheduleType"] as? String {
-                switch scheduleType {
-                case "interval":
-                    guard let secs = params["everySeconds"] as? Int else {
-                        return fail("interval requires everySeconds.")
-                    }
-                    schedule = .interval(everySeconds: secs)
-                case "fixed_time":
-                    guard let hour = params["hour"] as? Int, let minute = params["minute"] as? Int else {
-                        return fail("fixed_time requires hour and minute.")
-                    }
-                    schedule = .fixedTime(hour: hour, minute: minute, weekdays: params["weekdays"] as? [Int])
-                case "webhook": schedule = existing.schedule.webhook.map(OhmTaskSchedule.webhook) ?? .webhook(.init())
-                case "once":
-                    guard let raw = params["runAt"] as? String,
-                        let date = Self.isoFormatter.date(from: raw)
-                    else { return fail("once requires ISO-8601 runAt.") }
-                    schedule = .once(runAt: date)
-                default:
-                    return fail("scheduleType must be interval, fixed_time, once or webhook.")
-                }
-            } else {
-                schedule = existing.schedule
-            }
-            let title = (params["title"] as? String) ?? existing.title
-            let prompt = (params["prompt"] as? String) ?? existing.prompt
-            let workspace = (params["workspacePath"] as? String) ?? existing.workspacePath
-            let rawGate = params["gateCommand"] as? String
-            let command: String? =
-                if let rawGate { rawGate.isEmpty ? nil : rawGate } else { existing.gateCommand }
-            if let command, command != existing.gateCommand || workspace != existing.workspacePath {
-                let directory = workspace ?? FileManager.default.homeDirectoryForCurrentUser.path
-                guard OhmAskTrust.saved.dial != .look else { return fail("Read only mode blocks shell gates.") }
-                let approved =
-                    OhmAskTrust.saved.permissions.hasFullAccess
-                    ? false
-                    : await approves(
-                        AgentApprovalRequest(
-                            toolName: "schedule_task", domain: "",
-                            actionSummary: "Update scheduled shell command in \(directory)\n\(command)",
-                            reversibility: .irreversible, detail: prompt, kind: .command))
-                let current = OhmAskTrust.saved.permissions
-                guard
-                    ScheduledTaskGatePolicy().allows(
-                        isPrivate: !bridge.spaces().contains { $0.id == existing.ownerSpaceID },
-                        readOnly: current.mode == .look, fullAccess: current.hasFullAccess, approved: approved)
-                else { return fail("Gate command not approved.") }
-            }
-            do {
-                let updated = try store.update(
-                    id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID
-                ) { task in
-                    task.title = title
-                    task.prompt = prompt
-                    task.schedule = schedule
-                    task.providerID = modelChoice.providerID
-                    task.modelID = modelChoice.modelID
-                    task.effortID = modelChoice.effortID
-                    task.gateCommand = command
-                    task.workspacePath = workspace
-                    if let timeout = params["gateTimeoutSeconds"] as? Int { task.gateTimeoutSeconds = timeout }
-                    if let busy = params["skipIfBusy"] as? Bool { task.skipIfBusy = busy }
-                    if let quiet = params["notifyOnlyIfActionNeeded"] as? Bool { task.notifyOnlyIfActionNeeded = quiet }
-                    if let enabled = params["enabled"] as? Bool { task.enabled = enabled }
-                    if let fresh = params["freshSession"] as? Bool { task.freshSession = fresh }
-                }
-                let base = await store.webhookServer?.publicBaseURL()
-                return ["ok": true, "task": store.reply(for: updated, publicBase: base), "id": updated.id.uuidString]
-            } catch { return fail(error.localizedDescription) }
-        case "pause", "resume", "delete", "run_now":
-            guard let rawID = params["id"] as? String, let id = UUID(uuidString: rawID) else {
-                return fail("Missing or invalid task UUID.")
-            }
-            guard let store = liveScheduledTaskStore(activateIfPersisted: true),
-                let existing = store.allTasks().first(where: { $0.id == id }), isVisible(existing)
-            else {
-                return fail("Scheduled task not found.")
-            }
-            do {
-                switch verb {
-                case "pause":
-                    let updated = try store.pause(
-                        id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID)
-                    return ["ok": true, "task": OhmJSON.object(updated)]
-                case "resume":
-                    let updated = try store.resume(
-                        id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID)
-                    return ["ok": true, "task": OhmJSON.object(updated)]
-                case "delete":
-                    try store.delete(
-                        id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID)
-                    return ["ok": true, "deleted": id.uuidString]
-                case "run_now":
-                    let status = try await store.runNow(
-                        id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID)
-                    let note = store.task(
-                        id: id, ownerThreadID: existing.ownerThreadID, ownerSpaceID: existing.ownerSpaceID)?
-                        .lastStatusNote
-                    return ["ok": true, "status": status.rawValue, "lastStatusNote": note ?? ""]
-                default:
-                    return fail("Unknown schedule action '\(verb)'.")
-                }
-            } catch { return fail(error.localizedDescription) }
-        default:
-            return fail("Unknown schedule action '\(verb)'.")
+            return await reply(
+                try store.update(id: id, ownerThreadID: owner, ownerSpaceID: space) {
+                    $0.change(by: params, schedule: schedule, workspace: workspace, model: model)
+                })
+        case "pause": return await reply(try store.pause(id: id, ownerThreadID: owner, ownerSpaceID: space))
+        case "resume": return await reply(try store.resume(id: id, ownerThreadID: owner, ownerSpaceID: space))
+        case "delete":
+            try store.delete(id: id, ownerThreadID: owner, ownerSpaceID: space)
+            return ["deleted": id.uuidString]
+        case "run_now":
+            let status = try await store.runNow(id: id, ownerThreadID: owner, ownerSpaceID: space)
+            let note = store.task(id: id, ownerThreadID: owner, ownerSpaceID: space)?.lastStatusNote
+            return ["status": status.rawValue, "lastStatusNote": note ?? ""]
+        default: throw Refusal("Unknown schedule action '\(verb)'.")
         }
     }
 
-    private func controlThread(_ params: [String: Any]) async -> [String: Any] {
-        func fail(_ error: String) -> [String: Any] { ["ok": false, "error": error] }
-        let verb = (params["verb"] as? String) ?? "list"
+    private func createSchedule(
+        _ params: [String: Any], in bridge: OhmOhmBrowserBridge
+    ) async throws -> [String: Any] {
+        guard let title = params["title"] as? String, !title.isEmpty, let prompt = params["prompt"] as? String,
+            !prompt.isEmpty
+        else { throw Refusal("schedule create requires title and prompt.") }
+        let schedule = try AgentToolDispatcher.parseTaskSchedule(params)
+        let (shown, spaces) = (bridge.activeBrowser?.shownSpace?.id, bridge.spaces())
+        if let shown, !spaces.contains(where: { $0.id == shown }) {
+            throw Refusal("Switch to an unlocked, non-private Space before creating a scheduled task.")
+        }
+        guard let spaceID = shown ?? bridge.workingSpace?.id ?? spaces.first?.id else {
+            throw Refusal("No unlocked, non-private Space is available for this scheduled task.")
+        }
+        let model = try await scheduleModel(params)
+        let ask = application.ohm.activate().ask
+        var bound: BrowserAskThread?
+        if params["threadID"] != nil {
+            bound = (try? Self.id("threadID", in: params)).flatMap(ask.visibleThread)
+            guard let bound, bound.spaceID == spaceID, bound.hostDeviceID == nil, !bound.isDelegatedChild,
+                !ask.touchesPrivateSpace(bound)
+            else { throw Refusal("Choose a visible local thread in this Space.") }
+        }
+        var task = OhmScheduledTask(
+            title: title, prompt: prompt, schedule: schedule, boundThreadID: bound?.id, ownerSpaceID: spaceID,
+            freshSession: bound == nil)
+        task.change(
+            by: params, schedule: schedule, workspace: params["workspacePath"] as? String ?? bound?.workspacePath,
+            model: model)
+        guard bound != nil || task.freshSession else { throw Refusal("Choose a thread or start a fresh session.") }
+        if task.gateCommand != nil {
+            try await approveGate(of: task, verb: "Run", in: bridge)
+        } else if !schedule.isOnce, OhmAskTrust.saved.dial == .ask {
+            try await confirm("Create recurring scheduled task “\(title)”", site: String(localized: "Scheduled Tasks"))
+        }
+        guard let store = ask.scheduledTaskStore, !Task.isCancelled, !isStopped else {
+            throw Refusal("Couldn’t activate the scheduled task store.")
+        }
+        try ask.checkScheduledWake(task, checkBusy: false)
+        let created = try store.create(task)
+        let base = await store.webhookServer?.publicBaseURL()
+        return ["task": store.reply(for: created, publicBase: base), "id": created.id.uuidString]
+    }
+
+    private func scheduleModel(
+        _ params: [String: Any], existing: OhmScheduledTask? = nil
+    ) async throws -> OhmScheduledTask.ModelSelection {
+        let ask = application.ohm.activate().ask
+        if ask.runsLocally, ask.providers.isEmpty { await ask.refreshProviders() }
+        let macs = ask.orchestratorCapabilities(for: UUID(), search: nil).macs
+        return try OhmScheduledTask.resolveModel(
+            provider: params["provider"] as? String, model: params["model"] as? String,
+            effort: params["effort"] as? String, existing: existing,
+            in: macs.first(where: \.isLocal)?.providers ?? [])
+    }
+
+    /// Asks before `task` may run its shell command, when it has one.
+    private func approveGate(
+        of task: OhmScheduledTask, verb: String, in bridge: OhmOhmBrowserBridge
+    ) async throws {
+        guard let command = task.gateCommand else { return }
+        let directory = task.workspacePath ?? FileManager.default.homeDirectoryForCurrentUser.path
+        guard OhmAskTrust.saved.dial != .look else { throw Refusal("Read only mode blocks shell gates.") }
+        var isApproved = false
+        if !OhmAskTrust.saved.permissions.hasFullAccess {
+            isApproved = await approves(
+                AgentApprovalRequest(
+                    toolName: "schedule_task", domain: "",
+                    actionSummary: "\(verb) scheduled shell command in \(directory)\n\(command)",
+                    reversibility: .irreversible, detail: task.prompt, kind: .command))
+        }
+        let current = OhmAskTrust.saved.permissions
+        guard
+            ScheduledTaskGatePolicy().allows(
+                isPrivate: !bridge.spaces().contains { $0.id == task.ownerSpaceID }, readOnly: current.mode == .look,
+                fullAccess: current.hasFullAccess, approved: isApproved)
+        else { throw Refusal("Gate command not approved.") }
+    }
+
+    private static func id(_ key: String, in params: [String: Any]) throws -> UUID {
+        guard let id = (params[key] as? String).flatMap(UUID.init(uuidString:)) else {
+            throw Refusal("Missing or invalid \(key).")
+        }
+        return id
+    }
+
+    private static func text(_ key: String, in params: [String: Any]) throws -> String {
+        guard let text = params[key] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Refusal("Missing \(key).")
+        }
+        return text
+    }
+
+    private func controlThread(_ params: [String: Any]) async throws -> [String: Any] {
+        let verb = params["verb"] as? String ?? "list"
+        if verb == "launch" { return try await launchThread(params) }
+        guard let ask = application.intelligence?.ask else {
+            guard verb == "list" else { throw Refusal("Agents are unavailable.") }
+            return ["threads": [] as [Any]]
+        }
         switch verb {
         case "list":
-            guard let ask = application.intelligence?.ask else { return ["ok": true, "threads": [] as [Any]] }
-            do {
-                let req = AgentThreadListRequest(
-                    mac: params["mac"] as? String, query: params["query"] as? String,
-                    includeSubagents: (params["includeSubagents"] as? Bool) ?? false,
-                    limit: (params["limit"] as? Int) ?? 25)
-                let res = try ask.orchestratorThreadList(req)
-                return ["ok": true, "threads": OhmJSON.object(res.threads)]
-            } catch { return fail(error.localizedDescription) }
+            let request = AgentThreadListRequest(
+                mac: params["mac"] as? String, query: params["query"] as? String,
+                includeSubagents: params["includeSubagents"] as? Bool ?? false, limit: params["limit"] as? Int ?? 25)
+            return ["threads": OhmJSON.object(try ask.orchestratorThreadList(request).threads)]
         case "read":
-            guard let rawID = params["threadId"] as? String, let threadID = UUID(uuidString: rawID) else {
-                return fail("Missing or invalid threadId.")
-            }
-            guard let ask = application.intelligence?.ask else { return fail("Agents are unavailable.") }
-            do {
-                let res = try ask.orchestratorThreadRead(threadID: threadID, maxTurns: params["maxTurns"] as? Int)
-                return ["ok": true, "thread": OhmJSON.object(res)]
-            } catch { return fail(error.localizedDescription) }
+            let thread = try ask.orchestratorThreadRead(
+                threadID: Self.id("threadId", in: params), maxTurns: params["maxTurns"] as? Int)
+            return ["thread": OhmJSON.object(thread)]
         case "send":
-            guard let rawID = params["threadId"] as? String, let threadID = UUID(uuidString: rawID) else {
-                return fail("Missing or invalid threadId.")
-            }
-            guard let message = params["message"] as? String,
-                !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else { return fail("Message cannot be empty.") }
-            guard let ask = application.intelligence?.ask else { return fail("Agents are unavailable.") }
-            let mode = (params["mode"] as? String).flatMap(AgentThreadSendMode.init(rawValue:)) ?? .auto
-            do {
-                let res = try ask.orchestratorThreadSend(
-                    AgentThreadSendRequest(threadId: threadID, message: message, mode: mode))
-                return ["ok": true, "result": OhmJSON.object(res)]
-            } catch { return fail(error.localizedDescription) }
-        case "launch":
-            guard let message = params["message"] as? String,
-                !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else { return fail("Message cannot be empty.") }
-            let ask = application.ohm.activate().ask
-            let bridge = OhmOhmBrowserBridge(application: application)
-            let visibleSpaces = Set(bridge.spaces().map(\.id))
-            let spaceID = bridge.activeBrowser?.shownSpace.flatMap {
-                visibleSpaces.contains($0.id) ? $0.id : nil
-            }
-            let rawFolder = (params["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            var workspacePath: String?
-            if let rawFolder, !rawFolder.isEmpty {
-                guard let canonical = OhmWorkspaceService.validatedWorkspaceDirectory(rawFolder) else {
-                    return fail("Folder '\(rawFolder)' is not an allowed directory on this Mac.")
-                }
-                let folderName = URL(filePath: canonical).lastPathComponent
-                let ok = await confirmDeviceControl(
-                    summary: String(localized: "Start a chat in folder “\(folderName)”"),
-                    site: canonical, isUndoable: true, opensMac: true)
-                guard ok else { return fail("Cancelled in Ohm.") }
-                guard let approved = await OhmWorkspaceService().approveUserSelectedFolder(canonical) else {
-                    return fail("Folder '\(rawFolder)' could not be approved on this Mac.")
-                }
-                workspacePath = approved
-            }
-            let thread = ask.startThread(in: spaceID, workspacePath: workspacePath, select: false)
-            if workspacePath != nil {
-                ask.update(thread.id, touch: false, content: false) { $0.isFolderAgents = true }
-            }
-            ask.send(message, in: thread.id, clearsPendingAttachments: false)
-            return [
-                "ok": true, "threadId": thread.id.uuidString, "title": thread.title, "status": "running",
-            ]
-        default:
-            return fail("Unknown thread action '\(verb)'.")
+            let request = AgentThreadSendRequest(
+                threadId: try Self.id("threadId", in: params), message: try Self.text("message", in: params),
+                mode: (params["mode"] as? String).flatMap(AgentThreadSendMode.init(rawValue:)) ?? .auto)
+            return ["result": OhmJSON.object(try ask.orchestratorThreadSend(request))]
+        default: throw Refusal("Unknown thread action '\(verb)'.")
         }
+    }
+
+    private func launchThread(_ params: [String: Any]) async throws -> [String: Any] {
+        let message = try Self.text("message", in: params)
+        var workspacePath: String?
+        if let folder = try? Self.text("folder", in: params).trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard let canonical = OhmWorkspaceService.validatedWorkspaceDirectory(folder) else {
+                throw Refusal("Folder '\(folder)' is not an allowed directory on this Mac.")
+            }
+            let folderName = URL(filePath: canonical).lastPathComponent
+            try await confirm(
+                String(localized: "Start a chat in folder “\(folderName)”"), site: canonical, opensMac: true)
+            workspacePath = await OhmWorkspaceService().approveUserSelectedFolder(canonical)
+            guard workspacePath != nil else {
+                throw Refusal("Folder '\(folder)' could not be approved on this Mac.")
+            }
+        }
+        let ask = application.ohm.activate().ask
+        let thread = ask.startThread(in: shownSpaceID, workspacePath: workspacePath, select: false)
+        if workspacePath != nil { ask.update(thread.id, touch: false, content: false) { $0.isFolderAgents = true } }
+        ask.send(message, in: thread.id, clearsPendingAttachments: false)
+        return ["threadId": thread.id.uuidString, "title": thread.title, "status": "running"]
     }
 
     /// Asks before the command line changes sync or linked devices; `opensMac` always prompts.
-    func confirmDeviceControl(
-        summary: String, site: String = String(localized: "Linked Devices"), isUndoable: Bool = true,
+    func confirm(
+        _ summary: String, site: String = String(localized: "Linked Devices"), isUndoable: Bool = true,
         opensMac: Bool = false
-    ) async -> Bool {
-        if !opensMac, OhmAskTrust.saved.dial == .handsFree { return true }
-        return await askApproval(
-            BrowserAgentAction(
-                agentName: String(localized: "Command Line"), summary: summary, site: site, isUndoable: isUndoable))
+    ) async throws {
+        if !opensMac, OhmAskTrust.saved.dial == .handsFree { return }
+        let action = BrowserAgentAction(
+            agentName: String(localized: "Command Line"), summary: summary, site: site, isUndoable: isUndoable)
+        guard await askApproval(action) else { throw Refusal("Cancelled in Ohm.") }
     }
 
     private static func peerReply(
@@ -796,7 +702,7 @@ final class OhmMacExternalAgentHost {
 
     private func deviceStatusReply() async -> [String: Any] {
         var reply: [String: Any] = [
-            "ok": true, "source": "ohm-app", "pid": Int(getpid()),
+            "source": "ohm-app", "pid": Int(getpid()),
             "sync": application.sync.choice.syncs, "syncStatus": application.sync.state.text ?? "",
         ]
         guard let link = application.intelligence?.deviceLink else {
@@ -817,212 +723,163 @@ final class OhmMacExternalAgentHost {
         return reply
     }
 
-    private func dispatchDeviceControl(action: String, params: [String: Any]) async -> [String: Any] {
-        func fail(_ error: String) -> [String: Any] { ["ok": false, "error": error] }
-        func confirm(_ summary: String, isUndoable: Bool = true, opensMac: Bool = false) async -> [String: Any]? {
-            let ok = await confirmDeviceControl(summary: summary, isUndoable: isUndoable, opensMac: opensMac)
-            return ok ? nil : fail("Cancelled in Ohm.")
+    private func controlDevices(_ action: String, _ params: [String: Any]) async throws -> [String: Any] {
+        let link = application.ohm.activate().deviceLink
+        func withPort(_ reply: [String: Any]) -> [String: Any] {
+            link.listeningPort.map { reply.merging(["listeningPort": Int($0)]) { $1 } } ?? reply
         }
-        // `status` never wakes Device Link if it has not been activated yet.
-        if action == "status" { return await deviceStatusReply() }
-
-        let deviceLink = application.ohm.activate().deviceLink
-        func withPort(_ base: [String: Any]) -> [String: Any] {
-            var reply = base
-            if let port = deviceLink.listeningPort { reply["listeningPort"] = Int(port) }
-            return reply
-        }
-        func toggle(_ current: Bool, on: String, off: String, apply: (Bool) async -> Void) async -> [String: Any]? {
-            guard let enabled = params["enabled"] as? Bool else { return fail("Missing boolean 'enabled'.") }
-            if enabled != current {
-                if let err = await confirm(enabled ? on : off, opensMac: enabled) { return err }
-                await apply(enabled)
-            }
-            return nil
+        func toggle(_ current: Bool, on: String, off: String, apply: (Bool) async -> Void) async throws {
+            guard let enabled = params["enabled"] as? Bool else { throw Refusal("Missing boolean 'enabled'.") }
+            guard enabled != current else { return }
+            try await confirm(enabled ? on : off, opensMac: enabled)
+            await apply(enabled)
         }
         switch action {
         case "host":
-            let on = String(localized: "Let other devices connect to this Mac")
-            let off = String(localized: "Stop letting other devices connect to this Mac")
-            if let err = await toggle(
-                deviceLink.isHosting, on: on, off: off, apply: { await deviceLink.setHosting($0) })
-            {
-                return err
-            }
-            return withPort(["ok": true, "isHosting": deviceLink.isHosting])
+            try await toggle(
+                link.isHosting, on: String(localized: "Let other devices connect to this Mac"),
+                off: String(localized: "Stop letting other devices connect to this Mac"),
+                apply: { await link.setHosting($0) })
+            return withPort(["isHosting": link.isHosting])
         case "passwords":
-            guard let counts = await application.vault.counts() else { return fail("The Keychain didn’t answer.") }
+            guard let counts = await application.vault.counts() else { throw Refusal("The Keychain didn’t answer.") }
             return [
-                "ok": true, "syncs": PasswordSync.isOn, "summary": counts.summary,
-                "passwords": counts.passwords.reply, "codes": counts.codes.reply, "passkeys": counts.passkeys.reply,
+                "syncs": PasswordSync.isOn, "summary": counts.summary, "passwords": counts.passwords.reply,
+                "codes": counts.codes.reply, "passkeys": counts.passkeys.reply,
             ]
         case "sync":
-            let on = String(localized: "Turn on Sync, so Spaces, tabs and history stay the same on your devices")
-            let off = String(localized: "Turn off Sync on this Mac")
-            if let err = await toggle(
-                application.sync.choice.syncs, on: on, off: off, apply: { application.sync.setOn($0) })
-            {
-                return err
-            }
-            return ["ok": true, "sync": application.sync.choice.syncs, "syncStatus": application.sync.state.text ?? ""]
-        case "pair":
-            if let raw = (params["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-                let host =
-                    URL(string: raw).flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) }
-                    ?? String(localized: "another Mac")
-                let msg = String(
-                    localized: "Connect to “\(host)”, sync, and give each full access to the other’s tabs and Agents")
-                if let err = await confirm(msg, isUndoable: false, opensMac: true) { return err }
-                do {
-                    let device = try await deviceLink.link(using: raw)
-                    return ["ok": true, "device": Self.peerReply(device, bridge: deviceLink.bridge, full: false)]
-                } catch { return fail(error.localizedDescription) }
-            }
-            let access: BrowserDeviceLinkAccess =
-                (params["access"] as? String) == BrowserDeviceLinkAccess.tabsOnly.rawValue ? .tabsOnly : .askAndTabs
-            let prompt = String(localized: "Make a link that connects another device to this Mac")
-            if let err = await confirm(prompt, opensMac: true) { return err }
-            if !deviceLink.isHosting {
-                guard params["autoHost"] as? Bool == true else {
-                    return fail("This Mac isn’t letting other devices connect. Run `ohm devices host --on` first.")
-                }
-                await deviceLink.setHosting(true)
-            }
-            guard let invite = await deviceLink.makeInvite(access: access) else {
-                return fail("Couldn’t make an invite link.")
-            }
-            return withPort([
-                "ok": true, "url": invite.url.absoluteString,
-                "expiresAt": Self.isoFormatter.string(from: invite.expiresAt), "access": access.rawValue,
-            ])
+            try await toggle(
+                application.sync.choice.syncs,
+                on: String(localized: "Turn on Sync, so Spaces, tabs and history stay the same on your devices"),
+                off: String(localized: "Turn off Sync on this Mac"), apply: { application.sync.setOn($0) })
+            return ["sync": application.sync.choice.syncs, "syncStatus": application.sync.state.text ?? ""]
+        case "pair": return withPort(try await pair(params, over: link))
         case "access", "revoke", "tabs", "open", "send", "steer", "stop", "tool": break
-        default: return fail("Unknown device control action '\(action)'.")
+        default: throw Refusal("Unknown device control action '\(action)'.")
         }
 
         let target = params["device"] as? String ?? ""
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        let named = deviceLink.paired.filter { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }
-        let identified = UUID(uuidString: trimmed).flatMap { id in deviceLink.paired.first { $0.id == id } }
+        let named = link.paired.filter { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }
+        let identified = UUID(uuidString: trimmed).flatMap { id in link.paired.first { $0.id == id } }
         guard identified != nil || named.count < 2 else {
-            return fail("\(named.count) linked devices are named '\(target)'. Use an ID from `ohm devices list`.")
+            throw Refusal("\(named.count) linked devices are named '\(target)'. Use an ID from `ohm devices list`.")
         }
-        guard let peer = identified ?? named.first else { return fail("No linked device named '\(target)'.") }
+        guard let peer = identified ?? named.first else { throw Refusal("No linked device named '\(target)'.") }
+        let unsaved = "Failed to save Device Link change."
 
         switch action {
         case "access":
-            guard let rawAccess = params["access"] as? String else { return fail("Missing access ('tabs' or 'ask').") }
+            let rawAccess = try Self.text("access", in: params)
             let map: [String: BrowserDeviceLinkAccess] = [
                 "tabs": .tabsOnly, "tabsonly": .tabsOnly, "tabs-only": .tabsOnly,
                 "ask": .askAndTabs, "askandtabs": .askAndTabs, "ask+tabs": .askAndTabs,
             ]
             guard let access = map[rawAccess.lowercased()] else {
-                return fail("Unknown access '\(rawAccess)'. Use 'tabs' or 'ask'.")
+                throw Refusal("Unknown access '\(rawAccess)'. Use 'tabs' or 'ask'.")
             }
             if access != peer.access {
-                let summary =
+                try await confirm(
                     access == .askAndTabs
-                    ? String(localized: "Let “\(peer.name)” run Agents on this Mac and answer for you")
-                    : String(localized: "Let “\(peer.name)” only see tabs and read Agents")
-                if let err = await confirm(summary, opensMac: access == .askAndTabs) { return err }
-                guard await deviceLink.setAccess(access, for: peer.id) else {
-                    return fail(deviceLink.problem ?? "Failed to save Device Link change.")
-                }
+                        ? String(localized: "Let “\(peer.name)” run Agents on this Mac and answer for you")
+                        : String(localized: "Let “\(peer.name)” only see tabs and read Agents"),
+                    opensMac: access == .askAndTabs)
+                guard await link.setAccess(access, for: peer.id) else { throw Refusal(link.problem ?? unsaved) }
             }
-            return ["ok": true, "device": peer.name, "access": access.rawValue]
+            return ["device": peer.name, "access": access.rawValue]
         case "revoke":
-            if let err = await confirm(String(localized: "Remove linked device “\(peer.name)”")) { return err }
-            guard await deviceLink.revoke(peer.id) else {
-                return fail(deviceLink.problem ?? "Failed to save Device Link change.")
-            }
-            return ["ok": true, "revoked": peer.id.uuidString, "name": peer.name]
+            try await confirm(String(localized: "Remove linked device “\(peer.name)”"))
+            guard await link.revoke(peer.id) else { throw Refusal(link.problem ?? unsaved) }
+            return ["revoked": peer.id.uuidString, "name": peer.name]
         case "tabs":
-            do {
-                let rows: [[String: Any]] = try await deviceLink.tabs(on: peer.id).map {
-                    [
-                        "id": $0.id.uuidString, "title": $0.title, "urlString": $0.address,
-                        "spaceName": $0.spaceName, "isActive": $0.isActive,
-                    ]
-                }
-                return ["ok": true, "tabs": rows]
-            } catch { return fail(error.localizedDescription) }
-        case "open":
-            guard let urlString = params["url"] as? String else { return fail("Missing url.") }
-            if let err = await confirm(String(localized: "Send a tab to “\(peer.name)”")) { return err }
-            do {
-                try await deviceLink.bridge.sendTab(address: urlString, title: nil, to: peer.id)
-                return ["ok": true]
-            } catch { return fail(error.localizedDescription) }
-        case "tool":
-            guard let tool = (params["tool"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !tool.isEmpty
-            else { return fail("Missing tool name.") }
-            guard BrowserToolsLinkCapability.allowedTools.contains(tool) else {
-                return fail("Tool '\(tool)' can’t be run on a linked device.")
-            }
-            let rawArgs = params["arguments"] as? [String: Any] ?? [:]
-            let decodedArgs: [String: JSONValue]
-            if rawArgs.isEmpty {
-                decodedArgs = [:]
-            } else {
-                do {
-                    let data = try JSONSerialization.data(withJSONObject: rawArgs)
-                    decodedArgs = try JSONDecoder().decode([String: JSONValue].self, from: data)
-                } catch {
-                    return fail("Invalid arguments for '\(tool)': \(error.localizedDescription)")
-                }
-            }
-            let request = BrowserToolRequest(tool: tool, arguments: decodedArgs)
-            let unsupported = "Unsupported device capability: \(BrowserToolsLinkCapability.capabilityID)"
-            do {
-                let toolReply = try await deviceLink.bridge.runBrowserTool(request, on: peer.id)
-                if toolReply.isError {
-                    let message =
-                        (OhmJSON.parseObject(toolReply.contentJSON)?["error"] as? String)
-                        ?? (toolReply.contentJSON.isEmpty
-                            ? "\(tool) failed on \(peer.name)." : toolReply.contentJSON)
-                    return ["ok": false, "isError": true, "contentJSON": toolReply.contentJSON, "error": message]
-                }
-                return ["ok": true, "isError": false, "contentJSON": toolReply.contentJSON]
-            } catch {
-                if error.localizedDescription.localizedCaseInsensitiveContains(unsupported) {
-                    return fail("Open Ohm on \(peer.name) to drive its tabs.")
-                }
-                return fail(error.localizedDescription)
-            }
-        case "stop":
-            do {
-                guard let raw = params["sessionID"] as? String, let sessionID = UUID(uuidString: raw) else {
-                    return fail("Missing or invalid sessionID.")
-                }
-                if let err = await confirm(String(localized: "Stop a session on “\(peer.name)”")) { return err }
-                let turnID = params["turnID"] as? String
-                return [
-                    "ok": try await deviceLink.bridge.call(peer.id) {
-                        try await $0.stopChatSession(sessionID, turnID: turnID)
-                    }
+            let rows: [[String: Any]] = try await link.tabs(on: peer.id).map {
+                [
+                    "id": $0.id.uuidString, "title": $0.title, "urlString": $0.address, "spaceName": $0.spaceName,
+                    "isActive": $0.isActive,
                 ]
-            } catch { return fail(error.localizedDescription) }
+            }
+            return ["tabs": rows]
+        case "open":
+            let address = try Self.text("url", in: params)
+            try await confirm(String(localized: "Send a tab to “\(peer.name)”"))
+            try await link.bridge.sendTab(address: address, title: nil, to: peer.id)
+            return [:]
+        case "tool": return try await runTool(params, on: peer, over: link)
+        case "stop":
+            let sessionID = try Self.id("sessionID", in: params)
+            try await confirm(String(localized: "Stop a session on “\(peer.name)”"))
+            let turnID = params["turnID"] as? String
+            return [
+                "ok": try await link.bridge.call(peer.id) { try await $0.stopChatSession(sessionID, turnID: turnID) }
+            ]
         default:
-            do {
-                guard let prompt = params["prompt"] as? String, !prompt.isEmpty else { return fail("Missing prompt.") }
-                var sessionID: UUID?
-                if let raw = params["sessionID"] as? String {
-                    guard let parsed = UUID(uuidString: raw) else { return fail("Invalid session ID '\(raw)'.") }
-                    sessionID = parsed
-                } else if action == "steer" {
-                    return fail("Missing sessionID for steer.")
-                }
-                let summary =
-                    action == "steer"
+            let (prompt, steers) = (try Self.text("prompt", in: params), action == "steer")
+            let sessionID = steers || params["sessionID"] != nil ? try Self.id("sessionID", in: params) : nil
+            try await confirm(
+                steers
                     ? String(localized: "Steer a session on “\(peer.name)”")
-                    : String(localized: "Send a message to “\(peer.name)”")
-                if let err = await confirm(summary) { return err }
-                let request = RemoteChatSendRequest(
-                    sessionID: sessionID, prompt: prompt, steer: action == "steer",
-                    workspacePath: params["cwd"] as? String)
-                let detail = try await deviceLink.bridge.call(peer.id) { try await $0.sendChatMessage(request) }
-                return ["ok": true, "session": OhmJSON.object(detail)]
-            } catch { return fail(error.localizedDescription) }
+                    : String(localized: "Send a message to “\(peer.name)”"))
+            let request = RemoteChatSendRequest(
+                sessionID: sessionID, prompt: prompt, steer: steers, workspacePath: params["cwd"] as? String)
+            return [
+                "session": OhmJSON.object(try await link.bridge.call(peer.id) { try await $0.sendChatMessage(request) })
+            ]
         }
+    }
+
+    private func pair(_ params: [String: Any], over link: DeviceLinkSessionStore) async throws -> [String: Any] {
+        if let invite = try? Self.text("url", in: params).trimmingCharacters(in: .whitespacesAndNewlines) {
+            let host =
+                URL(string: invite).flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) }
+                ?? String(localized: "another Mac")
+            try await confirm(
+                String(
+                    localized: "Connect to “\(host)”, sync, and give each full access to the other’s tabs and Agents"),
+                isUndoable: false, opensMac: true)
+            return ["device": Self.peerReply(try await link.link(using: invite), bridge: link.bridge, full: false)]
+        }
+        let access = (params["access"] as? String).flatMap(BrowserDeviceLinkAccess.init(rawValue:)) ?? .askAndTabs
+        try await confirm(String(localized: "Make a link that connects another device to this Mac"), opensMac: true)
+        if !link.isHosting {
+            guard params["autoHost"] as? Bool == true else {
+                throw Refusal("This Mac isn’t letting other devices connect. Run `ohm devices host --on` first.")
+            }
+            await link.setHosting(true)
+        }
+        guard let invite = await link.makeInvite(access: access) else { throw Refusal("Couldn’t make an invite link.") }
+        return [
+            "url": invite.url.absoluteString, "expiresAt": Self.isoFormatter.string(from: invite.expiresAt),
+            "access": access.rawValue,
+        ]
+    }
+
+    private func runTool(
+        _ params: [String: Any], on peer: BrowserLinkedDevice, over link: DeviceLinkSessionStore
+    ) async throws -> [String: Any] {
+        let tool = try Self.text("tool", in: params).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard BrowserToolsLinkCapability.allowedTools.contains(tool) else {
+            throw Refusal("Tool '\(tool)' can’t be run on a linked device.")
+        }
+        let arguments: [String: JSONValue]
+        do {
+            let data = try JSONSerialization.data(withJSONObject: params["arguments"] as? [String: Any] ?? [:])
+            arguments = try JSONDecoder().decode([String: JSONValue].self, from: data)
+        } catch { throw Refusal("Invalid arguments for '\(tool)': \(error.localizedDescription)") }
+        let reply: BrowserToolReply
+        do {
+            reply = try await link.bridge.runBrowserTool(
+                BrowserToolRequest(tool: tool, arguments: arguments), on: peer.id)
+        } catch {
+            let unsupported = "Unsupported device capability: \(BrowserToolsLinkCapability.capabilityID)"
+            guard error.localizedDescription.localizedCaseInsensitiveContains(unsupported) else { throw error }
+            throw Refusal("Open Ohm on \(peer.name) to drive its tabs.")
+        }
+        var answer: [String: Any] = ["ok": !reply.isError, "isError": reply.isError, "contentJSON": reply.contentJSON]
+        if reply.isError {
+            answer["error"] =
+                OhmJSON.parseObject(reply.contentJSON)?["error"] as? String
+                ?? (reply.contentJSON.isEmpty ? "\(tool) failed on \(peer.name)." : reply.contentJSON)
+        }
+        return answer
     }
 }

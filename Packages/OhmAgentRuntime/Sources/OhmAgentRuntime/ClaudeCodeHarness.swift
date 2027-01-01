@@ -14,7 +14,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
         let process: HarnessProcessIdentity
         let sessionID: UUID?
-        let isHandsFree: Bool
         let model: String?
         let reasoningEffort: HarnessReasoningEffort
         let fastMode: Bool
@@ -27,7 +26,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         init(request: HarnessRequest) {
             process = request.processIdentity
             sessionID = request.persistSession ? request.sessionID : nil
-            isHandsFree = request.policyContext.trustDialMode == .handsFree
             model = request.model
             reasoningEffort = request.reasoningEffort
             fastMode = request.fastMode
@@ -42,6 +40,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         let child: SubprocessLifecycle.PersistentChild
         let configDirectory: URL?
         var readBuffer = LineBuffer()
+        /// Whether Claude said that its sandbox is on, and nothing has it run a command outside.
+        var isSandboxed = false
     }
 
     /// Tells a prompt's own output from that of the turns Claude takes unasked, as when a job of its own ends or a
@@ -78,11 +78,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         /// Whether a result that came before the echo is the prompt's. An older Claude names neither the prompt nor
         /// what else began the turn, so its result is.
         private func answers(_ result: [String: Any], isKnownSteer: (String) -> Bool) -> Bool {
-            if let prompts = result["user_message_uuids"] as? [String] {
+            if let prompts = ClaudeCodeHarness.echoedPromptUUIDs(in: result) {
                 return prompts.contains { $0 == id || isKnownSteer($0) }
-            }
-            if let prompt = result["user_message_uuid"] as? String {
-                return prompt == id || isKnownSteer(prompt)
             }
             let origin = (result["origin"] as? [String: Any])?["kind"] as? String
             return !namesPrompts && (origin ?? "human") == "human"
@@ -91,6 +88,11 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
     /// What a turn has printed so far.
     struct TurnOutput {
+        private static let countNames: [HarnessUsage.Count: String] = [
+            .inputTokens: "input_tokens", .cacheReadTokens: "cache_read_input_tokens",
+            .cacheWriteTokens: "cache_creation_input_tokens", .outputTokens: "output_tokens",
+        ]
+
         var finalText = ""
         fileprivate var work = AgentWorkReader()
         fileprivate var sawOutput = false
@@ -101,6 +103,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         private(set) var rawTail: String?
         private var toolNames: [String: String] = [:]
         private var suppressedToolUseIDs: Set<String> = []
+        /// What each answer of the model used, which Claude sums up only once the turn ends.
+        private var answers: [String: HarnessUsage] = [:]
+        private var openAnswers: [String: String] = [:]
         private var sawThinkingDelta = false
         private var hasThought = false
 
@@ -150,6 +155,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 return []
             case "content_block_delta", "stream_event":
                 let event = type == "content_block_delta" ? obj : obj["event"] as? [String: Any]
+                if let usage = usageSoFar(event, by: obj["parent_tool_use_id"] as? String ?? "") {
+                    return [.usage(usage)]
+                }
                 guard event?["type"] as? String == "content_block_delta", let delta = event?["delta"] as? [String: Any]
                 else { return [] }
                 if let thinking = delta["thinking"] as? String, !thinking.isEmpty {
@@ -234,14 +242,13 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     if finalText.isEmpty { events.append(.textDelta(resultText)) }
                     finalText = resultText
                 }
-                if let costUSD = obj["total_cost_usd"] as? Double {
-                    let usage = obj["usage"] as? [String: Any]
-                    let inputTokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
-                        .reduce(0) { $0 + ((usage?[$1] as? Int) ?? 0) }
-                    events.append(
-                        .usage(
-                            inputTokens: inputTokens, outputTokens: (usage?["output_tokens"] as? Int) ?? 0,
-                            costMicros: Int64((costUSD * 1_000_000.0).rounded())))
+                let counts = obj["usage"] as? [String: Any]
+                if var usage = HarnessUsage(
+                    counts, named: Self.countNames, costUSD: obj["total_cost_usd"] as? Double)
+                {
+                    usage[.reasoningTokens] =
+                        (counts?["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int
+                    events.append(.usage(.total(answers.values).updated(by: usage)))
                 }
                 if isError {
                     let errors = (obj["errors"] as? [String] ?? []).joined(separator: "; ")
@@ -256,6 +263,17 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             default:
                 return []
             }
+        }
+
+        /// What the turn used up to `event`, when it counts an answer of `agent`, a subagent or Claude itself.
+        private mutating func usageSoFar(_ event: [String: Any]?, by agent: String) -> HarnessUsage? {
+            let message = event?["message"] as? [String: Any]
+            if event?["type"] as? String == "message_start" { openAnswers[agent] = message?["id"] as? String }
+            guard let id = openAnswers[agent],
+                let counted = HarnessUsage((message ?? event)?["usage"] as? [String: Any], named: Self.countNames)
+            else { return nil }
+            answers[id] = answers[id]?.updated(by: counted) ?? counted
+            return .total(answers.values)
         }
     }
 
@@ -281,6 +299,13 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         "system", "assistant", "user", "result", "stream_event",
     ]
     private static let changingTools = ["Edit", "Write", "NotebookEdit", "Bash"]
+    /// What tools need of the home folder, none of it secret. The rest of it stays shut to sandboxed commands.
+    private static let toolchainFolders = [
+        "~/.gitconfig", "~/.config/git", "~/.local/bin", "~/.local/lib", "~/.local/share/uv", "~/.swiftpm", "~/.rustup",
+        "~/.cargo/bin", "~/.cargo/registry",
+        "~/.nvm", "~/.bun", "~/.deno", "~/.pyenv", "~/.rbenv", "~/go", "~/Library/Developer",
+        "~/Library/Caches/org.swift.swiftpm",
+    ]
     private static let resumeNotFoundNeedles = [
         "no conversation found", "conversation not found", "no session found", "session not found",
         "could not find session",
@@ -313,8 +338,6 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     private let extraEnvironment: [String: String]
     var warm: WarmSessionState<WarmSession>
     public private(set) var lastSessionID: String?
-
-    public func canResumeSession(sessionID: UUID) async -> Bool { warm.savedSessionIDs[sessionID] != nil }
 
     // MARK: - Initializers
 
@@ -356,21 +379,11 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         return await startTurn(
             for: request, key: key, usesPrewarm: canResumeWarm, canResume: { _ in canResumeWarm },
             start: { generation, resumed, resumeID in
-                return installStream { [weak self] continuation in
-                    guard let self else {
-                        resumed?.end()
-                        continuation.finish()
-                        return
-                    }
+                installStream { continuation in
                     do {
-                        if request.persistSession,
-                            try await self.runPersistentTurn(
-                                request, key: key, resumed: resumed, resumeID: resumeID, generation: generation,
-                                continuation: continuation)
-                        {
-                            return
-                        }
-                        try await self.runOneShotTurn(request, generation: generation, continuation: continuation)
+                        try await self.runTurn(
+                            request, key: key, resumed: resumed, resumeID: resumeID, generation: generation,
+                            continuation: continuation)
                     } catch {
                         let reason =
                             (error as? SubprocessLifecycle.SpawnError).map {
@@ -417,23 +430,19 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 }
             case "user":
                 guard let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return }
-                state.withLock { s in
-                    for item in content where item["type"] as? String == "tool_result" {
-                        guard let id = item["tool_use_id"] as? String else { continue }
-                        s.tools.removeValue(forKey: id)
-                        s.moved.remove(id)
-                    }
+                for item in content where item["type"] as? String == "tool_result" {
+                    if let id = item["tool_use_id"] as? String { forget(id) }
                 }
-            case "system":
-                guard obj["subtype"] as? String == "task_started",
-                    obj["is_backgrounded"] as? Bool == true,
-                    let id = obj["tool_use_id"] as? String
-                else { return }
-                state.withLock {
-                    $0.tools.removeValue(forKey: id)
-                    $0.moved.remove(id)
-                }
+            case "system" where obj["subtype"] as? String == "task_started" && obj["is_backgrounded"] as? Bool == true:
+                if let id = obj["tool_use_id"] as? String { forget(id) }
             default: break
+            }
+        }
+
+        private func forget(_ id: String) {
+            state.withLock {
+                $0.tools.removeValue(forKey: id)
+                $0.moved.remove(id)
             }
         }
 
@@ -464,196 +473,150 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     private static let backgroundMoveInstruction =
         "\"Manually backgrounded by user\" means Ohm moved it to deliver a message, not the user."
 
-    private nonisolated func runPersistentTurn(
-        _ original: HarnessRequest, key: WarmKey, resumed: WarmSession?, resumeID savedResumeID: String?,
+    private nonisolated func runTurn(
+        _ request: HarnessRequest, key: WarmKey, resumed: WarmSession?, resumeID: String?,
         generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
-    ) async throws -> Bool {
-        var request = original
-        var resumeID = savedResumeID
-        var candidate = resumed
-        let sink = SteerableEventSink(continuation)
-        if candidate == nil { candidate = try await startSession(for: request, key: key, resumeID: resumeID) }
-
-        while var session = candidate {
-            candidate = nil
-            let pid = session.child.pid
-            let told = await telling(request)
-            var echo = PromptEcho()
-            let message: [String: Any] = [
-                "type": "user", "uuid": echo.id, "message": ["role": "user", "content": Self.content(of: told)],
-            ]
-            guard writePrompt(message, to: session.child) else {
-                end(session)
-                await clearProcess(pid: pid)
-                return false
-            }
-            let turn = InterruptibleTurn(child: session.child)
-            let foregroundTools = ForegroundToolTracker(writeFD: session.child.inWriteFD)
-            turn.allowInterrupt(Self.controlRequest(["subtype": "interrupt"]))
-            turn.allowClaudeSteer(sink: sink) { [foregroundTools, weak turn] in
-                guard let turn else { return }
-                foregroundTools.scheduleMoves(for: turn)
-            }
-            await setTurn(turn, pid: pid)
-            var output = TurnOutput()
-            var sawResult = false
-            var isSaved = false
-            var heldResult: [String: Any]?
-            let clock = ActivityClock()
-            let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
-            while !Task.isCancelled,
-                let line = await session.readBuffer.next(from: session.child.outReadFD, clock: clock)
-            {
-                guard let message = output.decode(line) else { continue }
-                if await answersQuestion(in: message, from: session.child, for: request, clock: clock) { continue }
-                if !isSaved, Self.isRecognizedSessionEvent(message) {
-                    isSaved = true
-                    await markSessionSaved(request.sessionID)
-                }
-                foregroundTools.record(from: message)
-                if message["type"] as? String == "command_lifecycle",
-                    let uuid = message["command_uuid"] as? String,
-                    let lifecycleState = message["state"] as? String
-                {
-                    if lifecycleState == "started", turn.acknowledgeClaudeSteer(uuid) {
-                        heldResult = nil
-                        output.finalText = ""
-                        continue
-                    }
-                    if ["cancelled", "discarded", "refused"].contains(lifecycleState),
-                        turn.acknowledgeClaudeSteer(uuid),
-                        !turn.hasPendingClaudeSteers,
-                        let held = heldResult
-                    {
-                        heldResult = nil
-                        sawResult = output.consume(held, sink: sink)
-                        break
-                    }
-                }
-                if hearsBackgroundTask(in: message)
-                    || hears(message, from: session.child, in: key.process.permissionMode)
-                {
-                    continue
-                }
-                let wasHeard = echo.isHeard
-                for obj in echo.take(message, isKnownSteer: { turn.isSteerUUID($0) }) {
-                    if obj["type"] as? String == "user",
-                        let uuid = obj["uuid"] as? String,
-                        turn.acknowledgeClaudeSteer(uuid)
-                    {
-                        heldResult = nil
-                        output.finalText = ""
-                        continue
-                    }
-                    if obj["type"] as? String == "result" {
-                        let echoed = Self.echoedPromptUUIDs(in: obj)
-                        for uuid in echoed { _ = turn.acknowledgeClaudeSteer(uuid) }
-                        let terminalReason = obj["terminal_reason"] as? String
-                        let isError = (obj["is_error"] as? Bool) == true
-                        if !turn.wasInterrupted, turn.wasSteered,
-                            terminalReason == "aborted_streaming" || terminalReason == "aborted_tools"
-                        {
-                            heldResult = nil
-                            output.finalText = ""
-                            continue
-                        }
-                        if !isError, !turn.wasInterrupted, !echoed.isEmpty, turn.hasPendingClaudeSteers {
-                            heldResult = obj
-                            output.finalText = ""
-                            continue
-                        }
-                        heldResult = nil
-                    }
-                    sawResult = output.consume(obj, sink: sink)
-                }
-                if sawResult || output.failure != nil { break }
-                // An interrupt from before Claude took up the prompt ended another turn, if any.
-                if !wasHeard, echo.isHeard, turn.wasInterrupted { _ = turn.interrupt() }
-            }
-            watchdog.cancel()
-            let wasInterrupted = turn.wasInterrupted
-            turn.settle()
-
-            if resumeID != nil, !wasInterrupted, !Task.isCancelled, !output.sawOutput,
-                let reason = output.failure ?? output.rawTail
-                    ?? (sawResult ? nil : session.child.stderr.annotate("claude exited without a result")),
-                Self.isResumeNotFoundError(reason)
-            {
-                resumeID = nil
-                request = original.withPrompt(original.fallbackPrompt)
-                await forgetSession(request.sessionID)
-                await parkOrEnd(session, turn: turn, canPark: false)
-                candidate = try await startSession(for: request, key: key, resumeID: "")
-                if candidate == nil {
-                    await clearProcess(pid: nil)
-                    await clearStreamTask(generation: generation)
-                    if !Task.isCancelled { sink.yield(.failed(message: Self.formatErrorMessage(reason))) }
-                    sink.finish()
-                    return true
-                }
-                continue
-            }
-
-            await noteTold(request, ifHeard: sawResult && output.failure == nil)
-            let canPark = sawResult && (output.failure == nil || wasInterrupted) && !Task.isCancelled
-            if canPark, !isSaved { await markSessionSaved(request.sessionID) }
-            if let name = output.nextSessionID { await markSessionSaved(request.sessionID, as: name) }
-            await parkOrEnd(session, turn: turn, canPark: canPark)
-            let outcome = Self.outcome(
-                of: output, sawResult: sawResult, overflowed: session.readBuffer.didExceedLimit, clock: clock,
-                stderr: session.child.stderr)
-            if case .failed(let message) = outcome, message.localizedCaseInsensitiveContains("already in use") {
-                await markSessionSaved(request.sessionID)
-            }
-            await clearProcess(pid: nil)
-            await clearStreamTask(generation: generation)
-            if !Task.isCancelled { sink.yield(outcome) }
-            sink.finish()
-            return true
-        }
-        return false
-    }
-
-    private nonisolated func runOneShotTurn(
-        _ original: HarnessRequest, generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
     ) async throws {
-        // It can't ask before a tool runs.
-        let request = original.isFullAccess ? original : original.withoutMCPServers()
-        let (configDirectory, mcpConfigPath) = try Self.makeMCPConfig(
-            ohmPath: ohmBinaryPath, baseMCPArgs: ohmMCPBaseArgs, request: request)
-        await setTurnConfigDirectory(configDirectory)
-        let (pid, handle) = try SubprocessLifecycle.spawnJSONLChild(
-            arguments: Self.buildArguments(
-                executablePath: executablePath, request: request, mcpConfigPath: mcpConfigPath,
-                inputFormatStreamJSON: false),
-            environment: Self.environment(for: request, extraEnvironment: extraEnvironment),
-            workingDirectory: request.spawnDirectory
-        ).get()
-        await recordSpawn(pid: pid)
-
+        let sink = SteerableEventSink(continuation)
+        var session =
+            if let resumed { resumed } else {
+                try await startSession(for: request, key: key, resumeID: resumeID)
+            }
+        let pid = session.child.pid
+        let told = await telling(request)
+        var echo = PromptEcho()
+        let message: [String: Any] = [
+            "type": "user", "uuid": echo.id, "message": ["role": "user", "content": Self.content(of: told)],
+        ]
+        guard writePrompt(message, to: session.child) else {
+            let reason = session.child.stderr.annotate("claude exited before it took the prompt")
+            end(session)
+            await clearProcess(pid: pid)
+            return await finishTurn(
+                generation: generation, with: .failed(message: Self.formatErrorMessage(reason)), on: continuation)
+        }
+        let turn = InterruptibleTurn(child: session.child)
+        let foregroundTools = ForegroundToolTracker(writeFD: session.child.inWriteFD)
+        turn.allowInterrupt(Self.controlRequest(["subtype": "interrupt"]))
+        turn.allowClaudeSteer(sink: sink) { [foregroundTools, weak turn] in
+            guard let turn else { return }
+            foregroundTools.scheduleMoves(for: turn)
+        }
+        await setTurn(turn, pid: pid)
         var output = TurnOutput()
+        var sawResult = false
+        var isSaved = false
+        var heldResult: [String: Any]?
+        /// Claude goes on with what it was just told, and what it said before is no part of its answer.
+        func startOver() { (heldResult, output.finalText) = (nil, "") }
         let clock = ActivityClock()
         let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
-        var overflowed = false
-        let sink = SteerableEventSink(continuation)
-        let sawResult = await SubprocessLifecycle.pumpLines(
-            from: handle, clock: clock, onOverflow: { _ in overflowed = true },
-            onLine: { line in
-                guard let record = output.decode(line) else { return false }
-                return output.consume(record, sink: sink)
-            })
-        watchdog.cancel()
-        if !Task.isCancelled {
-            continuation.yield(
-                Self.outcome(of: output, sawResult: sawResult, overflowed: overflowed, clock: clock, stderr: nil))
+        while !Task.isCancelled,
+            let line = await session.readBuffer.next(from: session.child.outReadFD, clock: clock)
+        {
+            guard let message = output.decode(line) else { continue }
+            if let isOn = message["sandbox_enabled"] as? Bool {
+                session.isSandboxed = isOn && keepsCommandsSandboxed(for: request)
+            }
+            if await answersQuestion(in: message, from: session, for: request, clock: clock) { continue }
+            if !isSaved, Self.isRecognizedSessionEvent(message) {
+                isSaved = true
+                await markSessionSaved(request.sessionID)
+            }
+            foregroundTools.record(from: message)
+            if message["type"] as? String == "command_lifecycle",
+                let uuid = message["command_uuid"] as? String,
+                let lifecycleState = message["state"] as? String
+            {
+                if lifecycleState == "started", turn.acknowledgeClaudeSteer(uuid) {
+                    startOver()
+                    continue
+                }
+                if ["cancelled", "discarded", "refused"].contains(lifecycleState),
+                    turn.acknowledgeClaudeSteer(uuid),
+                    !turn.hasPendingClaudeSteers,
+                    let held = heldResult
+                {
+                    heldResult = nil
+                    sawResult = output.consume(held, sink: sink)
+                    break
+                }
+            }
+            if hearsBackgroundTask(in: message)
+                || hears(message, from: session.child, in: key.process.permissionMode)
+            {
+                continue
+            }
+            let wasHeard = echo.isHeard
+            for obj in echo.take(message, isKnownSteer: { turn.isSteerUUID($0) }) {
+                if obj["type"] as? String == "user",
+                    let uuid = obj["uuid"] as? String,
+                    turn.acknowledgeClaudeSteer(uuid)
+                {
+                    startOver()
+                    continue
+                }
+                if obj["type"] as? String == "result" {
+                    let echoed = Self.echoedPromptUUIDs(in: obj) ?? []
+                    for uuid in echoed { _ = turn.acknowledgeClaudeSteer(uuid) }
+                    let terminalReason = obj["terminal_reason"] as? String
+                    let isError = (obj["is_error"] as? Bool) == true
+                    if !turn.wasInterrupted, turn.wasSteered,
+                        terminalReason == "aborted_streaming" || terminalReason == "aborted_tools"
+                    {
+                        startOver()
+                        continue
+                    }
+                    if !isError, !turn.wasInterrupted, !echoed.isEmpty, turn.hasPendingClaudeSteers {
+                        heldResult = obj
+                        output.finalText = ""
+                        continue
+                    }
+                    heldResult = nil
+                }
+                sawResult = output.consume(obj, sink: sink)
+            }
+            if sawResult || output.failure != nil { break }
+            // An interrupt from before Claude took up the prompt ended another turn, if any.
+            if !wasHeard, echo.isHeard, turn.wasInterrupted { _ = turn.interrupt() }
         }
-        await finishOneShot(
-            pid: pid, generation: generation, succeeded: sawResult && !Task.isCancelled, continuation: continuation)
+        watchdog.cancel()
+        let wasInterrupted = turn.wasInterrupted
+        turn.settle()
+
+        if resumeID != nil, !wasInterrupted, !Task.isCancelled, !output.sawOutput,
+            let reason = output.failure ?? output.rawTail
+                ?? (sawResult ? nil : session.child.stderr.annotate("claude exited without a result")),
+            Self.isResumeNotFoundError(reason)
+        {
+            await forgetSession(request.sessionID)
+            await parkOrEnd(session, turn: turn, canPark: false)
+            let fresh = request.withPrompt(request.fallbackPrompt)
+            return try await runTurn(
+                fresh, key: key, resumed: startSession(for: fresh, key: key, resumeID: ""), resumeID: nil,
+                generation: generation, continuation: continuation)
+        }
+
+        await noteTold(request, ifHeard: sawResult && output.failure == nil)
+        let canPark =
+            request.persistSession && sawResult && (output.failure == nil || wasInterrupted) && !Task.isCancelled
+        if canPark, !isSaved { await markSessionSaved(request.sessionID) }
+        if let name = output.nextSessionID { await markSessionSaved(request.sessionID, as: name) }
+        await parkOrEnd(session, turn: turn, canPark: canPark)
+        let outcome = Self.outcome(
+            of: output, sawResult: sawResult, overflowed: session.readBuffer.didExceedLimit, clock: clock,
+            stderr: session.child.stderr)
+        if case .failed(let message) = outcome, message.localizedCaseInsensitiveContains("already in use") {
+            await markSessionSaved(request.sessionID)
+        }
+        await clearProcess(pid: nil)
+        await clearStreamTask(generation: generation)
+        if !Task.isCancelled { sink.yield(outcome) }
+        sink.finish()
     }
 
     private nonisolated func answersQuestion(
-        in message: [String: Any], from child: SubprocessLifecycle.PersistentChild, for request: HarnessRequest,
-        clock: ActivityClock
+        in message: [String: Any], from session: WarmSession, for request: HarnessRequest, clock: ActivityClock
     ) async -> Bool {
         guard message["type"] as? String == "control_request", let id = message["request_id"] as? String,
             let question = message["request"] as? [String: Any], question["subtype"] as? String == "can_use_tool"
@@ -665,7 +628,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     "type": "control_response",
                     "response": ["subtype": "success", "request_id": id, "response": answer],
                 ],
-                to: child.inWriteFD)
+                to: session.child.inWriteFD)
         }
         if question["tool_name"] as? String == "AskUserQuestion" {
             reply(await answer(toQuestionsIn: input, for: request, clock: clock))
@@ -679,14 +642,37 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             return AgentApprovalRequest.ofOwnTool(
                 tool, command: input["command"] as? String,
                 path: (input["file_path"] ?? input["notebook_path"] ?? input["path"]) as? String,
-                isReading: ["Read", "Glob", "Grep"].contains(tool),
+                host: input["host"] as? String, isReading: ["Read", "Glob", "Grep"].contains(tool),
                 detail: ["old_string", "new_string", "new_source", "content"].compactMap { input[$0] as? String })
         }
+        // Claude also asks about a command it can't read ahead of time, such as one with `$?`, and sandboxes it all the
+        // same.
+        let leavesSandbox = input["dangerouslyDisableSandbox"].map { $0 as? Bool != false } ?? false
+        let isConfined = session.isSandboxed && question["tool_name"] as? String == "Bash" && !leavesSandbox
+        var isAllowed = isConfined
+        if !isAllowed { isAllowed = await request.allows(approval, clock: clock) }
         reply(
-            await request.allows(approval, clock: clock)
+            isAllowed
                 ? ["behavior": "allow", "updatedInput": input]
-                : ["behavior": "deny", "message": "The user didn't allow this. Don't try it another way."])
+                : ["behavior": "deny", "message": request.refusalNote])
         return true
+    }
+
+    /// Whether Claude runs every command in the sandbox Ohm turns on. Settings can name some that it runs outside.
+    private nonisolated func keepsCommandsSandboxed(for request: HarnessRequest) -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let own = extraEnvironment["CLAUDE_CONFIG_DIR"].map { URL(filePath: $0) } ?? home.appending(path: ".claude")
+        let inFolder = request.spawnDirectory.appending(path: ".claude")
+        let files = [
+            URL(filePath: "/Library/Application Support/ClaudeCode/managed-settings.json"),
+            own.appending(path: "settings.json"), inFolder.appending(path: "settings.json"),
+            inFolder.appending(path: "settings.local.json"),
+        ]
+        return request.confinesCommands
+            && files.filter { FileManager.default.fileExists(atPath: $0.path) }.allSatisfy { file in
+                guard let settings = (try? Data(contentsOf: file)).flatMap(Self.parseJSONObject) else { return false }
+                return (settings["sandbox"] as? [String: Any])?["excludedCommands"] == nil
+            }
     }
 
     private nonisolated func answer(
@@ -697,7 +683,11 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             let questions = try UserQuestionRequest(questions: input["questions"], idKey: "question")
             let response = await request.askUser(questions, clock: clock)
             guard response.submitted else {
-                return ["behavior": "deny", "message": "The user dismissed the question prompt."]
+                let note =
+                    request.policyContext.isUnattended
+                    ? "Nobody is here to answer. Choose for yourself, and say what you chose."
+                    : "The user dismissed the question prompt."
+                return ["behavior": "deny", "message": note]
             }
             var answered = input
             answered["answers"] = response.claudeAnswers
@@ -706,14 +696,14 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     }
 
     private static func outcome(
-        of output: TurnOutput, sawResult: Bool, overflowed: Bool, clock: ActivityClock, stderr: StderrTail?
+        of output: TurnOutput, sawResult: Bool, overflowed: Bool, clock: ActivityClock, stderr: StderrTail
     ) -> HarnessEvent {
         if let failure = output.failure { return .failed(message: failure) }
         if overflowed { return .failed(message: lineOverflowMessage(agent: "claude")) }
         if sawResult { return .completed(finalText: output.finalText) }
         if let timeout = clock.timeoutMessage(agentName: "Claude Code") { return .failed(message: timeout) }
         let reason = "claude exited without a result"
-        return .failed(message: formatErrorMessage(output.rawTail ?? stderr?.annotate(reason) ?? reason))
+        return .failed(message: formatErrorMessage(output.rawTail ?? stderr.annotate(reason)))
     }
 
     private func markSessionSaved(_ id: UUID, as name: String? = nil) {
@@ -740,8 +730,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
     private nonisolated func startSession(
         for request: HarnessRequest, key: WarmKey, resumeID: String?
-    ) async throws -> WarmSession? {
-        guard let session = try spawnSession(for: request, key: key, resumeID: resumeID) else { return nil }
+    ) async throws -> WarmSession {
+        let session = try spawnSession(for: request, key: key, resumeID: resumeID)
         await recordSpawn(pid: session.child.pid)
         if (resumeID ?? "").isEmpty { await noteTold(request) }
         return session
@@ -749,18 +739,19 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
     private nonisolated func spawnSession(
         for request: HarnessRequest, key: WarmKey, resumeID: String?
-    ) throws -> WarmSession? {
+    ) throws -> WarmSession {
         let (configDirectory, mcpConfigPath) = try Self.makeMCPConfig(
             ohmPath: ohmBinaryPath, baseMCPArgs: ohmMCPBaseArgs, request: request)
         let spawned = SubprocessLifecycle.spawnPersistentChild(
             arguments: Self.buildArguments(
                 executablePath: executablePath, request: request, mcpConfigPath: mcpConfigPath,
-                inputFormatStreamJSON: true, overrideResumeID: resumeID),
+                overrideResumeID: resumeID),
             environment: Self.environment(for: request, extraEnvironment: extraEnvironment),
             workingDirectory: request.spawnDirectory)
-        guard case .success(let child) = spawned else {
+        let child: SubprocessLifecycle.PersistentChild
+        do { child = try spawned.get() } catch {
             if let configDirectory { SubprocessLifecycle.removePrivateTempDir(configDirectory) }
-            return nil
+            throw error
         }
         _ = SubprocessLifecycle.writeJSONLine(
             [
@@ -899,20 +890,18 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
     static func isResumeNotFoundError(_ message: String) -> Bool { containsAny(message, resumeNotFoundNeedles) }
 
-    private static func echoedPromptUUIDs(in obj: [String: Any]) -> [String] {
-        if let uuids = obj["user_message_uuids"] as? [String] { return uuids }
-        if let uuid = obj["user_message_uuid"] as? String { return [uuid] }
-        return []
+    /// The prompts `result` says it answers. Nil from an older Claude, which doesn't say.
+    private static func echoedPromptUUIDs(in result: [String: Any]) -> [String]? {
+        result["user_message_uuids"] as? [String] ?? (result["user_message_uuid"] as? String).map { [$0] }
     }
 
     public static func buildArguments(
-        executablePath: String, request: HarnessRequest, mcpConfigPath: String?,
-        inputFormatStreamJSON: Bool = false, overrideResumeID: String? = nil
+        executablePath: String, request: HarnessRequest, mcpConfigPath: String?, overrideResumeID: String? = nil
     ) -> [String] {
-        var args = [executablePath, "-p", "--output-format", "stream-json"]
-        if inputFormatStreamJSON { args += ["--input-format", "stream-json", "--replay-user-messages"] }
-        args += [
-            "--verbose", "--include-partial-messages", "--effort", request.reasoningEffort.claudeFlag,
+        var args = [
+            executablePath, "-p", "--output-format", "stream-json", "--input-format", "stream-json",
+            "--replay-user-messages", "--verbose", "--include-partial-messages", "--effort",
+            request.reasoningEffort.claudeFlag,
             "--settings", settings(for: request),
         ]
         if let resume = overrideResumeID ?? request.resumeSessionID, !resume.isEmpty {
@@ -922,15 +911,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         }
         if let model = request.model, !model.isEmpty { args += ["--model", model] }
         let hasMCP = !(mcpConfigPath ?? "").isEmpty
-        let baseInstructions =
-            inputFormatStreamJSON ? request.staticResolvedSystemInstructions : request.resolvedSystemInstructions
-        let instructions: String? =
-            if inputFormatStreamJSON, !request.usesLeanProfile {
-                baseInstructions.map { "\($0)\n\n\(backgroundMoveInstruction)" } ?? backgroundMoveInstruction
-            } else {
-                baseInstructions
-            }
-        if let instructions, !instructions.isEmpty {
+        let instructions = SubprocessLifecycle.joinedNonEmpty([
+            request.staticResolvedSystemInstructions, request.usesLeanProfile ? nil : backgroundMoveInstruction,
+        ])
+        if let instructions {
             args += [request.usesLeanProfile ? "--system-prompt" : "--append-system-prompt", instructions]
         }
         if let mcpConfigPath, !mcpConfigPath.isEmpty {
@@ -942,27 +926,23 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         }
         let mode = request.effectivePermissionMode
         if mode == .fullAccess {
-            let isHandsFree = request.policyContext.trustDialMode == .handsFree
-            args += ["--permission-mode", isHandsFree ? "bypassPermissions" : "acceptEdits"]
-            if !isHandsFree, hasMCP { args += ["--allowedTools", "mcp__ohm__*"] }
+            args += ["--permission-mode", request.isFullAccess ? "bypassPermissions" : "acceptEdits"]
+            if !request.isFullAccess, hasMCP { args += ["--allowedTools", "mcp__ohm__*"] }
             // Claude offers `AskUserQuestion` only to one that answers its prompts, Full Access or not.
             let answersPrompts =
-                request.questionHandler != nil || !isHandsFree && request.policyContext.approvalHandler != nil
-            if inputFormatStreamJSON, answersPrompts { args += ["--permission-prompt-tool", "stdio"] }
+                request.questionHandler != nil || !request.isFullAccess && request.policyContext.approvalHandler != nil
+            if answersPrompts { args += ["--permission-prompt-tool", "stdio"] }
             if let cwd = request.workingDirectory, !cwd.path.isEmpty { args += ["--add-dir", cwd.path] }
         } else {
-            let asks = mode == .askInFolder && inputFormatStreamJSON
-            let tools = mode == .guardMode ? [] : ["Read", "Glob", "Grep"] + (asks ? changingTools : [])
+            let tools = mode == .guardMode ? [] : ["Read", "Glob", "Grep"]
             if hasMCP { args += ["--allowedTools", "mcp__ohm__*"] }
             args += ["--tools", tools.joined(separator: ","), "--disable-slash-commands"]
             if !hasMCP { args.append("--strict-mcp-config") }
-            let asksForMCPTools = request.asksForMCPTools && inputFormatStreamJSON
             // The person's own default may let Claude use any tool.
             if mode != .guardMode || !request.activeMCPServers.isEmpty { args += ["--permission-mode", "default"] }
-            if asks || asksForMCPTools { args += ["--permission-prompt-tool", "stdio"] }
+            if request.asksForMCPTools { args += ["--permission-prompt-tool", "stdio"] }
         }
         if !request.persistSession && request.resumeSessionID == nil { args.append("--no-session-persistence") }
-        if !inputFormatStreamJSON { args += ["--", request.prompt] }
         return args
     }
 
@@ -970,16 +950,43 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         var settings: [String: Any] = ["fastMode": request.fastMode, "showThinkingSummaries": true]
         if let files = request.folderInstructions?.ruleFiles, !files.isEmpty { settings["claudeMdExcludes"] = files }
         var askedTools: [String] = []
-        if [.readFolder, .askInFolder].contains(request.effectivePermissionMode) {
+        if request.effectivePermissionMode == .readFolder {
             settings["disableAllHooks"] = true
             askedTools = changingTools
         }
         // Asking outranks a rule in the person's own settings that would let a tool run in every mode.
-        if request.effectivePermissionMode != .fullAccess || request.policyContext.trustDialMode != .handsFree {
-            askedTools += request.activeMCPServers.map { "mcp__\($0.name)__*" }
+        if !request.isFullAccess { askedTools += request.activeMCPServers.map { "mcp__\($0.name)__*" } }
+        var rules: [String: [String]] = askedTools.isEmpty ? [:] : ["ask": askedTools]
+        let folder = OhmWorkspaceService.canonicalPath(request.spawnDirectory.path) ?? request.spawnDirectory.path
+        if !request.skillFolders.isEmpty, request.effectivePermissionMode != .guardMode {
+            // Claude follows a link only where rules allow both the link and what it leads to.
+            rules["allow"] = ([folder] + request.skillFolders.map(\.path)).map { "Read(/\($0)/**)" }
         }
-        if !askedTools.isEmpty { settings["permissions"] = ["ask": askedTools] }
+        if !rules.isEmpty { settings["permissions"] = rules }
+        if request.confinesCommands {
+            settings["sandbox"] = [
+                "enabled": true, "failIfUnavailable": true, "autoAllowBashIfSandboxed": true,
+                "filesystem": sandboxedFiles(for: request, in: folder),
+            ]
+        }
         return OhmJSON.string(settings)
+    }
+
+    /// What Claude's sandboxed commands reach besides the system and the folder: what tools need, and the skills the
+    /// person named. Everything else in the home folder stays shut, as it is to Claude's own file tools.
+    private static func sandboxedFiles(for request: HarnessRequest, in folder: String) -> [String: [String]] {
+        let caches = [_CS_DARWIN_USER_TEMP_DIR, _CS_DARWIN_USER_CACHE_DIR].compactMap { name -> String? in
+            var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+            guard confstr(name, &path, path.count) > 0 else { return nil }
+            return OhmWorkspaceService.canonicalPath(path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+        }
+        let history = [OhmWorkspaceService.gitDirectory(of: folder)].compactMap(\.self)
+        return [
+            "denyRead": ["~/", "/Volumes"],
+            "allowRead": [folder] + history + request.skillFolders.map(\.path) + toolchainFolders,
+            // Ohm keeps what it starts other agents with there too, for as long as they run.
+            "allowWrite": caches, "denyWrite": caches.map { $0 + "/ohm-*" },
+        ]
     }
 
     /// Child environment. Lean turns skip user CLAUDE.md and auto-memory so no user-global memory leaks in.
@@ -987,7 +994,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         for request: HarnessRequest, extraEnvironment: [String: String] = [:], base: [String: String]? = nil
     ) -> [String: String] {
         var env = SubprocessLifecycle.loginEnvironment(base: base, nonce: request.mcpNonce)
-        for (key, value) in extraEnvironment { env[key] = value }
+        env.merge(extraEnvironment) { $1 }
         if request.mcpSocketPath != nil {
             env["ENABLE_TOOL_SEARCH"] = "false"
             env["MCP_TOOL_TIMEOUT"] = "86400000"

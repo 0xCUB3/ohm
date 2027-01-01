@@ -35,7 +35,7 @@ struct OrchestrationAndCodexTests {
             prompt: "Read repo",
             workingDirectory: URL(fileURLWithPath: "/tmp"),
             policyContext: AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in true }),
-            permissionMode: .askInFolder,
+            permissionMode: .fullAccess,
             mcpSocketPath: "/tmp/test.sock",
             mcpNonce: "abc123",
             persistSession: true)
@@ -125,7 +125,7 @@ struct OrchestrationAndCodexTests {
     func mcpToolsFiltering() async {
         let eagerAsk =
             ((OhmMCPProtocol.toolsListResult(
-                includeWorkspaceTools: true, excludedTools: ["browser_search", "task_status"])["tools"]
+                named: AgentToolCatalog.askMCPToolNames.subtracting(["browser_search", "task_status"]))["tools"]
             as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
         #expect(Set(eagerAsk) == AgentToolCatalog.eagerToolNames.subtracting(["browser_search", "task_status"]))
         #expect(eagerAsk.contains("tool_search") && eagerAsk.contains("tool_call"))

@@ -354,13 +354,15 @@ public actor OhmWorkspaceService {
 
     // MARK: - Binding
 
+    /// Works in the folder at `path` when the person approved it, for good or as one of `runFolders`, those of the
+    /// `ohm exec` run the chat works for. Those are never saved.
     @discardableResult
-    public func setPreboundWorkspace(_ path: String?) -> URL? {
+    public func setPreboundWorkspace(_ path: String?, runFolders: Set<String> = []) -> URL? {
         clearBinding()
         unresolvedExistingLookup = false
         guard let path = SubprocessLifecycle.sanitizedNonEmpty(path),
             let canonical = try? candidateDirectory(path),
-            approvalStore.isApproved(canonical), (try? bind(canonical)) != nil
+            runFolders.contains(canonical) || approvalStore.isApproved(canonical), (try? bind(canonical)) != nil
         else { return nil }
         return boundWorkspaceURL
     }
@@ -850,6 +852,36 @@ public actor OhmWorkspaceService {
         return URL(filePath: path, directoryHint: .isDirectory)
     }
 
+    /// The folder of skills at `raw`, wherever a link to it leads, unless it would open up the home folder or a secret.
+    /// Skills often live in hidden folders, which no chat works in.
+    public static func skillFolder(at raw: String) -> URL? {
+        guard let folder = existingDirectory(raw), let home = canonicalPath(NSHomeDirectory()),
+            !isInside(home, root: folder.path), !isInside(folder.path, root: home + "/Library"),
+            !sharedRoots.contains(folder.path), secretNames.isDisjoint(with: folder.pathComponents)
+        else { return nil }
+        return folder
+    }
+
+    /// Where Git keeps the history of `folder`: in it, in a folder above, or for a linked worktree in the repository it
+    /// belongs to. A file that says so may be anyone's, so what it leads to has to look like a repository.
+    static func gitDirectory(of folder: String) -> String? {
+        var place = URL(filePath: folder)
+        while place.path != "/" {
+            let git = place.appending(path: ".git").path
+            if isDirectory(git) { return git }
+            if let link = try? String(contentsOfFile: git, encoding: .utf8) {
+                let named = link.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "gitdir: ").last ?? ""
+                let shared = named.range(of: "/worktrees/").map { named[..<$0.lowerBound] } ?? named
+                guard let found = existingDirectory(String(shared))?.path, isDirectory(found + "/objects"),
+                    FileManager.default.fileExists(atPath: found + "/HEAD")
+                else { return nil }
+                return found
+            }
+            place.deleteLastPathComponent()
+        }
+        return nil
+    }
+
     public static func validatedWorkspaceDirectory(
         _ raw: String,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
@@ -1079,6 +1111,20 @@ public actor OhmWorkspaceService {
         guard !path.isEmpty, let resolved = realpath(path, nil) else { return nil }
         defer { free(resolved) }
         return String(cString: resolved)
+    }
+
+    /// Where `url` really is, though its last parts may not exist yet. Nil for a link that leads nowhere.
+    static func resolvingAncestors(of url: URL) -> URL? {
+        var (probe, missing) = (url.standardizedFileURL, [String]())
+        var info = stat()
+        while lstat(probe.path, &info) != 0 {
+            guard errno == ENOENT, probe.path != "/" else { return nil }
+            missing.append(probe.lastPathComponent)
+            probe.deleteLastPathComponent()
+        }
+        return canonicalPath(probe.path).map { found in
+            missing.reversed().reduce(URL(fileURLWithPath: found)) { $0.appendingPathComponent($1, isDirectory: false) }
+        }
     }
 
     static func isInside(_ path: String, root: String) -> Bool {

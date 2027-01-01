@@ -382,7 +382,7 @@ final class AskSessionStore {
         return local != nil
     }
     func localHostLoad(excludingTurnID: UUID? = nil) -> DeviceHostLoad {
-        let pendingLocal = orchestration.reservedLocalDelegations
+        let pendingLocal = orchestration.reservations.values.count { $0.isLocal }
         if var provided = localHostLoadProvider?() {
             provided.activeTurns = max(0, provided.activeTurns + pendingLocal)
             return provided
@@ -2133,6 +2133,7 @@ final class AskSessionStore {
         if let (parentID, task) = delegatedTask(of: id), task.stoppedThere == false {
             changeTask(task.id, in: parentID) { $0.stoppedThere = nil }
         }
+        noteUsage([:], of: turn.id, in: id)
         beginLease(id)
         workingFreely.remove(id)
         if thread.hostDeviceID == nil, thread.workspacePath != nil, permissions(of: id).worksFreely {
@@ -2168,7 +2169,9 @@ final class AskSessionStore {
                 threadID: id, turnID: turn.id,
                 prompt: modelPrompt,
                 steer: replaced != nil, providerID: turnProviderID, modelID: turnModelID, effortID: turnEffortID,
-                workspacePath: thread.workspacePath, clearWorkspace: clearsWorkspace,
+                workspacePath: thread.workspacePath,
+                runGrant: run(of: id).flatMap { $0 == id ? nil : orchestration.runs[$0] },
+                clearWorkspace: clearsWorkspace,
                 hostDeviceID: thread.hostDeviceID, remoteSessionID: thread.remoteSessionID, page: page,
                 boundTabID: Self.sharedTab(of: thread), spaceID: thread.spaceID, attachments: attachments,
                 priorTurns: priorTurns,
@@ -3372,6 +3375,7 @@ final class AskSessionStore {
                 $0.reply = text
                 $0.remoteMessageID = messageID ?? $0.remoteMessageID
             }
+        case .usage(let usage): noteUsage(usage, of: turnID, in: id)
         case .acknowledged(let messageID):
             setTurn(turnID, in: id, syncsShell: false, notifiesThreads: false) { $0.remoteMessageID = messageID }
         case .reasoningDelta(let text):

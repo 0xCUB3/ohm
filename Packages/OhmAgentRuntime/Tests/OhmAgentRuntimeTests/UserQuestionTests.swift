@@ -186,7 +186,7 @@ struct UserQuestionTests {
                     prompt: "go", workingDirectory: folder,
                     policyContext: AgentPolicyContext(trustDialMode: .handsFree), permissionMode: .fullAccess,
                     questionHandler: handler),
-                mcpConfigPath: nil, inputFormatStreamJSON: true)
+                mcpConfigPath: nil)
         }
         #expect(arguments({ _ in .cancelled }).contains("--permission-prompt-tool"))
         #expect(!arguments(nil).contains("--permission-prompt-tool"))

@@ -21,11 +21,7 @@ struct FolderAccessTests {
         let ask = arguments(for: .ask, mcpConfigPath: "/tmp/mcp.json")
         let askNoMCP = arguments(for: .ask, mcpConfigPath: nil)
         let askNoHandler = ClaudeCodeHarness.buildArguments(
-            executablePath: "claude", request: request(.ask, handler: nil), mcpConfigPath: "/tmp/mcp.json",
-            inputFormatStreamJSON: true)
-        let askOneShot = ClaudeCodeHarness.buildArguments(
-            executablePath: "claude", request: request(.ask), mcpConfigPath: "/tmp/mcp.json",
-            inputFormatStreamJSON: false)
+            executablePath: "claude", request: request(.ask, handler: nil), mcpConfigPath: "/tmp/mcp.json")
         let full = arguments(for: .handsFree, mcpConfigPath: "/tmp/mcp.json")
 
         #expect(value(of: "--tools", in: look) == "Read,Glob,Grep")
@@ -53,10 +49,6 @@ struct FolderAccessTests {
         #expect(value(of: "--permission-mode", in: askNoHandler) == "acceptEdits")
         #expect(value(of: "--allowedTools", in: askNoHandler) == "mcp__ohm__*")
         #expect(!askNoHandler.contains("--permission-prompt-tool"))
-
-        #expect(value(of: "--permission-mode", in: askOneShot) == "acceptEdits")
-        #expect(value(of: "--allowedTools", in: askOneShot) == "mcp__ohm__*")
-        #expect(!askOneShot.contains("--permission-prompt-tool"))
 
         #expect(value(of: "--permission-mode", in: full) == "bypassPermissions")
         #expect(value(of: "--add-dir", in: full) == folder.path)
@@ -93,10 +85,10 @@ struct FolderAccessTests {
         let autoNoHandler = request(.ask, handler: nil)
         let full = request(.handsFree)
         let look = request(.look)
-        #expect(auto.codexSandboxMode == .workspaceWrite)
-        #expect(autoNoHandler.codexSandboxMode == .workspaceWrite)
-        #expect(full.codexSandboxMode == .fullAccess)
-        #expect(look.codexSandboxMode == .readOnly)
+        #expect(auto.sandbox == .workspaceWrite)
+        #expect(autoNoHandler.sandbox == .workspaceWrite)
+        #expect(full.sandbox == .fullAccess)
+        #expect(look.sandbox == .readOnly)
 
         let autoArgs = CodexHarness.buildArguments(executablePath: "codex", request: auto)
         #expect(value(of: "--sandbox", in: autoArgs) == "workspace-write")
@@ -278,7 +270,8 @@ struct FolderAccessTests {
             executablePath: script, arguments: ["--dangerously-skip-permissions"],
             guardSetup: ACPGuard(
                 mode: nil,
-                environment: { mode, _ in
+                environment: { request in
+                    let mode = request.askingMode
                     guardModeSeen.withLock { $0 = mode }
                     return ["OHM_TEST_GUARD_MODE": mode.rawValue]
                 }))
@@ -309,8 +302,8 @@ struct FolderAccessTests {
         #expect(autoArgs.contains("--no-approve"))
         #expect(!fullArgs.contains("--no-approve"))
 
-        #expect(PiHarness.WarmKey(request: autoReq).isHandsFree == false)
-        #expect(PiHarness.WarmKey(request: fullReq).isHandsFree == true)
+        #expect(PiHarness.WarmKey(request: autoReq).process.sandbox == .workspaceWrite)
+        #expect(PiHarness.WarmKey(request: fullReq).process.sandbox == .fullAccess)
     }
 
     @Test("Pi hook blocks file:// escapes and dangling symlinks while allowing normal in-folder edits in Auto")
@@ -337,6 +330,13 @@ struct FolderAccessTests {
                 at: workspace.appendingPathComponent(linkName),
                 withDestinationURL: outside.appendingPathComponent("target.txt"))
         }
+        let skills = base.appendingPathComponent("skills", isDirectory: true)
+        try FileManager.default.createDirectory(at: skills, withIntermediateDirectories: true)
+        for (name, place) in [("skills", skills), ("loose", outside)] {
+            try FileManager.default.createSymbolicLink(
+                at: workspace.appendingPathComponent(name), withDestinationURL: place)
+        }
+        let skillPath = try #require(OhmWorkspaceService.skillFolder(at: skills.path)).path
         let extFile = base.appendingPathComponent("ext.mjs")
         try PiHarness.extensionSource.write(to: extFile, atomically: true, encoding: .utf8)
         let runner = base.appendingPathComponent("run.mjs")
@@ -368,6 +368,9 @@ struct FolderAccessTests {
               folderAmEdit: await probe("edit", { path: "x AM/f 9 AM.png" }),
               traversalWrite: await probe("write", { path: "../outside/p.txt" }),
               bashCall: await probe("bash", { command: "echo hi" }),
+              skillRead: await probe("read", { path: "skills/a.md" }),
+              skillWrite: await probe("write", { path: "skills/a.md" }),
+              looseRead: await probe("read", { path: "loose/target.txt" }),
             };
             console.log(JSON.stringify(out));
             """
@@ -378,7 +381,7 @@ struct FolderAccessTests {
         autoProc.arguments = [runner.path]
         autoProc.currentDirectoryURL = workspace
         autoProc.environment = ProcessInfo.processInfo.environment.merging([
-            "OHM_PI_ACCESS": HarnessPermissionMode.askInFolder.rawValue
+            "OHM_PI_ACCESS": HarnessPermissionMode.askInFolder.rawValue, "OHM_PI_SKILLS": OhmJSON.string([skillPath]),
         ]) { _, new in new }
         let autoPipe = Pipe()
         autoProc.standardOutput = autoPipe
@@ -402,6 +405,9 @@ struct FolderAccessTests {
         #expect((autoOut["folderAmEdit"] as? [String: Bool]) == ["prompted": true, "blocked": true])
         #expect((autoOut["traversalWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
         #expect((autoOut["bashCall"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["skillRead"] as? [String: Bool]) == ["prompted": false, "blocked": false])
+        #expect((autoOut["skillWrite"] as? [String: Bool]) == ["prompted": true, "blocked": true])
+        #expect((autoOut["looseRead"] as? [String: Bool]) == ["prompted": true, "blocked": true])
 
         let readProc = Process()
         readProc.executableURL = URL(fileURLWithPath: node)
@@ -442,7 +448,7 @@ struct FolderAccessTests {
 
     private func arguments(for mode: TrustDialMode, mcpConfigPath: String? = nil) -> [String] {
         ClaudeCodeHarness.buildArguments(
-            executablePath: "claude", request: request(mode), mcpConfigPath: mcpConfigPath, inputFormatStreamJSON: true)
+            executablePath: "claude", request: request(mode), mcpConfigPath: mcpConfigPath)
     }
 
     private func value(of flag: String, in arguments: [String]) -> String? {

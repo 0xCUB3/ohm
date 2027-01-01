@@ -418,27 +418,28 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
             requiresExplicitConfirmation, fieldDiffs, actionVerb
         )
     }
-    static func ofOwnTool(_ tool: String, command: String?, path: String?, isReading: Bool, detail: [String])
-        -> AgentApprovalRequest
-    {
+    /// A call of a tool on this Mac that an agent asks about, in the words its provider has for it.
+    static func ofAgent(_ tool: String, summary: String, detail: String?) -> AgentApprovalRequest {
+        AgentApprovalRequest(
+            toolName: ApprovalTextSanitizer.bounded(tool, limit: 128), domain: "",
+            actionSummary: ApprovalTextSanitizer.bounded(summary, limit: 180), reversibility: .irreversible,
+            detail: detail.map { ApprovalTextSanitizer.bounded($0, limit: 16_000) }, kind: .command)
+    }
+    static func ofOwnTool(
+        _ tool: String, command: String?, path: String?, host: String? = nil, isReading: Bool, detail: [String]
+    ) -> AgentApprovalRequest {
         let name = path.map { ($0 as NSString).lastPathComponent }
-        let summary = command.map { "Run command: \($0)" } ?? name.map { isReading ? "Read \($0)" : "Change \($0)" }
+        let summary: String =
+            if let command { "Run command: \(command)" } else if let name {
+                "\(isReading ? "Read" : "Change") \(name)"
+            } else if let host { "Connect to \(host)" } else { "Use \(tool)" }
         let details = [command, path].compactMap(\.self) + detail
-        return AgentApprovalRequest(
-            toolName: tool, domain: "",
-            actionSummary: ApprovalTextSanitizer.bounded(summary ?? "Use \(tool)", limit: 180),
-            reversibility: .irreversible,
-            detail: details.isEmpty
-                ? nil : ApprovalTextSanitizer.bounded(details.joined(separator: "\n\n"), limit: 16_000),
-            kind: .command)
+        return ofAgent(tool, summary: summary, detail: details.isEmpty ? nil : details.joined(separator: "\n\n"))
     }
     /// A call of a tool from one of the person's own MCP servers, with what it is given.
     static func ofMCPTool(_ tool: String, summary: String, arguments: Any?) -> AgentApprovalRequest {
         let detail = arguments.map { OhmJSON.string($0) }.flatMap { $0 == "{}" ? nil : $0 }
-        return AgentApprovalRequest(
-            toolName: ApprovalTextSanitizer.bounded(tool, limit: 128), domain: "",
-            actionSummary: ApprovalTextSanitizer.bounded(summary, limit: 180), reversibility: .irreversible,
-            detail: detail.map { ApprovalTextSanitizer.bounded($0, limit: 16_000) }, kind: .command)
+        return ofAgent(tool, summary: summary, detail: detail)
     }
     func withScopeContext(taint: ScopeTaintGate, sourceOrigin: String?, reason: String? = nil)
         -> AgentApprovalRequest
@@ -467,6 +468,8 @@ public struct AgentPolicyContext: Sendable {
     public let autoStartDriving: Bool
     public let isHumanDirectAction: Bool
     public let computerUseEnabled: Bool
+    /// Whether nobody is there to answer, as in `ohm exec`. What needs the person is refused, and the agent goes on.
+    public let isUnattended: Bool
     /// True only for Ohm's own internal Ask turns; false for external MCP clients so self-heal tools
     /// (`ohm_diagnose`, `ohm_repair`) are blocked even via nested `browser_repl` dispatch.
     public private(set) var allowInternalAskTools: Bool
@@ -480,8 +483,8 @@ public struct AgentPolicyContext: Sendable {
 
     public init(
         isPrivateSpace: Bool = false, trustDialMode: TrustDialMode = .ask, autoStartDriving: Bool = true,
-        isHumanDirectAction: Bool = false, computerUseEnabled: Bool = false, allowInternalAskTools: Bool = false,
-        memoryAccess: MemoryAccessContext? = nil,
+        isHumanDirectAction: Bool = false, computerUseEnabled: Bool = false, isUnattended: Bool = false,
+        allowInternalAskTools: Bool = false, memoryAccess: MemoryAccessContext? = nil,
         approvalHandler: (@Sendable (AgentApprovalRequest) async -> Bool)? = nil,
         workspaceApprovalHandler: (@Sendable (WorkspaceApprovalRequest) async -> WorkspaceApprovalDecision)? = nil,
         onWorkspaceBound: (@Sendable (WorkspaceBindingEvent) async -> Void)? = nil,
@@ -498,6 +501,7 @@ public struct AgentPolicyContext: Sendable {
             workspaceApprovalHandler, onWorkspaceBound, permissions, onVaultUsed
         )
         self.excludedToolNames = excludedToolNames
+        self.isUnattended = isUnattended
     }
 
     func forSocket(allowWorkspaceTools: Bool, excluding excluded: Set<String>) -> Self {
@@ -973,10 +977,10 @@ public enum AgentToolCatalog {
         ]
     }()
     public static let workspaceToolNames: Set<String> = Set(workspaceTools.map(\.name))
-    public static let orchestrationToolNames: Set<String> = [
+    public static let delegationToolNames: Set<String> = [
         "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
-        "thread", "watch", "schedule_task",
     ]
+    public static let orchestrationToolNames = delegationToolNames.union(["thread", "watch", "schedule_task"])
     /// Internal self-inspection and self-healing tools. Only Ohm's own Ask harnesses get them, never external MCP clients.
     public static let selfHealToolNames: Set<String> = ["ohm_diagnose", "ohm_repair"]
     public static let eagerToolOrder: [String] = [
@@ -995,6 +999,11 @@ public enum AgentToolCatalog {
         .subtracting(orchestrationToolNames)
         .subtracting(selfHealToolNames)
         .subtracting([askQuestionToolName, visualsGuideToolName])
+    /// What an agent outside Ohm gets. That of an `ohm exec` run has a chat to delegate from, which the app makes once it
+    /// does, but nothing could wake it later.
+    public static func mcpToolNames(for run: MCPAgentRun?) -> Set<String> {
+        run == nil ? mcpToolNames : mcpToolNames.union(delegationToolNames)
+    }
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {
@@ -2449,13 +2458,8 @@ public actor AgentToolDispatcher {
     }
 
     private func taskSchedule(_ args: [String: Any], existing: OhmTaskSchedule? = nil) async throws -> OhmTaskSchedule {
-        let webhook =
-            Self.str("scheduleType", args) == "webhook" || (args["scheduleType"] == nil && existing?.webhook != nil)
-        guard webhook else {
-            if let existing, args["scheduleType"] == nil { return existing }
-            return try Self.parseTaskSchedule(args)
-        }
-        var hook = existing?.webhook ?? OhmWebhookSchedule()
+        let schedule = try Self.parseTaskSchedule(args, existing: existing)
+        guard var hook = schedule.webhook else { return schedule }
         let options = try Self.jsonDecoder.decode(
             WebhookArguments.self, from: JSONSerialization.data(withJSONObject: args))
         if let sign = options.signature {
@@ -2547,18 +2551,11 @@ public actor AgentToolDispatcher {
             try await authorizeSchedule(
                 title: title, prompt: prompt, verb: "Create", schedule: schedule, command: command,
                 workspace: workspace, context: context)
-            return await reply(
-                try store.create(
-                    title: title, prompt: prompt, schedule: schedule,
-                    enabled: Self.flag("enabled", args, true), boundThreadID: threadID, ownerThreadID: threadID,
-                    ownerSpaceID: spaceID,
-                    freshSession: Self.flag("freshSession", args, true), sendMode: sendMode,
-                    providerID: modelChoice.providerID, modelID: modelChoice.modelID, effortID: modelChoice.effortID,
-                    gateCommand: command,
-                    gateTimeoutSeconds: Self.int("gateTimeoutSeconds", args) ?? 30,
-                    skipIfBusy: Self.flag("skipIfBusy", args),
-                    notifyOnlyIfActionNeeded: Self.flag("notifyOnlyIfActionNeeded", args),
-                    workspacePath: workspace))
+            var task = OhmScheduledTask(
+                title: title, prompt: prompt, schedule: schedule, boundThreadID: threadID, ownerThreadID: threadID,
+                ownerSpaceID: spaceID, sendMode: sendMode)
+            task.change(by: args, schedule: schedule, workspace: workspace, model: modelChoice)
+            return await reply(try store.create(task))
         }
         let id = try Self.uuid("id", args)
         guard let existing = tasks.first(where: { $0.id == id }) else {
@@ -2583,19 +2580,7 @@ public actor AgentToolDispatcher {
             return await reply(
                 try store.update(id: id, ownerThreadID: owner, ownerSpaceID: space) { task in
                     guard task == existing else { throw Self.blocked("Task changed during approval. Review it again.") }
-                    task.title = title
-                    task.prompt = prompt
-                    task.schedule = schedule
-                    task.gateCommand = command
-                    task.workspacePath = workspace
-                    task.providerID = modelChoice.providerID
-                    task.modelID = modelChoice.modelID
-                    task.effortID = modelChoice.effortID
-                    if let timeout = Self.int("gateTimeoutSeconds", args) { task.gateTimeoutSeconds = timeout }
-                    if let busy = args["skipIfBusy"] as? Bool { task.skipIfBusy = busy }
-                    if let quiet = args["notifyOnlyIfActionNeeded"] as? Bool { task.notifyOnlyIfActionNeeded = quiet }
-                    if let enabled = args["enabled"] as? Bool { task.enabled = enabled }
-                    if let fresh = args["freshSession"] as? Bool { task.freshSession = fresh }
+                    task.change(by: args, schedule: schedule, workspace: workspace, model: modelChoice)
                     if let sendMode { task.sendMode = sendMode }
                 })
         case "pause": return await reply(try store.pause(id: id, ownerThreadID: owner, ownerSpaceID: space))
@@ -2609,7 +2594,11 @@ public actor AgentToolDispatcher {
         default: throw Self.invalid("Unknown schedule_task action '\(action)'")
         }
     }
-    private static func parseTaskSchedule(_ args: [String: Any]) throws -> OhmTaskSchedule {
+    /// The schedule `args` give a task, which goes on with the `existing` one where they give none.
+    public static func parseTaskSchedule(
+        _ args: [String: Any], existing: OhmTaskSchedule? = nil
+    ) throws -> OhmTaskSchedule {
+        if let existing, args["scheduleType"] == nil { return existing }
         switch try string("scheduleType", in: args) {
         case "interval":
             guard let seconds = int("everySeconds", args) else {
@@ -2626,6 +2615,7 @@ public actor AgentToolDispatcher {
                 throw Self.invalid("runAt must be ISO-8601")
             }
             return .once(runAt: date)
+        case "webhook": return .webhook(existing?.webhook ?? .init())
         default: throw Self.invalid("scheduleType must be interval, fixed_time, once or webhook")
         }
     }
@@ -4756,29 +4746,25 @@ public actor AgentToolDispatcher {
         let host = try requireOrchestrationHost(context: context)
         let callerDial = await context.currentPermissions().mode
         let sharedContext = Self.trimmed(Self.str("context", args))
-        let defaultTarget = (args["target"] as? [String: Any]).map(Self.orchestrationTarget)
-        let defaultIsolation =
-            (Self.str("isolation", args)).flatMap(AgentDelegationIsolation.init(rawValue:)) ?? .shared
-        let defaultMode = Self.str("mode", args).flatMap(AgentDelegationMode.init(rawValue:)) ?? .async
-        let timeoutMs = Self.int("timeoutMs", args)
-        func combined(_ task: String) -> String {
-            sharedContext.isEmpty ? task : "\(sharedContext)\n\nTask:\n\(task)"
+        /// What `item` asks for, where the call itself says what it leaves out.
+        func request(_ item: [String: Any]) throws -> AgentDelegateTaskRequest {
+            let task = try Self.req("task", item)
+            let target = item["target"] as? [String: Any] ?? args["target"] as? [String: Any]
+            return AgentDelegateTaskRequest(
+                task: sharedContext.isEmpty ? task : "\(sharedContext)\n\nTask:\n\(task)",
+                target: target.map(Self.orchestrationTarget), title: Self.str("title", item),
+                role: Self.str("role", item) ?? Self.str("role", args),
+                isolation: [item, args].lazy.compactMap { Self.str("isolation", $0) }
+                    .compactMap(AgentDelegationIsolation.init(rawValue:)).first ?? .shared,
+                mode: Self.str("mode", args).flatMap(AgentDelegationMode.init(rawValue:)) ?? .async,
+                timeoutMs: Self.int("timeoutMs", args), callerTrustDial: callerDial)
         }
         if let rawTasks = args["tasks"] as? [[String: Any]] {
             guard !rawTasks.isEmpty else { throw Self.invalid("delegate_task 'tasks' must not be empty.") }
             guard rawTasks.count <= AgentDelegationLimits.maxActiveSubagents else {
                 throw AgentDelegationError.tooManyActive(max: AgentDelegationLimits.maxActiveSubagents)
             }
-            let requests = try rawTasks.map { item -> AgentDelegateTaskRequest in
-                let text = try Self.req("task", item)
-                return AgentDelegateTaskRequest(
-                    task: combined(text),
-                    target: (item["target"] as? [String: Any]).map(Self.orchestrationTarget) ?? defaultTarget,
-                    title: Self.str("title", item), role: Self.str("role", item) ?? Self.str("role", args),
-                    isolation: (Self.str("isolation", item)).flatMap(AgentDelegationIsolation.init(rawValue:))
-                        ?? defaultIsolation,
-                    mode: defaultMode, timeoutMs: timeoutMs, callerTrustDial: callerDial)
-            }
+            let requests = try rawTasks.map(request)
             var results: [Result<AgentDelegatedTaskStatus, any Error>?] = Array(repeating: nil, count: requests.count)
             await withTaskGroup(of: (Int, Result<AgentDelegatedTaskStatus, any Error>).self) { group in
                 for (index, req) in requests.enumerated() {
@@ -4802,13 +4788,7 @@ public actor AgentToolDispatcher {
             }
             return "{\"tasks\":[\(outcomes.joined(separator: ","))]}"
         }
-        let req = AgentDelegateTaskRequest(
-            task: combined(try Self.req("task", args)),
-            target: defaultTarget,
-            title: Self.str("title", args), role: Self.str("role", args),
-            isolation: defaultIsolation, mode: defaultMode, timeoutMs: timeoutMs,
-            callerTrustDial: callerDial)
-        return try encodeCodable(try await host.delegateTask(req))
+        return try encodeCodable(try await host.delegateTask(request(args)))
     }
     private func enforceTrustDial(toolName: String, mode: TrustDialMode, args: [String: Any] = [:]) throws {
         guard mode == .look, !Self.isAllowedInLookMode(toolName: toolName, args: args) else { return }

@@ -31,6 +31,9 @@ public struct OhmSocketClient: Sendable {
     public var socketIsExplicit: Bool
     public var keyFileURL: URL?
     public var spaceID: UUID?
+    public var run: MCPAgentRun?
+    /// Whether a tool may take as long as the person takes to answer.
+    public var waitsForPerson = true
 
     public init(
         target: OhmLiveTarget = OhmLiveTarget(), timeoutSeconds: Int = 3_700,
@@ -44,6 +47,7 @@ public struct OhmSocketClient: Sendable {
         (nonce, self.timeoutSeconds, spaceID) = (
             target.nonce ?? envNonce, timeoutSeconds, target.spaceID
         )
+        run = target.run
         keyFileURL =
             (nonce ?? "").isEmpty
             ? URL(fileURLWithPath: resolved).deletingLastPathComponent().appendingPathComponent("mcp.key") : nil
@@ -125,10 +129,10 @@ public struct OhmSocketClient: Sendable {
         if let nonce = resolvedNonce() {
             try OhmMCPStdioBridge.authenticate(
                 fd: fd, id: 0, nonce: nonce, clientName: MCPClientIdentity.commandName, clientVersion: nil,
-                clientPID: Int(getpid()), spaceID: spaceID, rejectedError: .rejectedSessionKey)
+                clientPID: Int(getpid()), spaceID: spaceID, run: run, rejectedError: .rejectedSessionKey)
         }
         // Tool calls may wait on the person; closing Ohm drops the socket.
-        if method == "tools/call" { OhmMCPStdioBridge.setReceiveTimeout(fd: fd, seconds: 0) }
+        if method == "tools/call", waitsForPerson { OhmMCPStdioBridge.setReceiveTimeout(fd: fd, seconds: 0) }
         let body = try JSONSerialization.data(
             withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
         let frame = MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: false)
@@ -154,6 +158,7 @@ public enum OhmMCPStdioBridge {
         public var launchTimeoutSeconds: TimeInterval
         public var authTimeoutSeconds: Int
         public var spaceID: UUID?
+        public var run: MCPAgentRun?
 
         public init(
             socketPath: String = OhmUnixMCPServer.defaultSocketURL.path, socketIsExplicit: Bool? = nil,
@@ -173,8 +178,8 @@ public enum OhmMCPStdioBridge {
             self.init(
                 socketPath: client.socketPath, socketIsExplicit: client.socketIsExplicit, nonce: client.nonce,
                 keyFileURL: client.keyFileURL,
-                launchApp: client.socketIsExplicit ? nil : OhmMCPStdioBridge.backgroundLauncher)
-            spaceID = client.spaceID
+                launchApp: client.socketIsExplicit ? nil : OhmMCPStdioBridge.launchOhmInBackground)
+            (spaceID, run) = (client.spaceID, client.run)
         }
     }
 
@@ -191,8 +196,6 @@ public enum OhmMCPStdioBridge {
         session.finish()
         return 0
     }
-
-    static let backgroundLauncher: @Sendable () -> Bool = { launchOhmInBackground() }
 
     /// `open -g -b app.ohm.mac`: starts Ohm without stealing focus.
     public static func launchOhmInBackground() -> Bool {
@@ -292,12 +295,13 @@ public enum OhmMCPStdioBridge {
 
     fileprivate static func authenticate(
         fd: Int32, id: Any, nonce: String, clientName: String?, clientVersion: String?, clientPID: Int,
-        spaceID: UUID?, rejectedError: OhmSocketClientError
+        spaceID: UUID?, run: MCPAgentRun?, rejectedError: OhmSocketClientError
     ) throws {
         var params: [String: Any] = ["nonce": nonce, "clientPID": clientPID]
         if let clientName { params["clientName"] = clientName }
         if let clientVersion { params["clientVersion"] = clientVersion }
         if let spaceID { params["spaceID"] = spaceID.uuidString }
+        if let run { params["run"] = run.argument }
         guard
             let body = try? JSONSerialization.data(withJSONObject: [
                 "jsonrpc": "2.0", "id": id, "method": "ohm_auth", "params": params,
@@ -397,7 +401,7 @@ private final class StdioSession {
             if (try? ensureConnection(launching: false)) != nil {
                 forward(frame, id: id, method: method)
             } else {
-                ok(OhmMCPProtocol.toolsListResult())
+                ok(OhmMCPProtocol.toolsListResult(named: AgentToolCatalog.mcpToolNames(for: options.run)))
             }
         case "resources/list": ok(OhmMCPProtocol.resourcesListResult())
         case "resources/templates/list": ok(OhmMCPProtocol.resourceTemplatesListResult())
@@ -519,7 +523,8 @@ private final class StdioSession {
         try OhmMCPStdioBridge.authenticate(
             fd: fd, id: "__ohm_auth__", nonce: nonce,
             clientName: clientName ?? MCPClientIdentity.detectAncestorClientName(), clientVersion: clientVersion,
-            clientPID: Int(getppid()), spaceID: options.spaceID, rejectedError: rejected)
+            clientPID: Int(getppid()), spaceID: options.spaceID, run: options.run,
+            rejectedError: rejected)
     }
 
     /// Relays Ohm's replies to stdout; when Ohm hangs up, every request still waiting gets an error reply.

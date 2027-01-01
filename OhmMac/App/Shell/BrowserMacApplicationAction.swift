@@ -28,7 +28,7 @@ struct BrowserMacApplicationAction: Hashable {
         isEnabled: { $0.commandLine?.isListening == true },
         perform: {
             guard let agents = $0.commandLine else { return }
-            if agents.isStopped { agents.letAgentsContinue() } else { agents.stopAgents() }
+            if agents.isStopped { agents.letAgentsContinue() } else { Task { await agents.stopAgents() } }
         })
 
     // MARK: - Variables

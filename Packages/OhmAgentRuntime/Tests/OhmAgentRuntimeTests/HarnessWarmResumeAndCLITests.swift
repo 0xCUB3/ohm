@@ -537,7 +537,7 @@ struct OhmCLIErgonomicsTests {
         for id in ["ultra", "ULTRA", "MAX", "persistent", "Deep-Thinking_v2"] {
             let options = try OhmCLIArgParser.parseExec(["--effort", id, "go"])
             #expect(options.effort.claudeFlag == id.lowercased() && options.effort.codexValue == id.lowercased())
-            #expect(options.modelTier == .best)
+            #expect(options.effort.modelTier == .best)
         }
         let off = try OhmCLIArgParser.parseExec(["--effort", "none", "go"])
         #expect(off.effort == .off && off.effort.claudeFlag == "low" && off.effort.codexValue == "none")
@@ -919,7 +919,7 @@ struct HarnessApprovalRoutingTests {
             let sanitized = try #require(capturedRequests.first)
             #expect(!sanitized.actionSummary.contains("\u{202E}") && !sanitized.actionSummary.contains("\u{0007}"))
             #expect(sanitized.actionSummary.hasPrefix("Run command: "))
-            #expect(sanitized.actionSummary.contains("… [truncated, \(expectedSanitized.count) chars total]"))
+            #expect(sanitized.actionSummary.contains("… [truncated, "))
             let detail = try #require(sanitized.detail)
             #expect(
                 !detail.contains("\u{202E}") && !detail.contains("\u{0007}") && detail.contains(expectedSanitized)

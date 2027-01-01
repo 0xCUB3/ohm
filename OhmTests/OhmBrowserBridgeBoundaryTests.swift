@@ -1270,7 +1270,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             let script = Task { await ohm("browser_repl", ["code": "\(open) await sleep(15000); \(open)"]) }
             try await waitUntil("the script's first tab") { space.tabs.models.count > before.count }
 
-            host.stopAgents()
+            await host.stopAgents()
             XCTAssertTrue(host.isStopped)
             let ended = await script.value
             XCTAssertTrue(ended.contains("stopped"), ended)
@@ -1287,6 +1287,38 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             let again = await ohm("browser_tabs")
             XCTAssertFalse(again.contains("stopped"), again)
         }
+    }
+
+    /// Stopping the agents takes back at once all that an `ohm exec` run was allowed, and every task it gave.
+    func testStoppingCommandLineAgentsEndsTheirRuns() async throws {
+        let app = try BrowserMacApplication()
+        let (host, socket) = try await commandLine(of: app)
+        defer { host.stop() }
+        let run = MCPAgentRun(
+            title: "Run", providerID: "codex", effortID: nil,
+            request: HarnessRequest(prompt: "", policyContext: AgentPolicyContext(trustDialMode: .ask)))
+        let connection = try XCTUnwrap(OhmMCPStdioBridge.connectUnixSocket(path: socket.path))
+        defer { close(connection) }
+        let key = try XCTUnwrap(
+            OhmUnixMCPServer.readPersistentKey(at: socket.deletingLastPathComponent().appending(path: "mcp.key")))
+        _ = try await rpc(connection, "ohm_auth", ["nonce": key, "clientName": "codex", "run": run.argument])
+        _ = try await rpc(connection, "tools/call", ["name": "orchestrator_capabilities", "arguments": [:]])
+
+        let ask = app.ohm.activate().ask
+        ask.orchestration.runs[run.id] = AskRunGrant(skillFolders: [])
+        var chat = BrowserAskThread(id: run.id, title: run.title)
+        let child = BrowserAskThread(id: UUID(), title: "Task")
+        chat.delegatedTasks = [
+            DelegatedTask(
+                id: UUID(), childThreadID: child.id, parentTurnID: run.id, title: "Task", providerID: nil, modelID: nil,
+                hostDeviceID: nil, macName: nil, worktreePath: nil)
+        ]
+        ask.threads = [chat, child]
+        ask.update(child.id) { $0.parentThreadID = run.id }
+
+        await host.stopAgents()
+        XCTAssertTrue(ask.orchestration.runs.isEmpty)
+        XCTAssertEqual(ask.thread(run.id)?.delegatedTasks.map(\.isOpen), [false])
     }
 
     // MARK: - Actions - Memory
