@@ -82,8 +82,11 @@ struct OrbitMobileAskConversation: View {
         Group {
             if model.browser.isPrivateBrowsing {
                 ContentUnavailableView(
-                    "Agents Unavailable", systemImage: "hand.raised",
-                    description: Text("Agents aren’t available in Private Browsing."))
+                    AgentTerminology.shared.unavailable, systemImage: "hand.raised",
+                    description: Text(
+                        AgentTerminology.shared.clankerMode
+                            ? "Clankers aren’t available in Private Browsing."
+                            : "Agents aren’t available in Private Browsing."))
             } else if let intelligence = ohm?.intelligence, model.pairedMacs.isEmpty, !model.canAskLocally {
                 OrbitMobileAskPairingPrompt(deviceLink: intelligence.deviceLink)
             } else if let ask, let chatID, let meta = ask.threadMetadata(chatID) {
@@ -103,7 +106,7 @@ struct OrbitMobileAskConversation: View {
                 } else if meta.isCold {
                     if ask.hasHydrationFailure(chatID), !isHydrating {
                         ContentUnavailableView {
-                            Label("Agents Unavailable", systemImage: "exclamationmark.bubble")
+                            Label(AgentTerminology.shared.unavailable, systemImage: "exclamationmark.bubble")
                         } description: {
                             Text("Couldn’t open this chat. Try again.")
                         } actions: {
@@ -194,7 +197,7 @@ struct OrbitMobileAskConversation: View {
             OrbitQuietProgressRing(size: 20)
         case .failed:
             ContentUnavailableView {
-                Label("Agents Unavailable", systemImage: "exclamationmark.bubble")
+                Label(AgentTerminology.shared.unavailable, systemImage: "exclamationmark.bubble")
             } description: {
                 Text("Couldn’t open this chat. Check your Mac and try again.")
             } actions: {
@@ -500,7 +503,9 @@ private struct OrbitMobileAskPairingPrompt: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label("Connect a Mac for Agents", systemImage: "desktopcomputer")
+            Label(
+                AgentTerminology.shared.clankerMode ? "Connect a Mac for Clankers" : "Connect a Mac for Agents",
+                systemImage: "desktopcomputer")
         } description: {
             Text("Ask about pages and projects with a Mac running Ohm.")
         } actions: {

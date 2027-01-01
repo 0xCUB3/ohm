@@ -133,13 +133,13 @@ extension AskSessionStore {
         var needsApproval: Bool { state == .needsInput }
         var status: String { state.id }
 
-        var displayTitle: String {
+        @MainActor var displayTitle: String {
             let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmedTitle.isEmpty ? String(localized: "Subagent") : trimmedTitle
+            return trimmedTitle.isEmpty ? AgentTerminology.shared.subagent : trimmedTitle
         }
 
         /// The same child as a step of its parent's turn tells of it, so both show one row.
-        var delegated: BrowserAskStep.DelegatedSummary {
+        @MainActor var delegated: BrowserAskStep.DelegatedSummary {
             BrowserAskStep.DelegatedSummary(
                 taskID: taskID ?? childThreadID, childThreadID: childThreadID, providerID: providerID,
                 title: displayTitle, summary: summary, status: state.id, macName: macName)

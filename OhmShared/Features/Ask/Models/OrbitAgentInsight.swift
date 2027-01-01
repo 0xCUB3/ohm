@@ -12,6 +12,7 @@ struct OrbitAgentInsight {
 
     // MARK: - Variables
 
+    private let clankerMode: Bool
     var text: String
     /// The tool at work. A chat without one shows the mark of its state.
     var symbol: String?
@@ -22,13 +23,17 @@ struct OrbitAgentInsight {
 
     // MARK: - Initializers
 
-    init(of thread: BrowserAskThread, state: BrowserAskLifecycleState, agentCount: Int = 0, job: String? = nil) {
+    init(
+        of thread: BrowserAskThread, state: BrowserAskLifecycleState, agentCount: Int = 0, job: String? = nil,
+        clankerMode: Bool = false
+    ) {
+        self.clankerMode = clankerMode
         text = Self.shorteningAddresses(in: thread.shortLiveSummary)
         if let approval = thread.pendingApproval {
             text = Self.request(approval)
         } else if state == .needsInput {
             if !thread.hasPendingPrompt, thread.leftToPerson == nil {
-                text = String(localized: "Subagent needs approval")
+                text = AgentTerminology.approval(1, clankerMode: clankerMode)
             }
         } else if state == .waiting {
             wait(on: agentCount, job: job)
@@ -66,9 +71,7 @@ struct OrbitAgentInsight {
         isAction = true
         if agentCount > 0 {
             symbol = "arrow.triangle.branch"
-            text =
-                agentCount == 1
-                ? String(localized: "Waiting on 1 subagent") : String(localized: "Waiting on \(agentCount) subagents")
+            text = AgentTerminology.waiting(on: agentCount, clankerMode: clankerMode)
         } else if let job {
             symbol = "terminal"
             let name = job.contains(/\s-|[|&;<>\/]/) ? Self.command(job) ?? job : job
@@ -135,7 +138,9 @@ struct OrbitAgentInsight {
     ) -> String {
         if item.needsApproval { return String(localized: "Needs approval") }
         guard let child else { return plain(item.summary) ?? item.state.title }
-        return Self(of: child, state: ask.effectiveLifecycleState(of: child)).text
+        return Self(
+            of: child, state: ask.effectiveLifecycleState(of: child), clankerMode: AgentTerminology.shared.clankerMode
+        ).text
     }
 
     // MARK: - Actions - Words

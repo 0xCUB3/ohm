@@ -14,7 +14,9 @@ struct OrbitAgentActivity: View {
     // MARK: - Body
 
     var body: some View {
-        let insight = OrbitAgentInsight(of: thread, state: state, agentCount: agentCount, job: job)
+        let insight = OrbitAgentInsight(
+            of: thread, state: state, agentCount: agentCount, job: job, clankerMode: AgentTerminology.shared.clankerMode
+        )
         let detail = insight.isAction ? place ?? insight.step.map { String(localized: "Step \($0)") } : nil
         HStack(spacing: 5) {
             if let symbol = insight.symbol {

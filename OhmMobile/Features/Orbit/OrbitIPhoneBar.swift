@@ -684,7 +684,7 @@ private struct OrbitIPhoneAddressControls: ViewModifier {
             )
             .accessibilityActions {
                 if canAsk {
-                    Button("Switch to Agents") {
+                    Button(AgentTerminology.shared.switchToAgents) {
                         hapticCount += 1
                         model.showAgents()
                     }

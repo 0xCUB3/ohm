@@ -476,7 +476,7 @@ struct BrowserLocationLabel {
             if isLocked {
                 String(localized: "Locked")
             } else if isAsk {
-                String(localized: "Agents")
+                AgentTerminology.shared.title
             } else if location.isEmpty {
                 if inTab, let view = tab?.nativeView, tab?.surface != .startPage {
                     String(localized: view.title)

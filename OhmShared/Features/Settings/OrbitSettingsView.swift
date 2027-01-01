@@ -4,6 +4,7 @@ import SwiftUI
 extension EnvironmentValues {
     @Entry var filterListUpdater: BrowserFilterListUpdater?
     #if os(macOS)
+        @Entry var revealsClankerMode = false
         @Entry var ohmDiagnostics: OhmMacDiagnosticsService?
         @Entry var cloudSyncController: BrowserCloudSyncController?
     #endif
@@ -44,10 +45,10 @@ struct OrbitSettingsView: View {
         #endif
 
         var id: String { rawValue }
-        var title: String { metadata.title }
-        var symbol: String { metadata.symbol }
+        @MainActor var title: String { metadata.title }
+        @MainActor var symbol: String { metadata.symbol }
 
-        private var metadata: (title: String, symbol: String) {
+        @MainActor private var metadata: (title: String, symbol: String) {
             switch self {
             case .general: (String(localized: "General"), "gearshape")
             case .passwords: (String(localized: "Passwords"), "key")
@@ -63,9 +64,9 @@ struct OrbitSettingsView: View {
                 case .advanced: (String(localized: "Advanced"), "gearshape.2")
                 case .health: (String(localized: "Health"), "stethoscope")
                 case .featureFlags: (String(localized: "Feature Flags"), "flag.2.crossed")
-                case .aiAndMemory: (String(localized: "Agents"), "bubble.left.and.text.bubble.right")
+                case .aiAndMemory: (AgentTerminology.shared.title, "bubble.left.and.text.bubble.right")
             #else
-                case .aiAndMemory: (String(localized: "Agents"), "cpu")
+                case .aiAndMemory: (AgentTerminology.shared.title, "cpu")
             #endif
             }
         }
@@ -114,7 +115,7 @@ struct OrbitSettingsView: View {
                 let showsAI = showsAI ?? OhmAIFeatures.shared.isEnabled
                 let secondaryGroup: SidebarGroup =
                     showsAI
-                    ? .init(id: "agents", title: String(localized: "Agents"), items: [.aiAndMemory, .devices])
+                    ? .init(id: "agents", title: AgentTerminology.shared.title, items: [.aiAndMemory, .devices])
                     : .init(id: "devices", title: String(localized: "Devices"), items: [.devices])
                 return [
                     .init(
@@ -165,6 +166,7 @@ struct OrbitSettingsView: View {
                 }
             }
 
+            @MainActor
             func matchesSearch(_ normalizedQuery: String, groupTitle: String) -> Bool {
                 normalizedQuery.isEmpty || title.lowercased().contains(normalizedQuery)
                     || groupTitle.lowercased().contains(normalizedQuery)

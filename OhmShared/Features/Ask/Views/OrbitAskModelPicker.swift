@@ -129,7 +129,8 @@ struct OrbitAskModelPicker: View {
                     VStack(spacing: 0) {
                         Divider().padding(.horizontal, 8)
                         OrbitFlyoutRailTile(
-                            title: String(localized: "Agents Settings…"),
+                            title: AgentTerminology.shared.clankerMode
+                                ? String(localized: "Clankers Settings…") : String(localized: "Agents Settings…"),
                             isSelected: false,
                             action: {
                                 close()
