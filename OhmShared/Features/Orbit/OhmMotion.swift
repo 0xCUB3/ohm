@@ -12,6 +12,9 @@ enum OhmMotion {
     static let tabs = Animation.spring(response: 0.28, dampingFraction: 0.88)
     /// Sidebars, drawers, bottom bars, find bars, and inline notices.
     static let chrome = Animation.spring(response: 0.30, dampingFraction: 0.90)
+    /// What makes room for a pane that AppKit slides, which has no spring: the two meet at every moment of it.
+    static let pane = Animation.easeInOut(duration: paneDuration)
+    static let paneDuration: TimeInterval = 0.25
     /// Tab Overview zoom, palette morphs, and expandable preview cards.
     static let morph = Animation.spring(response: 0.34, dampingFraction: 0.88)
     /// Pointer hover fades and subtle image reveals.

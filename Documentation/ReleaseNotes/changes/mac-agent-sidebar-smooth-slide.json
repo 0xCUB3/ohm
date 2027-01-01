@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-agent-sidebar-smooth-slide",
+      "category": "fixed",
+      "message": "The Agents sidebar opens and closes smoothly, and your tabs glide along with it, even beside a busy page and with a long chat.",
+      "platforms": ["mac"]
+    }
+  ]
+}

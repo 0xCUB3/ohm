@@ -7,7 +7,7 @@ import XCTest
 final class BrowserToolbarArrangementTests: XCTestCase {
     private let space = NSToolbarItem.Identifier.space.rawValue
     private let flexible = NSToolbarItem.Identifier.flexibleSpace.rawValue
-    private let divider = NSToolbarItem.Identifier.inspectorTrackingSeparator.rawValue
+    private let divider = BrowserToolbarArrangement.askDivider
 
     private func arrangement(order: [String]?, hidden: [String]? = [], version: Int = 0) throws -> (
         BrowserToolbarArrangement, UserDefaults
@@ -98,9 +98,8 @@ final class BrowserToolbarArrangementTests: XCTestCase {
             ["location", "share"],
         ] {
             for shown in [
-                BrowserToolbarArrangement.dividing(order, besideAsk: false, showingAskItems: false),
-                BrowserToolbarArrangement.dividing(order, besideAsk: true, showingAskItems: false),
-                BrowserToolbarArrangement.dividing(order, besideAsk: true, showingAskItems: true),
+                BrowserToolbarArrangement.dividing(order, besideAsk: false),
+                BrowserToolbarArrangement.dividing(order, besideAsk: true),
             ] {
                 XCTAssertEqual(BrowserToolbarArrangement.items(in: shown, keeping: order), order)
                 let without = shown.filter { $0 != "share" }
@@ -111,12 +110,11 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         // The pill that opens Ask keeps its place: at the far end where it is last, else among the others. It opens Ask
         // in a tab too, so that button only shows without it there.
         XCTAssertEqual(
-            BrowserToolbarArrangement.dividing(
-                ["location", "newTab", space, "ask"], besideAsk: true, showingAskItems: true),
+            BrowserToolbarArrangement.dividing(["location", "newTab", space, "ask"], besideAsk: true),
             ["location", "newTab", divider]
                 + ask.filter { $0 != "ask.expand" } + [flexible, "ask"])
         XCTAssertEqual(
-            BrowserToolbarArrangement.dividing(["location", "ask", "newTab"], besideAsk: true, showingAskItems: true),
+            BrowserToolbarArrangement.dividing(["location", "ask", "newTab"], besideAsk: true),
             ["location", "ask", "newTab", divider] + ask)
     }
 
@@ -144,6 +142,25 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         for window in [first, second] { XCTAssertEqual(window.names, changed) }
         XCTAssertEqual(defaults.stringArray(forKey: "ohm.toolbar.order"), changed)
         XCTAssertEqual(defaults.stringArray(forKey: "ohm.toolbar.hiddenItems"), (hidden + ["share"]).sorted())
+    }
+
+    /// The toolbar takes its place for Ask as the sidebar starts to slide. None of that is the person's doing, and it
+    /// goes back where the sidebar never gets there.
+    func testASlideOfAskLeavesTheArrangementAlone() async throws {
+        let order = ["history", flexible, "location", flexible, "share", space, "ask"]
+        let hidden = ["activity", "askTab", "blocking", "downloads", "newTab", "spaces"]
+        let (kept, defaults) = try arrangement(order: order, hidden: hidden)
+        let window = try openWindow(following: kept)
+        try await settle()
+        let toolbar = try XCTUnwrap(window.window.toolbar)
+
+        window.toolbar.askSlides(to: 380)
+        XCTAssertEqual(
+            toolbar.itemIdentifiers.map(\.rawValue), BrowserToolbarArrangement.dividing(order, besideAsk: true))
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(toolbar.itemIdentifiers.map(\.rawValue), order)
+        XCTAssertEqual(defaults.stringArray(forKey: "ohm.toolbar.order"), order)
+        XCTAssertEqual(defaults.stringArray(forKey: "ohm.toolbar.hiddenItems"), hidden)
     }
 
     func testANewInstallWritesNothing() async throws {

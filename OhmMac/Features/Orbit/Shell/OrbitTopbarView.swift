@@ -40,6 +40,8 @@ struct OrbitTopbarView: View {
     var editor: OrbitCommandPaletteOverlay?
     /// Where the page is in the window, for a strip in the toolbar to center on.
     var page: ClosedRange<CGFloat> = 0...0
+    /// Whether the strip already has the room it ends up with beside a pane that slides. Its tabs glide there with it.
+    var isSliding = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.browserMacWindows) private var windows
@@ -100,6 +102,10 @@ struct OrbitTopbarView: View {
                 .frame(width: compact ? nil : proxy.size.width, height: compact ? nil : height)
                 .modifier(OrbitTabTrack(isShown: !compact))
                 .animation(motion, value: layout.strip.structuralIdentity(compact: compact, heldCount: heldCount))
+                .animation(
+                    isSliding ? OhmMotion.resolved(OhmMotion.pane, reduceMotion: reduceMotion) : nil,
+                    value: [proxy.size.width, page.lowerBound, page.upperBound]
+                )
                 .background { OrbitTabStripDrag.Anchor(drag: drag) }
                 .onDrop(of: [.json], delegate: OrbitTabStripDrop(drag: drag))
             }
