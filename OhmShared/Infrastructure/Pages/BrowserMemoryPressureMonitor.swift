@@ -3,10 +3,8 @@ import Foundation
 import OhmCore
 
 /// The app's one memory pressure source. Each squeeze first releases what
-/// every page owner keeps itself, and on critical pressure the decoded
-/// favicons, then tells the core once, which unloads the
-/// tab pages off screen longest, as many as the device gives back at that
-/// level, from what each page last told it about its media. Ohm's memory,
+/// each page host keeps, and on critical pressure the decoded favicons,
+/// then tells the core once to unload eligible background tabs. Ohm's memory,
 /// when the person has used it, closes its index and drops its caches too.
 @MainActor
 final class BrowserMemoryPressureMonitor {
@@ -89,7 +87,12 @@ final class BrowserMemoryPressureMonitor {
         }
         lastPressureAt = time
         guard coalescer.shouldHandle(level, at: time) else { return }
-        for owner in owners() { owner.relieveMemoryPressure(level) }
+        // Normal Mac windows share a host. Each owner already accounts for
+        // every window presenting that host's pages.
+        var relieved = Set<ObjectIdentifier>()
+        for owner in owners() where relieved.insert(ObjectIdentifier(owner.host)).inserted {
+            owner.relieveMemoryPressure(level)
+        }
         OrbitAskVisualPool.relieveMemoryPressureIfLoaded(level)
         if level == .critical {
             OrbitFaviconCache.relieveMemoryPressureIfLoaded()

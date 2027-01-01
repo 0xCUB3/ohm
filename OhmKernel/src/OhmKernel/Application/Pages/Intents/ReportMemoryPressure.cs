@@ -3,8 +3,8 @@ using OhmKernel.Application;
 namespace OhmKernel.Contracts;
 
 /// The system asks for memory back at `Level`. The core unloads pages nobody
-/// sees, off screen longest first, as many as the device's platform gives
-/// back at that level. A page a window shows, one running media (playing,
+/// sees, heavier engines first and oldest hidden page first within each,
+/// up to the platform's limit. A page a window shows, one running media (playing,
 /// capturing, or holding a Picture in Picture window, even paused), one
 /// whose tab keeps its page loaded or an agent uses, and a Quick Window's or
 /// Peek's page all stay.
@@ -20,7 +20,7 @@ public sealed record ReportMemoryPressure(MemoryPressureLevel Level) : PageInten
     /// it. Each page unloaded closes keeping its state, which its tab keeps.
     internal override void Apply(Pages pages, PageTurn turn) {
         pages.Stamp(pages.Clock.Now, turn.Issue);
-        var candidates = pages.ReleasableCandidates();
+        var candidates = pages.ReleasableCandidates(underPressure: true);
         foreach (var page in candidates.Take(pages.Device.Platform.ReleaseLimit(Level, candidates.Length)))
             pages.Unload(page, turn);
     }
