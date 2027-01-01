@@ -13,7 +13,6 @@ struct VersoRootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var privateBrowsing: MobilePrivateBrowsingSwitch
-    @State private var windowWidth: CGFloat = 0
     @State private var keyboardOverlap: CGFloat = 0
 
     /// WebKit returns the web view to the host it left. Keep that layout mounted across size class changes until the page
@@ -46,7 +45,7 @@ struct VersoRootView: View {
                 privateBrowsing: privateBrowsing)
             stage
             VersoFieldLayer(
-                model: model, isCompact: isCompact, windowWidth: windowWidth, keyboardOverlap: keyboardOverlap,
+                model: model, isCompact: isCompact, keyboardOverlap: keyboardOverlap,
                 privateBrowsing: privateBrowsing)
             VersoNotices(model: model)
         }
@@ -69,7 +68,7 @@ struct VersoRootView: View {
         .modifier(MobileBrowserRootLifecycleModifier(model: model))
         .modifier(
             VersoWindowObservers(
-                model: model, transientBrowsing: transientBrowsing, windowWidth: $windowWidth,
+                model: model, transientBrowsing: transientBrowsing,
                 keyboardOverlap: $keyboardOverlap))
     }
 
@@ -127,7 +126,6 @@ private struct VersoFieldLayer: View {
 
     let model: MobileBrowserRootModel
     let isCompact: Bool
-    let windowWidth: CGFloat
     let keyboardOverlap: CGFloat
     let privateBrowsing: MobilePrivateBrowsingSwitch
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -147,8 +145,8 @@ private struct VersoFieldLayer: View {
             }
             OrbitMobileAddressPresenter(isPresented: isComposing, returnsToBar: model.showsPage) { isOpen in
                 OrbitMobileAddressView(
-                    model: model, isOpen: isOpen, isCompact: isCompact, windowWidth: windowWidth,
-                    keyboardOverlap: keyboardOverlap, toggleLayout: isCompact ? nil : { model.toggleSidebar() },
+                    model: model, isOpen: isOpen, isCompact: isCompact,
+                    keyboardOverlap: keyboardOverlap,
                     togglePrivateBrowsing: privateBrowsing.toggle)
             }
             OrbitMobileNoticeToasts(
@@ -164,7 +162,6 @@ private struct VersoWindowObservers: ViewModifier {
 
     let model: MobileBrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
-    @Binding var windowWidth: CGFloat
     @Binding var keyboardOverlap: CGFloat
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.scenePhase) private var scenePhase
@@ -216,7 +213,6 @@ private struct VersoWindowObservers: ViewModifier {
             .onChange(of: transientBrowsing.peekRequests, initial: true) {
                 model.pages.retainPeekPages(for: transientBrowsing.peekRequests)
             }
-            .onGeometryChange(for: CGFloat.self, of: \.size.width) { windowWidth = $0 }
     }
 
     // MARK: - Actions - Keyboard

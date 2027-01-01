@@ -7,7 +7,6 @@ struct VersoSheets: ViewModifier {
     let model: MobileBrowserRootModel
     let dataDeleter: any BrowserSpaceDataDeleting
 
-    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(OhmMobileAccentColor.storageKey) private var accentColor = OhmMobileAccentColor.ohm
 
@@ -19,12 +18,8 @@ struct VersoSheets: ViewModifier {
     private var sheet: Binding<BrowserPresentation.Sheet?> {
         let shown = model.presentation.sheet
         return Binding(
-            get: { if case .sheet(let sheet)? = model.presentation.modal { sheet } else { nil } },
-            set: {
-                if $0 == nil, let shown, model.presentation.modal == .sheet(shown) {
-                    model.send(.dismissed(shown))
-                }
-            }
+            get: { model.presentation.sheet },
+            set: { if $0 == nil, let shown { model.send(.dismissed(shown)) } }
         )
     }
 
@@ -58,7 +53,7 @@ struct VersoSheets: ViewModifier {
 
     // MARK: - Actions - Live Session
 
-    private var ask: AskSessionStore? { ohm?.intelligence?.ask }
+    private var ask: AskSessionStore? { model.askStore }
 
     private var liveSession: Binding<AskLiveSession?> {
         let shownID: UUID? = if case .live(let id)? = model.presentation.modal { id } else { nil }
@@ -114,19 +109,17 @@ struct VersoSheets: ViewModifier {
                     browser: browser, pages: pages, assignment: BrowserSpaceRuntimeAssignment(space: space),
                     spaceAccess: spaceAccess)
             }
-        case .history:
+        case .history, .archive:
+            let history = sheet == .history
             OrbitMobileLibrarySheet(
-                title: "History", prompt: "Search History", notices: pages.notices,
-                isLocked: model.selectedSpaceIsLocked, dismiss: dismiss
-            ) {
-                OrbitMobileHistoryList(model: model, query: $0)
-            }
-        case .archive:
-            OrbitMobileLibrarySheet(
-                title: "Archive", prompt: "Search Archive", notices: pages.notices,
-                isLocked: model.selectedSpaceIsLocked, dismiss: dismiss
-            ) {
-                OrbitMobileArchiveList(model: model, query: $0)
+                title: history ? "History" : "Archive", prompt: history ? "Search History" : "Search Archive",
+                notices: pages.notices, isLocked: model.selectedSpaceIsLocked, dismiss: dismiss
+            ) { query in
+                if history {
+                    OrbitMobileHistoryList(model: model, query: query)
+                } else {
+                    OrbitMobileArchiveList(model: model, query: query)
+                }
             }
         case .adBlocker:
             OrbitMobileAdBlockerSheet(model: model, dismiss: dismiss)

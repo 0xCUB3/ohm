@@ -20,7 +20,7 @@ struct BrowserConversation: Equatable, Sendable {
 
     // MARK: - Variables
 
-    private(set) var place = AskPlace.new
+    private var place = AskPlace.new
     /// The chat that began on the new chat's page, which stays that page.
     private(set) var begunID: UUID?
     var pending: BrowserPresentation.Prompt?
