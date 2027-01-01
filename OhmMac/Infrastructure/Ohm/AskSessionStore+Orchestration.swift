@@ -611,13 +611,8 @@ extension AskSessionStore {
     func cancelDelegatedTask(taskID: UUID) throws -> AgentDelegatedTaskCancelResult {
         guard let (parentID, task) = delegatedTask(taskID) else { throw AgentDelegationError.taskNotFound(taskID) }
         try assertStoppable(task.childThreadID, by: parentID)
-        orchestration.resultImportTokens.removeValue(forKey: taskID)
-        orchestration.resultImportTasks.removeValue(forKey: taskID)?.cancel()
         // The agent knows, so nothing wakes it for this.
-        changeTask(taskID, in: parentID) {
-            $0.gitImportPending = false
-            $0.delivery.dispose()
-        }
+        discardDelegatedResult(taskID, in: parentID)
         var seen: Set<UUID> = []
         let stopped = stopDelegatedTasks(from: task.childThreadID, seen: &seen)
         return .init(
@@ -842,17 +837,16 @@ extension AskSessionStore {
         let expectedWorkspace = Self.nonEmpty(task.workspacePath)
         let bound = task.boundThreadID.flatMap { thread($0) }
         let hasTaskModel = task.providerID != nil || task.modelID != nil
+        func applySelection(to chat: inout BrowserAskThread) {
+            let provider = task.providerID ?? bound?.providerID
+            chat.providerID =
+                hasTaskModel ? provider ?? defaultSelection(for: bound?.hostDeviceID).providerID : provider
+            chat.modelID = hasTaskModel ? task.modelID : bound?.modelID
+            chat.effortID = hasTaskModel ? task.effortID : bound?.effortID
+        }
         guard task.freshSession else {
             guard let target = bound else { return false }
-            if hasTaskModel {
-                let resolvedProvider =
-                    task.providerID ?? target.providerID ?? defaultSelection(for: target.hostDeviceID).providerID
-                update(target.id, touch: false, content: false) {
-                    $0.providerID = resolvedProvider
-                    $0.modelID = task.modelID
-                    $0.effortID = task.effortID
-                }
-            }
+            if hasTaskModel { update(target.id, touch: false, content: false, applySelection) }
             let isMoving = if case .underway = moves[target.id] { true } else { false }
             if hasTaskModel, let updated = visibleThread(target.id),
                 let host = host(of: updated), host.isReachable, !hasLockedAttachedPage(for: updated.id),
@@ -876,13 +870,8 @@ extension AskSessionStore {
             in: spaceID, on: bound?.hostDeviceID, workspacePath: workspacePath,
             select: false, adoptsUnsavedComposer: false)
         if hasTaskModel || bound != nil {
-            let pid =
-                hasTaskModel
-                ? (task.providerID ?? bound?.providerID ?? defaultSelection(for: bound?.hostDeviceID).providerID)
-                : bound?.providerID
             update(fresh.id, touch: false, content: false) {
-                ($0.providerID, $0.modelID, $0.effortID) =
-                    hasTaskModel ? (pid, task.modelID, task.effortID) : (pid, bound?.modelID, bound?.effortID)
+                applySelection(to: &$0)
                 if let bound {
                     $0.delegatedTrustCeiling = bound.delegatedTrustCeiling
                     $0.isFolderAgents = bound.isFolderAgents
@@ -1033,15 +1022,27 @@ extension AskSessionStore {
     }
 }
 
-/// Thin `@MainActor`-forwarding adapter implementing `AgentOrchestrationHost`.
-private final class StoreOrchestrationHost: AgentOrchestrationHost, @unchecked Sendable {
+@MainActor
+private final class StoreOrchestrationHost: AgentOrchestrationHost {
     private weak var store: AskSessionStore?
     private let parentThreadID: UUID
     private let parentTurnID: UUID
     /// Makes the chat of a run outside Ohm, which no result can wake. Nil for one of Ohm's own chats.
     private let startChat: (@MainActor () async throws -> Void)?
     /// Tasks given at once share one chat, and one question to the person.
-    @MainActor private var starting: Task<Void, any Error>?
+    private var starting: Task<Void, any Error>?
+
+    var canDelegate: Bool {
+        guard let store, let parent = store.visibleThreadMetadata(parentThreadID) else { return false }
+        return parent.delegatedDepth < AgentDelegationLimits.maxDepth && !store.touchesPrivateSpace(parent)
+    }
+
+    private var activeStore: AskSessionStore {
+        get throws {
+            guard let store else { throw AgentDelegationError.unavailable }
+            return store
+        }
+    }
 
     init(
         store: AskSessionStore, parentThreadID: UUID, parentTurnID: UUID,
@@ -1053,7 +1054,7 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, @unchecked S
         self.startChat = startChat
     }
 
-    @MainActor private func prepareChat() async throws {
+    private func prepareChat() async throws {
         guard let startChat else { return }
         let start = starting ?? Task { try await startChat() }
         starting = start
@@ -1067,60 +1068,43 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, @unchecked S
         try Task.checkCancellation()
     }
 
-    @MainActor var canDelegate: Bool {
-        guard let store, let parent = store.visibleThreadMetadata(parentThreadID) else { return false }
-        return parent.delegatedDepth < AgentDelegationLimits.maxDepth && !store.touchesPrivateSpace(parent)
-    }
-
-    private func withStore<T: Sendable>(_ body: @MainActor @Sendable (AskSessionStore) throws -> T) async throws -> T {
-        try await MainActor.run {
-            guard let store else { throw AgentDelegationError.unavailable }
-            return try body(store)
-        }
-    }
-
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
-        return try await withStore { [parentThreadID] in
-            $0.orchestratorCapabilities(for: parentThreadID, search: search)
-        }
+        try activeStore.orchestratorCapabilities(for: parentThreadID, search: search)
     }
 
     func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
-        guard let store else { throw AgentDelegationError.unavailable }
+        let store = try activeStore
         try await prepareChat()
         return try await store.delegateTask(
             request, from: parentThreadID, turn: parentTurnID, wakesParent: startChat == nil)
     }
 
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
+        let store = try activeStore
         if startChat != nil {
-            guard let store else { throw AgentDelegationError.unavailable }
             if taskID == parentThreadID { return try await store.finishedRun(taskID) }
             await store.waitForDelegatedTask(taskID)
         }
-        return try await withStore { [parentThreadID] in
-            try $0.delegatedTaskStatus(taskID: taskID, readBy: parentThreadID)
-        }
+        return try store.delegatedTaskStatus(taskID: taskID, readBy: parentThreadID)
     }
 
     func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult {
-        try await withStore { try $0.cancelDelegatedTask(taskID: taskID) }
+        try activeStore.cancelDelegatedTask(taskID: taskID)
     }
 
     func threadList(_ request: AgentThreadListRequest) async throws -> AgentThreadListResult {
-        try await withStore { try $0.orchestratorThreadList(request) }
+        try activeStore.orchestratorThreadList(request)
     }
 
     func threadRead(threadID: UUID, maxTurns: Int?) async throws -> AgentThreadReadResult {
-        try await withStore { try $0.orchestratorThreadRead(threadID: threadID, maxTurns: maxTurns) }
+        try activeStore.orchestratorThreadRead(threadID: threadID, maxTurns: maxTurns)
     }
 
     func threadLaunch(_ request: AgentThreadLaunchRequest) async throws -> AgentThreadLaunchResult {
-        guard let store else { throw AgentDelegationError.unavailable }
-        return try await store.orchestratorThreadLaunch(request, from: parentThreadID)
+        try await activeStore.orchestratorThreadLaunch(request, from: parentThreadID)
     }
 
     func threadSend(_ request: AgentThreadSendRequest) async throws -> AgentThreadSendResult {
-        try await withStore { try $0.orchestratorThreadSend(request) }
+        try activeStore.orchestratorThreadSend(request)
     }
 }

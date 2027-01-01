@@ -15,15 +15,13 @@ public actor ACPHarness: WarmSessionHarness {
         let process: HarnessProcessIdentity
         let persistSession: Bool
         let hasOrchestrationTools: Bool
-        let mcpServers: String
 
         // MARK: - Initializers
 
         init(request: HarnessRequest) {
-            process = request.processIdentity
+            process = request.processIdentity()
             hasOrchestrationTools = request.hasOrchestrationTools
             persistSession = request.persistSession
-            mcpServers = OhmUserMCPServer.fingerprint(of: request.activeMCPServers)
         }
     }
 
@@ -203,11 +201,8 @@ public actor ACPHarness: WarmSessionHarness {
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        // The person's MCP servers don't start before they have asked for something.
-        guard request.persistSession, warm.streamTask == nil, canRun(request), request.activeMCPServers.isEmpty
-        else { return }
-        let (key, resumeID) = (WarmKey(request: request), resumeID(for: request))
-        await prewarm(key: key) { harness in
+        guard canRun(request) else { return }
+        await prewarm(for: request) { harness, key, resumeID in
             guard case .success(let child) = harness.spawnAgent(for: request) else { return nil }
             await harness.countSpawn()
             let turn = TurnContext(request: request)
@@ -242,11 +237,10 @@ public actor ACPHarness: WarmSessionHarness {
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
         guard canRun(request) else { return failedStream(refusal) }
-        let key = WarmKey(request: request)
         return await startTurn(
-            for: request, key: key,
+            for: request,
             canResume: { request.explicitResumeID == nil || request.explicitResumeID == $0.sessionID },
-            start: { generation, resumed, resumeID in
+            start: { key, generation, resumed, resumeID in
                 let child: SubprocessLifecycle.PersistentChild
                 if let resumed {
                     child = resumed.child
@@ -816,11 +810,11 @@ public actor ACPHarness: WarmSessionHarness {
                     .reasoningTokens: "thoughtTokens",
                 ])
             let cost = sessionCost?["currency"] as? String == "USD" ? sessionCost?["amount"] as? Double : nil
-            prompts.append(prompts.removeLast().updated(by: told ?? [:]))
+            guard told != nil || cost != nil else { return false }
+            if let told { prompts[prompts.count - 1] = prompts[prompts.count - 1].updated(by: told) }
             toldCostUSD = cost ?? toldCostUSD
-            let isNews = told != nil || cost != nil
-            hasTold = hasTold || isNews
-            return isNews
+            hasTold = true
+            return true
         }
 
         private mutating func detailEvent(

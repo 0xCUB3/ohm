@@ -1352,6 +1352,7 @@ struct HarnessProcessIdentity: Equatable, Sendable {
     let skillFolders: [URL]
     let mcpSocketPath: String?
     let mcpNonce: String?
+    let mcpServers: String
 }
 
 public struct HarnessRequest: Sendable {
@@ -1460,7 +1461,7 @@ public struct HarnessRequest: Sendable {
 
     /// The mode for an agent that only knows to ask or not to. In Auto it asks, and Ohm answers what needs nobody.
     var askingMode: HarnessPermissionMode {
-        effectivePermissionMode == .fullAccess && !isFullAccess ? .askInFolder : effectivePermissionMode
+        sandbox == .workspaceWrite ? .askInFolder : effectivePermissionMode
     }
 
     /// What an agent is told of a call that nobody allowed.
@@ -1542,11 +1543,12 @@ public struct HarnessRequest: Sendable {
     var hasOhmMCP: Bool { mcpSocketPath?.isEmpty == false }
     var isGuardBrowserTurn: Bool { effectivePermissionMode == .guardMode && hasOhmMCP }
     var usesLeanProfile: Bool { isGuardBrowserTurn || forbidsTools }
-    var processIdentity: HarnessProcessIdentity {
+    func processIdentity(includingUserServers: Bool = true) -> HarnessProcessIdentity {
         HarnessProcessIdentity(
             permissionMode: effectivePermissionMode, sandbox: sandbox,
             confinesCommands: confinesCommands, workingDirectory: spawnDirectory.path, skillFolders: skillFolders,
-            mcpSocketPath: mcpSocketPath, mcpNonce: mcpNonce)
+            mcpSocketPath: mcpSocketPath, mcpNonce: mcpNonce,
+            mcpServers: OhmUserMCPServer.fingerprint(of: includingUserServers ? activeMCPServers : []))
     }
 
     var spawnDirectory: URL { Self.spawnDirectory(for: workingDirectory, in: effectivePermissionMode) }

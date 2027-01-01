@@ -38,17 +38,15 @@ public actor CodexHarness: WarmSessionHarness {
         let baseInstructions: String?
         let persistSession: Bool
         let compactLimit: AskCompactionLimit?
-        let mcpServers: String
 
         // MARK: - Initializers
 
         init(request: HarnessRequest) {
-            process = request.processIdentity
+            process = request.processIdentity()
             approvalPolicy = CodexHarness.desiredApprovalPolicy(for: request)
             (model, baseInstructions) = (request.model, request.staticResolvedSystemInstructions)
             persistSession = request.persistSession
             compactLimit = request.compactLimit
-            mcpServers = OhmUserMCPServer.fingerprint(of: request.activeMCPServers)
         }
     }
 
@@ -177,16 +175,10 @@ public actor CodexHarness: WarmSessionHarness {
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        // The person's MCP servers don't start before they have asked for something.
-        guard usesAppServer(for: request), request.persistSession, warm.streamTask == nil,
-            request.activeMCPServers.isEmpty
-        else { return }
-        let key = WarmKey(request: request)
-        let resumeID = resumeID(for: request)
-        let explicitResume = request.explicitResumeID
+        guard usesAppServer(for: request) else { return }
         await prewarm(
-            key: key, where: { explicitResume == nil || explicitResume == $0.threadID },
-            start: { harness in
+            for: request, where: { request.explicitResumeID == nil || request.explicitResumeID == $0.threadID },
+            start: { harness, key, resumeID in
                 guard case .started(let session) = await harness.startServer(for: request, key: key, resumeID: resumeID)
                 else { return nil }
                 return session
@@ -196,11 +188,10 @@ public actor CodexHarness: WarmSessionHarness {
     func endHandshake() { liveHandshakePID.takeAndTerminate() }
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
-        let key = WarmKey(request: request)
         return await startTurn(
-            for: request, key: key,
+            for: request,
             canResume: { request.explicitResumeID == nil || request.explicitResumeID == $0.threadID },
-            start: { generation, resumed, resumeID in
+            start: { key, generation, resumed, resumeID in
                 lastSessionID = nil
                 return installStream { continuation in
                     await self.runTurn(

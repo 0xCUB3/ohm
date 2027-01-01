@@ -23,6 +23,7 @@ struct MCPSpec: Sendable {
 
 protocol WarmSessionKey: Equatable, Sendable {
     var process: HarnessProcessIdentity { get }
+    init(request: HarnessRequest)
 }
 
 /// An agent process that outlives the turn it was started for, so the next one skips its startup.
@@ -785,12 +786,13 @@ extension WarmSessionHarness {
     }
     /// Preparation and stream installation stay on the actor, including registration of a child before its handshake.
     func startTurn(
-        for request: HarnessRequest, key: Session.Key, usesPrewarm: Bool = true,
+        for request: HarnessRequest, usesPrewarm: Bool = true,
         canResume: (Session) -> Bool,
-        start: (Int, Session?, String?) -> AsyncStream<HarnessEvent>
+        start: (Session.Key, Int, Session?, String?) -> AsyncStream<HarnessEvent>
     ) async -> AsyncStream<HarnessEvent> {
         // The stream runs on without its caller, so a turn that was stopped on its way here must not install one.
         guard !Task.isCancelled else { return AsyncStream { $0.finish() } }
+        let key = Session.Key(request: request)
         cancelIdleReap()
         if warm.streamTask != nil {
             let earlier = warm.turnGeneration
@@ -809,7 +811,7 @@ extension WarmSessionHarness {
         }
         cancelIdleReap()
         let resumed = takeWarmSession(key: key, where: canResume)
-        return start(generation, resumed, resumeID(for: request))
+        return start(key, generation, resumed, resumeID(for: request))
     }
 
     func installStream(
@@ -1007,9 +1009,13 @@ extension WarmSessionHarness {
     // MARK: - Actions - Warm Session
 
     func prewarm(
-        key: Session.Key, where fits: (Session) -> Bool = { _ in true },
-        start: @escaping @Sendable (Self) async -> Session?
+        for request: HarnessRequest, where fits: (Session) -> Bool = { _ in true },
+        start: @escaping @Sendable (Self, Session.Key, String?) async -> Session?
     ) async {
+        guard request.persistSession, warm.streamTask == nil else { return }
+        let key = Session.Key(request: request)
+        // The person's MCP servers don't start before they have asked for something.
+        guard key.process.mcpServers.isEmpty else { return }
         if let session = warm.session, session.isRunning {
             // Another setup can wait for its turn, since the jobs of this one would end with it.
             if session.key == key && fits(session) || !pendingBackgroundTasks.isEmpty { return }
@@ -1022,10 +1028,11 @@ extension WarmSessionHarness {
             cancelPrewarm()
         }
         endWarmSession()
+        let resumeID = resumeID(for: request)
         let id = UUID()
         let task = Task.detached { [weak self] in
             guard let self else { return }
-            let session = Task.isCancelled ? nil : await start(self)
+            let session = Task.isCancelled ? nil : await start(self, key, resumeID)
             await self.finishPrewarm(id, session: session)
         }
         warm.prewarm = .init(id: id, key: key, task: task)

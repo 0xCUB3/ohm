@@ -16,7 +16,7 @@ public actor PiHarness: WarmSessionHarness {
         // MARK: - Initializers
 
         init(request: HarnessRequest) {
-            process = request.processIdentity
+            process = request.processIdentity(includingUserServers: false)
             sessionID = request.persistSession ? request.sessionID : nil
             systemPrompt = request.staticResolvedSystemInstructions ?? ""
         }
@@ -187,10 +187,7 @@ public actor PiHarness: WarmSessionHarness {
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        guard request.persistSession, warm.streamTask == nil else { return }
-        let key = WarmKey(request: request)
-        let resumeID = resumeID(for: request)
-        await prewarm(key: key) { harness in
+        await prewarm(for: request) { harness, key, resumeID in
             guard var session = try? harness.spawn(for: request, key: key, resumeID: resumeID) else { return nil }
             await harness.countSpawn()
             let clock = ActivityClock()
@@ -208,11 +205,10 @@ public actor PiHarness: WarmSessionHarness {
     }
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
-        let key = WarmKey(request: request)
         return await startTurn(
-            for: request, key: key,
+            for: request,
             canResume: { request.explicitResumeID == nil || request.explicitResumeID == $0.state?.sessionId },
-            start: { generation, resumed, resumeID in
+            start: { key, generation, resumed, resumeID in
                 let session: WarmSession
                 do {
                     session = try resumed ?? spawn(for: request, key: key, resumeID: resumeID)

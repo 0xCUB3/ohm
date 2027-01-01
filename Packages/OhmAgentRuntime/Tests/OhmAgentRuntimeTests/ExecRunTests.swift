@@ -127,22 +127,79 @@ final class ExecRunTests {
         #expect(await service.setPreboundWorkspace(stranger.path)?.path == stranger.path)
     }
 
-    @Test("A worktree's history is found in its repository, and a made-up one opens nothing")
-    func worktreeHistory() throws {
-        let worktree = root.appending(path: "tree/sub")
-        let link = root.appending(path: "tree/.git")
-        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
-        let repository = root.appending(path: "repo/.git")
-        for name in ["objects", "worktrees/tree"] {
-            try FileManager.default.createDirectory(
-                at: repository.appending(path: name), withIntermediateDirectories: true)
+    @Test(
+        "A relative Git directory exposes history for reads without making it a workspace candidate",
+        arguments: ["metadata", "worktrees/meta", "p👨‍💻"])
+    func separateGitDirectory(metadata: String) async throws {
+        let git = Git(folder.path)
+        try FileManager.default.createDirectory(
+            at: root.appending(path: metadata).deletingLastPathComponent(), withIntermediateDirectories: true)
+        try git("init", "-q", "--separate-git-dir=../\(metadata)")
+        try git("remote", "add", "origin", "https://github.com/Team/Repo.git")
+        let pointer = folder.appending(path: ".git")
+        try Data("gitdir: ../\(metadata)\n".utf8).write(to: pointer)
+        let common = try git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        #expect(OhmWorkspaceService.gitDirectory(of: folder.path) == common)
+        #expect(WorkspaceFolderFacts.repository(of: folder) != nil)
+        #expect(await !OhmWorkspaceService().gitInfo(at: folder.path).hasGit)
+        #expect(try String(contentsOf: pointer, encoding: .utf8) == "gitdir: ../\(metadata)\n")
+    }
+
+    @Test(
+        "A worktree of a project or submodule reads its own branch and shares only its repository's history and origin",
+        arguments: ["repo/.git", "repo/.git/modules/lib"])
+    func relativeWorktree(metadata: String) async throws {
+        let git = Git(folder.path)
+        let repository = root.appending(path: metadata)
+        try FileManager.default.createDirectory(
+            at: repository.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try git("init", "-q", "-b", "main", "--separate-git-dir=\(repository.path)")
+        try git("remote", "add", "origin", "https://github.com/Team/Repo.git")
+        try git("commit", "-qm", "root", "--allow-empty")
+        let tree = root.appending(path: "tree")
+        try git("worktree", "add", "-q", "-b", "feature", tree.path)
+        let sub = tree.appending(path: "sub")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+        #expect(OhmWorkspaceService.gitDirectory(of: sub.path) == repository.path)
+        try Data("gitdir: ../\(metadata)/worktrees/tree\n".utf8).write(to: tree.appending(path: ".git"))
+        let shared = repository.appending(path: "worktrees/tree/commondir")
+        try Data("../..\n".utf8).write(to: shared)
+        let common = try Git(tree.path)("rev-parse", "--path-format=absolute", "--git-common-dir")
+        #expect(OhmWorkspaceService.gitDirectory(of: tree.path) == common)
+        let service = OhmWorkspaceService()
+        let info = await service.gitInfo(at: tree.path)
+        #expect(info.hasGit && info.branch == "feature")
+        #expect(info.remote == "https://github.com/Team/Repo.git")
+        #expect(WorkspaceFolderFacts.repository(of: tree) == WorkspaceFolderFacts.repository(of: folder))
+
+        try Git(stranger.path)("init", "-q")
+        try Git(stranger.path)("remote", "add", "origin", "https://github.com/Other/Repo.git")
+        for invalid in ["", "missing", "HEAD", "../../../../stranger/.git", "\(stranger.path)/.git"] {
+            try Data(invalid.utf8).write(to: shared)
+            #expect(OhmWorkspaceService.gitDirectory(of: tree.path) == nil)
+            #expect(await !service.gitInfo(at: tree.path).hasGit)
+            #expect(WorkspaceFolderFacts.repository(of: tree) == nil)
         }
-        try "gitdir: \(repository.path)/worktrees/tree\n".write(to: link, atomically: true, encoding: .utf8)
-        #expect(OhmWorkspaceService.gitDirectory(of: worktree.path) == nil, "It has no HEAD, so it is no repository.")
-        try "ref: refs/heads/main\n".write(to: repository.appending(path: "HEAD"), atomically: true, encoding: .utf8)
-        #expect(OhmWorkspaceService.gitDirectory(of: worktree.path) == repository.path)
-        try "gitdir: \(stranger.path)\n".write(to: link, atomically: true, encoding: .utf8)
-        #expect(OhmWorkspaceService.gitDirectory(of: worktree.path) == nil)
+        try FileManager.default.removeItem(at: shared)
+        #expect(OhmWorkspaceService.gitDirectory(of: tree.path) == nil)
+        try Data("../..\n".utf8).write(to: shared)
+        try FileManager.default.removeItem(at: repository.appending(path: "HEAD"))
+        #expect(OhmWorkspaceService.gitDirectory(of: tree.path) == nil)
+    }
+
+    @Test("Malformed or missing Git targets cannot grant access to a nearby repository")
+    func invalidGitPointers() throws {
+        try Git(stranger.path)("init", "-q")
+        let pointer = folder.appending(path: ".git")
+        for invalid in [
+            "../stranger/.git", "gitdir: ", "gitdir: ../missing", "gitdir: ../stranger/.git/HEAD",
+            "gitdir: ../stranger/.git\0ignored", "gitdir: ../stranger/.git/worktrees/missing",
+            "ignored\ngitdir: ../stranger/.git", "gitdir: \n../stranger/.git", "gitdir: loose/.git",
+            "gitdir: \(stranger.path)", "gitdir: \(stranger.path)/.git/worktrees/missing",
+        ] {
+            try Data(invalid.utf8).write(to: pointer)
+            #expect(OhmWorkspaceService.gitDirectory(of: folder.path) == nil)
+        }
     }
 
     // MARK: - Actions - Commands

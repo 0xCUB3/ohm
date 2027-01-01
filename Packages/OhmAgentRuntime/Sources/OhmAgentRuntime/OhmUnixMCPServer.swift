@@ -728,11 +728,9 @@ public actor OhmUnixMCPServer {
             let mode = await context.policyContextProvider().currentPermissions().mode
             return OhmMCPProtocol.result(id: id, ["permissionMode": mode.rawValue, "permissionTitle": mode.title])
         case "tools/list":
-            let excluded = await context.excludedToolNamesProvider()
+            let tools = await context.toolNames(for: session)
             return OhmMCPProtocol.result(
-                id: id,
-                OhmMCPProtocol.toolsListResult(
-                    named: context.toolNames(for: session).subtracting(excluded), pack: context.pack))
+                id: id, OhmMCPProtocol.toolsListResult(named: tools.allowed, pack: context.pack))
         case "resources/list":
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourcesListResult())
         case "resources/templates/list":
@@ -741,8 +739,7 @@ public actor OhmUnixMCPServer {
             guard let name = params?["name"] as? String, !name.isEmpty else {
                 return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing tool name")
             }
-            let excluded = await context.excludedToolNamesProvider()
-            let toolNames = context.toolNames(for: session).subtracting(excluded)
+            let (toolNames, excluded) = await context.toolNames(for: session)
             func unknownToolError(_ unknown: String) async -> [String: Any] {
                 let policy = await context.policy()
                 let hint =
@@ -760,27 +757,21 @@ public actor OhmUnixMCPServer {
                 return OhmMCPInterruption.stoppedByUser.reply(id: id, method: method)
             }
             var args = (params?["arguments"] as? [String: Any]) ?? [:]
-            // MCP clients get compact JPEG screenshots unless they ask for PNG (including through `tool_call`).
-            if name == AgentToolCatalog.toolCallToolName,
-                let nestedName = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !nestedName.isEmpty
+            let nested =
+                name == AgentToolCatalog.toolCallToolName
+                ? (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            if let nested, !nested.isEmpty, nested == AgentToolCatalog.toolCallToolName || !toolNames.contains(nested) {
+                return await unknownToolError(nested)
+            }
+            // MCP clients get compact JPEG screenshots unless they ask for another format.
+            let tool = nested ?? name
+            var input = nested == nil ? args : (args["arguments"] as? [String: Any]) ?? [:]
+            if tool == "browser_screenshot"
+                || (tool == "device" && (input["action"] as? String)?.lowercased() == "screenshot"),
+                input["format"] == nil
             {
-                guard nestedName != AgentToolCatalog.toolCallToolName, toolNames.contains(nestedName) else {
-                    return await unknownToolError(nestedName)
-                }
-                var nestedArgs = (args["arguments"] as? [String: Any]) ?? [:]
-                if nestedName == "browser_screenshot"
-                    || (nestedName == "device" && (nestedArgs["action"] as? String)?.lowercased() == "screenshot"),
-                    nestedArgs["format"] == nil
-                {
-                    nestedArgs["format"] = "jpeg"
-                    args["arguments"] = nestedArgs
-                }
-            } else if name == "browser_screenshot"
-                || (name == "device" && (args["action"] as? String)?.lowercased() == "screenshot"),
-                args["format"] == nil
-            {
-                args["format"] = "jpeg"
+                input["format"] = "jpeg"
+                if nested == nil { args = input } else { args["arguments"] = input }
             }
             let policy = await context.policy(excluding: excluded)
             let dispatcher = await session.dispatcher(from: context.dispatcherSource)
@@ -850,9 +841,12 @@ private struct ServeContext: Sendable {
     }
 
     /// The tools this socket lists and accepts from `session`.
-    func toolNames(for session: ClientSession) -> Set<String> {
-        allowWorkspaceTools
+    func toolNames(for session: ClientSession) async -> (allowed: Set<String>, excluded: Set<String>) {
+        let excluded = await excludedToolNamesProvider()
+        let names =
+            allowWorkspaceTools
             ? AgentToolCatalog.askMCPToolNames : AgentToolCatalog.mcpToolNames(for: session.identity?.run)
+        return (names.subtracting(excluded), excluded)
     }
 
     // MARK: - Actions - Policy & Notifications
