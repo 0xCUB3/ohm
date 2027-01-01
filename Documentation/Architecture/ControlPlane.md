@@ -670,7 +670,11 @@ engine.
     Between equals the engine the person was using the site in wins: the one the
     page leaves when it showed the site there, the one it enters otherwise. The
     one it enters also gives way when each has a cookie the other lacks, and only
-    the other's lasts longer than a day, as a visitor's seldom does. The
+    the other's lasts longer than a day, as a visitor's seldom does, unless both
+    hold an HttpOnly cookie of one name with different values. The sign-in never
+    replaces what the entered engine keeps for a third party, another host of the
+    site or a bot check. A host and its `www.` are one site here; no other two
+    are, since they may belong to different people, as on github.io. The
     site and its sign-in hosts are decided apart, so moving a YouTube page never
     replaces another Google account.
   - *Never:* for a private page, a profile a locked Space holds, a Space being

@@ -344,30 +344,24 @@ final class WebKitEngineBinding: EngineBinding {
 
     // MARK: - Actions - Data
 
-    func existingStore(for profileID: UUID, ephemeral: Bool) -> () async -> WKWebsiteDataStore? {
-        let live = memoryStores[profileID] ?? persistentStores[profileID]
-        let looksOnDisk = live == nil && !ephemeral && !keepsProfilesInMemory
-        return {
-            if let live { return live }
-            return looksOnDisk ? await Self.storeOnDisk(for: profileID) : nil
-        }
+    /// The store the profile's pages use.
+    func openStore(for profileID: UUID) -> WKWebsiteDataStore? {
+        memoryStores[profileID] ?? persistentStores[profileID]
     }
 
-    /// The store a regular profile has, once it holds the session cookies the
-    /// last run kept. The store its pages use may still be taking them back,
-    /// and one only on disk never does.
-    func signedInStore(for profileID: UUID) -> () async -> WKWebsiteDataStore? {
-        let existing = existingStore(for: profileID, ephemeral: false)
-        let isOpen = (memoryStores[profileID] ?? persistentStores[profileID]) != nil
+    /// The store the profile has, if any. One still taking back the session
+    /// cookies of the last run comes once it has them, so a reader misses none
+    /// and none come back after an erasure.
+    func existingStore(for profileID: UUID, ephemeral: Bool) -> () async -> WKWebsiteDataStore? {
+        let live = openStore(for: profileID)
         let restore = pendingSessionRestores[profileID]
-        return { [sessionCookies] in
-            guard let store = await existing() else { return nil }
-            if isOpen {
+        let looksOnDisk = live == nil && !ephemeral && !keepsProfilesInMemory
+        return {
+            if let live {
                 await restore?.value
-            } else {
-                await BrowserWebsiteDataStore.restoreSessionCookies(sessionCookies.load(for: profileID), into: store)
+                return live
             }
-            return store
+            return looksOnDisk ? await Self.storeOnDisk(for: profileID) : nil
         }
     }
 

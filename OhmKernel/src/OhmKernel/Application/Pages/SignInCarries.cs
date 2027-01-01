@@ -112,13 +112,16 @@ internal sealed class SignInCarries(Device device, DataDeletions deletions, IIdS
     /// The cookies the engine a page enters takes: `kept`, what the one it
     /// leaves keeps, or none, for the site and for its sign-in hosts apart, so
     /// each stays one engine's session rather than a mix of two. Those that
-    /// expired, and those the engine holds already, stay behind.
+    /// expired, and those the engine holds already, stay behind, and so do
+    /// those that are no part of the session where the engine has its own.
     internal static IReadOnlyList<SiteCookie> Taken(IReadOnlyList<SiteCookie> kept, IReadOnlyList<SiteCookie> held, SignInSite site,
         bool leavesSite, DateTimeOffset now) =>
         [.. new[] { false, true }.SelectMany(elsewhere => {
             SiteCookie[] left = [.. kept.Where(cookie => site.SignsInElsewhere(cookie) == elsewhere && !(cookie.Expires <= now))];
             SiteCookie[] entered = [.. held.Where(cookie => site.SignsInElsewhere(cookie) == elsewhere && !(cookie.Expires <= now))];
-            return Replaces(left, entered, site, leavesSite && !elsewhere, now) ? left.Select(cookie => cookie.Over(entered)).Except(entered) : [];
+            if (!Replaces(left, entered, site, leavesSite && !elsewhere, now)) return [];
+            return left.Where(cookie => site.IsOfSession(cookie) || entered.All(own => own.Identity != cookie.Identity))
+                .Select(cookie => cookie.Over(entered)).Except(entered);
         })];
 
     /// Whether the cookies of the engine a page leaves replace those of the one
@@ -126,14 +129,16 @@ internal sealed class SignInCarries(Device device, DataDeletions deletions, IIdS
     /// Otherwise the engine the person was using the site in has the newer
     /// session: the one the page leaves when it showed the site there, and the
     /// one it enters, if it knows the site at all, when not. That one gives way
-    /// too when all it has to show for a sign-in is what a visit leaves. What
-    /// it keeps for other hosts of the site signs nobody in to this one.
+    /// too when all it has to show for a sign-in is what a visit leaves, unless
+    /// the two hold different sessions of one name. What it keeps for other
+    /// hosts of the site signs nobody in to this one.
     private static bool Replaces(SiteCookie[] left, SiteCookie[] entered, SignInSite site, bool leavesSite, DateTimeOffset now) {
         var leftSignIns = site.SignIns(left, entered);
         SiteCookie[] enteredSignIns = [.. site.SignIns(entered, left).Where(site.Carries)];
         if (leavesSite) return leftSignIns.Count > 0 || enteredSignIns.Length == 0;
         return entered.Length == 0
-            || leftSignIns.Count > 0 && (enteredSignIns.Length == 0 || site.Outlasts(leftSignIns, enteredSignIns, now));
+            || leftSignIns.Count > 0 && (enteredSignIns.Length == 0
+                || !site.Conflict(entered, left) && site.Outlasts(leftSignIns, enteredSignIns, now));
     }
 
     #endregion

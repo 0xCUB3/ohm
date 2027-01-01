@@ -50,7 +50,8 @@ internal sealed class SignInSite {
         Url = url;
         Host = host;
         var sharing = Shared.Where(shared => shared.Sites.Any(site => site.Holds(host))).ToArray();
-        SignInHosts = [.. sharing.SelectMany(shared => shared.Hosts).Where(signIn => !IsSameSite(signIn))];
+        SignInHosts = [.. sharing.SelectMany(shared => shared.Hosts.Where(signIn =>
+            !shared.Sites.Any(site => site.Holds(host) && site.Holds(signIn))))];
         session = [.. sharing.SelectMany(shared => shared.Session)];
     }
 
@@ -62,10 +63,12 @@ internal sealed class SignInSite {
 
     #region Actions - Matching
 
-    /// Whether `url` is a page of the site, on whichever of its hosts.
-    public bool Holds(string? url) => Of(url) is { } other && IsSameSite(other.Host);
+    /// Whether `url` is a page of the site's host, with or without its `www.`.
+    /// Two other hosts of one domain may be two people's sites, as
+    /// `a.github.io` and `b.github.io` are.
+    public bool Holds(string? url) => Of(url) is { } other && Bare(other.Host) == Bare(Host);
 
-    private bool IsSameSite(string host) => SiteDomain.Registrable(host) == SiteDomain.Registrable(Host);
+    private static string Bare(string host) => host.StartsWith("www.", StringComparison.Ordinal) ? host["www.".Length..] : host;
 
     #endregion
 
@@ -77,6 +80,10 @@ internal sealed class SignInSite {
     /// Whether a request to the site's host or to a sign-in host carries
     /// `cookie`. One kept partitioned under the site is a third party's.
     public bool Carries(SiteCookie cookie) => cookie.Reaches(Host) || SignsInElsewhere(cookie);
+
+    /// Whether `cookie` is part of a session at the site, which goes along
+    /// whole. What another host, a third party or a bot check keeps is not.
+    public bool IsOfSession(SiteCookie cookie) => Carries(cookie) && !IsVisitors(cookie);
 
     /// The cookies of one engine that show someone signed in with them, beside
     /// `others`, the other engine's. Where the site's session cookies are
@@ -96,8 +103,18 @@ internal sealed class SignInSite {
     public bool Outlasts(IReadOnlyList<SiteCookie> signIns, IReadOnlyList<SiteCookie> others, DateTimeOffset now) =>
         session.Count == 0 && signIns.Any(cookie => cookie.Expires - now > Lasting) && !others.Any(cookie => cookie.Expires - now > Lasting);
 
-    private static bool IsSecret(SiteCookie cookie) => cookie is { HttpOnly: true, Partition: null, Value.Length: > 0 }
-        && !VisitorCookies.Any(start => cookie.Name.StartsWith(start, StringComparison.Ordinal));
+    /// Whether both engines hold a cookie of one name that only the server
+    /// reads, and not with one value: each may be a session of its own, and
+    /// nothing tells which is newer.
+    public bool Conflict(IReadOnlyList<SiteCookie> cookies, IReadOnlyList<SiteCookie> others) =>
+        cookies.Where(cookie => IsSecret(cookie) && Carries(cookie)).Any(cookie =>
+            others.Any(other => IsSecret(other) && Slot(other) == Slot(cookie) && other.Value != cookie.Value));
+
+    private static bool IsSecret(SiteCookie cookie) =>
+        cookie is { HttpOnly: true, Partition: null, Value.Length: > 0 } && !IsVisitors(cookie);
+
+    private static bool IsVisitors(SiteCookie cookie) =>
+        VisitorCookies.Any(start => cookie.Name.StartsWith(start, StringComparison.Ordinal));
 
     /// What the server reads `cookie` as: its name, for any that a request to
     /// the page carries, whichever domain or path it was set for.

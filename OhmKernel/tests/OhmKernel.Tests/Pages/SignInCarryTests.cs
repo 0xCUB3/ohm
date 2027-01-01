@@ -260,12 +260,55 @@ public sealed partial class BrowserContractsTests {
         }
     }
 
-    /// A page that leaves `example.com` for `www.example.com` leaves the same site.
+    /// Nothing tells which of two sessions of one name is newer, so a lasting
+    /// cookie of a visitor's does not decide between them.
     [Fact]
-    public void APageKeepsItsSessionBetweenTwoHostsOfOneSite() {
-        using var moving = new MovingPage(document: "https://example.com/", to: SignedInSite);
-        moving.Answer([Cookie("session", "used")], [Cookie("session", "stale")]);
-        Assert.Equal([Cookie("session", "used")], moving.Writing!.Cookies);
+    public void ALastingCookieDoesNotReplaceAnotherSessionOfTheSameName() {
+        var month = DateTimeOffset.UtcNow.AddDays(30);
+        SiteCookie[] kept = [Cookie("session", "stale"), Cookie("visitor", expires: month)];
+        using (var moving = new MovingPage(document: "https://news.example/", to: SignedInSite)) {
+            moving.Answer(kept, [Cookie("session", "live"), Cookie("csrf")]);
+            Assert.Null(moving.Writing);
+        }
+        // One session on both engines is no conflict.
+        using (var moving = new MovingPage(document: "https://news.example/", to: SignedInSite)) {
+            moving.Answer(kept, [Cookie("session", "stale"), Cookie("csrf")]);
+            Assert.Equal([Cookie("visitor", expires: month)], moving.Writing!.Cookies);
+        }
+        // An engine with nothing of its own but a visitor's session of that name is not signed in.
+        using (var moving = new MovingPage(document: "https://news.example/", to: SignedInSite)) {
+            moving.Answer([Cookie("session", "member"), Cookie("remember", expires: month)], [Cookie("session", "visitor")]);
+            Assert.Equal([Cookie("session", "member"), Cookie("remember", expires: month)], moving.Writing!.Cookies);
+        }
+    }
+
+    /// The sign-in that goes along leaves what the engine keeps for a third
+    /// party, another host of the site or a bot check as it is.
+    [Fact]
+    public void ACarriedSignInReplacesNothingButTheSession() {
+        static SiteCookie[] Others(string value) => [Cookie("widget", value, "chat.test") with { Partition = "https://example.com" },
+            Cookie("session", value, "shop.example.com"), Cookie("cf_clearance", value)];
+        foreach (bool leavesSite in new[] { false, true }) {
+            using var moving = leavesSite ? new MovingPage() : new MovingPage(document: "https://news.example/", to: SignedInSite);
+            moving.Answer([Cookie("session", "member"), .. Others("webkit"), Cookie("new", domain: "shop.example.com")],
+                [Cookie("theme", httpOnly: false), .. Others("chromium")]);
+            Assert.Equal([Cookie("session", "member"), Cookie("new", domain: "shop.example.com")], moving.Writing!.Cookies);
+        }
+    }
+
+    /// A page that leaves `example.com` for `www.example.com` leaves the same
+    /// site. Two people's sites on one host's domain are not one.
+    [Fact]
+    public void OnlyAHostAndItsWwwAreOneSiteToLeave() {
+        using (var moving = new MovingPage(document: "https://example.com/", to: SignedInSite)) {
+            moving.Answer([Cookie("session", "used")], [Cookie("session", "stale")]);
+            Assert.Equal([Cookie("session", "used")], moving.Writing!.Cookies);
+        }
+        foreach (string host in new[] { "github.io", "pages.dev" }) {
+            using var moving = new MovingPage(document: $"https://a.{host}/", to: $"https://b.{host}/");
+            moving.Answer([Cookie("session", "other", $"b.{host}")], [Cookie("session", "own", $"b.{host}")]);
+            Assert.Null(moving.Writing);
+        }
     }
 
     /// A tab opened on the engine its site is chosen for is signed in as one
