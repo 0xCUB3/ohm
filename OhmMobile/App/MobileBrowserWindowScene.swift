@@ -129,14 +129,10 @@ struct MobileBrowserWindowScene: View {
             ) { _ in
                 memoryPressure.relieve(.critical)
             }
-            .onChange(of: ohm.intelligence?.ask.notificationDestination, initial: true) {
-                _, destination in
-                guard destination != nil else { return }
-                startsInOverview = false
-                workspaceKind = .persistent
-            }
-            .onChange(of: ohm.intelligence?.ask.requestedChatID, initial: true) { _, chatID in
-                guard chatID != nil else { return }
+            // A run that isn't here yet leaves Private Browsing up, and so does one that never comes.
+            .onChange(of: scenePhase == .active ? ohm.intelligence?.ask.requestedRun?.id : nil, initial: true) {
+                _, run in
+                guard run != nil else { return }
                 startsInOverview = false
                 workspaceKind = .persistent
             }
@@ -240,11 +236,7 @@ struct MobileBrowserWindowScene: View {
             let ask = ohm.activate().ask
             ask.notificationDestination = nil
             ask.requestedChatID = chatID
-            if ask.chat(of: chatID) == nil {
-                Task { await MobileAgentRuns.current?.syncMissingChat(chatID) }
-            }
-            startsInOverview = false
-            workspaceKind = .persistent
+            if ask.requestedRun == nil { Task { await MobileAgentRuns.current?.syncMissingChat(chatID) } }
             return
         }
         let link = BrowserSharedLink(handOffURL: url)?.url ?? url
