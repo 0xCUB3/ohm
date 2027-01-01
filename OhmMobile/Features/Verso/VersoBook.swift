@@ -21,15 +21,19 @@ struct VersoBook: View {
     @Environment(\.layoutDirection) private var layoutDirection
     /// The left leaf's share of the window, which each window keeps.
     @SceneStorage("verso.spine") private var share = standardShare
+    @SceneStorage("verso.showsAgents") private var showsAgents = true
     /// Where a finger has the spine.
     @GestureState private var held: Double?
     @State private var width: CGFloat = 0
     @State private var resets = 0
 
-    private var isOpen: Bool { model.offersAgents }
+    private var isOpen: Bool { model.offersAgents && showsAgents }
+    private var availableWidth: CGFloat { max(1, width - Self.spineWidth) }
+    private var collapseThreshold: Double { 1 - 44 / availableWidth }
+    private var willClose: Bool { held.map { $0 >= collapseThreshold } ?? false }
     /// How far the spine goes either way. Where both leaves would be too narrow, they are even.
     private var shares: ClosedRange<Double> {
-        let least = Double(Self.leastWidth / max(1, width))
+        let least = Double(Self.leastWidth / availableWidth)
         return least < 0.5 ? least...(1 - least) : 0.5...0.5
     }
     private var shownShare: Double { clamped(held ?? share) }
@@ -41,21 +45,35 @@ struct VersoBook: View {
             OrbitIPadShellView(
                 model: model, transientBrowsing: transientBrowsing,
                 hasActiveDownloads: !model.selectedUtilityDownloads.isEmpty, isComposing: isComposing,
-                privateBrowsing: privateBrowsing
+                privateBrowsing: privateBrowsing, showsAgents: isOpen, toggleAgents: toggleAgents
             )
             .equatable()
             .frame(maxWidth: .infinity)
             .overlay(alignment: .bottom) { VersoApprovalLip(model: model).padding(18) }
             if isOpen {
                 spine
-                rightLeaf.frame(width: max(0, (width - Self.spineWidth) * (1 - shownShare)))
+                rightLeaf.frame(width: availableWidth * (1 - shownShare))
+                    .opacity(willClose ? 0.5 : 1)
+                    .sensoryFeedback(.alignment, trigger: willClose) { !$0 && $1 }
             }
         }
         .background(Color(uiColor: OrbitMobileTokens.canvas).ignoresSafeArea())
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
+        // A request from the address field, a notification or a compact window must reveal its destination.
+        .onChange(of: model.isAtAgents, initial: true) { _, requested in
+            if requested { showsAgents = true }
+        }
     }
 
     // MARK: - Actions - Leaves
+
+    private func toggleAgents() {
+        guard model.offersAgents else { return }
+        withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
+            if showsAgents, model.isAtAgents { model.go(.page) }
+            showsAgents.toggle()
+        }
+    }
 
     private var rightLeaf: some View {
         Group {
@@ -100,13 +118,16 @@ struct VersoBook: View {
     /// Measured from the window, as the spine moves with the finger.
     private var drag: some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .global)
-            .updating($held) { value, held, _ in held = clamped(share(after: value)) }
-            .onEnded { share = clamped(share(after: $0)) }
+            .updating($held) { value, held, _ in held = share(after: value) }
+            .onEnded {
+                let target = share(after: $0)
+                if target >= collapseThreshold { toggleAgents() } else { share = clamped(target) }
+            }
     }
 
     private func share(after value: DragGesture.Value) -> Double {
         let distance = layoutDirection == .rightToLeft ? -value.translation.width : value.translation.width
-        return clamped(share) + Double(distance / max(1, width))
+        return clamped(share) + Double(distance / availableWidth)
     }
 
     private func clamped(_ share: Double) -> Double { min(shares.upperBound, max(shares.lowerBound, share)) }

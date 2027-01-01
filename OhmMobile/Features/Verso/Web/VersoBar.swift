@@ -84,7 +84,7 @@ struct VersoBar: View {
 
     private var trailing: some View {
         HStack(spacing: 0) {
-            if showsAgents { VersoAgentsButton(model: model) }
+            if showsAgents { VersoAgentsButton(model: model) { model.go(.agents) } }
             if isOnTop {
                 Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
                     .disabled(model.selectedSpaceIsLocked)
@@ -159,53 +159,6 @@ private struct VersoBarSide: ViewModifier {
             .scaleEffect(1 - 0.4 * tuck).offset(y: 20 * tuck).opacity(Double(1 - min(1, tuck * 1.5)))
             .animation(OhmMotion.tabs) { $0.scaleEffect(isSliding ? 0.8 : 1).opacity(isSliding ? 0 : 1) }
             .allowsHitTesting(tuck < 0.5 && !isSliding).accessibilityHidden(tuck >= 0.5)
-    }
-}
-
-/// ✦: filled where the page has a chat of its own, and in the color of what most needs the person.
-private struct VersoAgentsButton: View {
-    let model: MobileBrowserRootModel
-
-    var body: some View {
-        let state = model.offersAgents ? model.askStore?.shellStatusSummaries().first?.lifecycleState : nil
-        let isFilled = model.pageRunID != nil
-        Button {
-            model.go(.agents)
-        } label: {
-            VersoStar().fill(isFilled ? AnyShapeStyle(.foreground) : AnyShapeStyle(.clear))
-                .stroke(.foreground, style: StrokeStyle(lineWidth: 1.8, lineJoin: .round))
-                .frame(width: 19, height: 19)
-                .foregroundStyle(state.map { AnyShapeStyle(color(of: $0)) } ?? AnyShapeStyle(.primary))
-        }
-        .disabled(!model.offersAgents)
-        .contextMenu {
-            ForEach(model.pairedMacs.filter(\.isReachable)) { mac in
-                OrbitViewScreenButton(macID: mac.id, macName: mac.name, namesMac: true).labelStyle(.titleAndIcon)
-            }
-        }
-        .accessibilityLabel(isFilled ? Text("Chat About This Page") : Text(AgentTerminology.shared.title))
-        .accessibilityValue(Text(verbatim: state?.title ?? ""))
-    }
-
-    /// Amber or red for what waits on the person or failed, and blue for what goes on or is unread.
-    private func color(of state: BrowserAskLifecycleState) -> Color {
-        let tone: OhmStatusTone = state.tone == .warning ? .warning : state.tone == .danger ? .danger : .info
-        return tone.color
-    }
-}
-
-private struct VersoStar: Shape {
-    func path(in rect: CGRect) -> Path {
-        let (middle, bend) = (CGPoint(x: rect.midX, y: rect.midY), rect.width * 0.1)
-        let tips = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]
-        return Path { path in
-            path.move(to: CGPoint(x: middle.x, y: rect.minY))
-            for (from, to) in zip(tips, tips.dropFirst() + tips.prefix(1)) {
-                path.addQuadCurve(
-                    to: CGPoint(x: middle.x + to.0 * rect.width / 2, y: middle.y + to.1 * rect.height / 2),
-                    control: CGPoint(x: middle.x + (from.0 + to.0) * bend, y: middle.y + (from.1 + to.1) * bend))
-            }
-        }
     }
 }
 
