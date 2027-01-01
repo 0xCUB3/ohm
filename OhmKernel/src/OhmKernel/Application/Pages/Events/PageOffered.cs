@@ -102,9 +102,10 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
         // extension, never by the person, so it may close itself as it would
         // in any browser. A tab, including an agent's, can turn out to be
         // a link without a live opener. A sign-in keeps its source's engine.
+        var signIn = SpaceId is null ? source?.SignIn.ForLink(Url, pages.Chosen(space, Url)) : source?.SignIn;
         var page = new Page(pages.Ids.Next(), engine, space.ProfileId, workspaceId, space.Id, tabId, windowId, transient: null,
-            openedByPage: true, openerTabId: source?.TabId, signIn: source?.SignIn,
-            offeredLink: SpaceId is null && source?.SignIn.Stage == SignInStage.None);
+            openedByPage: true, openerTabId: source?.TabId, signIn: signIn,
+            offeredLink: SpaceId is null && source is not null && signIn is null);
         pages.Add(page);
         turn.Changes.Publish(new PageOpened(page.State));
         turn.Changes.Publish(new OfferedPageAdopted(page.Id, workspaceId, windowId, space.Id, tabId,

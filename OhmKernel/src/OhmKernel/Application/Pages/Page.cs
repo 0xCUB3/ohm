@@ -11,7 +11,7 @@ namespace OhmKernel.Application;
 internal sealed class Page {
     #region Types
 
-    internal enum LinkOpening { None, Offered, Committed, Detached }
+    internal enum LinkOpening { None, Offered, Committed, Expired, Detached }
 
     #endregion
 
@@ -374,7 +374,10 @@ internal sealed class Page {
         if (OpenedByPage && TabId is not null) OpeningLink = LinkOpening.Detached;
     }
 
-    public void EndOpeningLink() => OpeningLink = LinkOpening.None;
+    /// An outstanding opener check can still free the tab to follow later
+    /// website rules, but it can no longer move the current navigation.
+    public void EndOpeningLink() => OpeningLink = StaysWithOpener && OpeningLink != LinkOpening.None
+        ? LinkOpening.Expired : LinkOpening.None;
 
     /// The page moves to `engine` for `reason`, and `engine` opens it anew and
     /// loads `address` once it has created it. Nothing the old engine showed
@@ -527,8 +530,10 @@ internal sealed class Page {
     public void Commit(string url, bool sameDocument) {
         if (!sameDocument) {
             if (OpeningLink != LinkOpening.None && url != AddressResolution.AboutBlank
-                && !url.StartsWith(AddressResolution.AboutBlank + "#", StringComparison.Ordinal))
-                OpeningLink = OpeningLink == LinkOpening.Offered ? LinkOpening.Committed : LinkOpening.None;
+                && !url.StartsWith(AddressResolution.AboutBlank + "#", StringComparison.Ordinal)) {
+                if (OpeningLink == LinkOpening.Offered) OpeningLink = LinkOpening.Committed;
+                else EndOpeningLink();
+            }
             // Reaching another page renews the crash budget. Finishing a load does
             // not, or a page that stops after every reload would reload forever.
             if (DocumentAddress is { } previous && !new WebAddress(previous).IsSamePage(new WebAddress(url))) crashes = 0;

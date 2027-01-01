@@ -248,9 +248,9 @@ public sealed partial class BrowserContractsTests {
         app.Send(new SelectDefaultEngine(EngineKind.WebKit));
         var profile = app.Pages.Hosted(opener)!.ProfileId;
         const string destination = "https://reddit.com/";
-        Guid Offer(bool window = false) {
+        Guid Offer(bool window = false, string url = destination) {
             app.Report(chromium, new PageOffered(Guid.NewGuid(), profile, opener, WindowId: null, window ? space : null,
-                destination, Foreground: true));
+                url, Foreground: true));
             var changes = app.Drain();
             var page = window ? Assert.Single(changes.OfType<OfferedWindowAdopted>()).PageId
                 : Assert.Single(changes.OfType<OfferedPageAdopted>()).PageId;
@@ -289,21 +289,37 @@ public sealed partial class BrowserContractsTests {
         app.Send(new DetachPageFromOpener(later));
         Assert.Same(chromium, app.Pages.Hosted(later)!.Engine);
 
-        void Stays(Guid page) {
+        app.Report(chromium, new NavigationCommitted(later, "https://later.example/", SameDocument: false));
+        Assert.Same(chromium, app.Pages.Hosted(later)!.Engine);
+
+        void Stays(Guid page, string url = destination) {
             app.Send(new DetachPageFromOpener(page));
-            app.Report(chromium, new NavigationStarted(page, destination, SameDocument: false));
+            app.Report(chromium, new NavigationStarted(page, url, SameDocument: false));
             Assert.Same(chromium, app.Pages.Hosted(page)!.Engine);
         }
         app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, true));
         Stays(Offer());
         app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, false));
         app.Send(new ChooseSiteEngine(space, new WebAddress(destination).Origin!, EngineKind.WebKit));
+        // The late answer still releases the tab for future website rules.
+        app.Report(chromium, new NavigationStarted(later, destination, SameDocument: false));
+        Assert.Same(webKit, app.Pages.Hosted(later)!.Engine);
         Stays(Offer(window: true));
         var origin = new WebAddress(TabUrl(app, workspace, space, source)).Origin!;
         app.Send(new PressSignIn(opener, new CredentialOrigin(origin.Scheme, origin.Host, origin.Port),
             new SignInSight(Asks: true, OffersWayOut: false, Account: null), "Sign in"));
         Assert.Equal(SignInStage.Asked, app.Pages.Hosted(opener)!.SignIn.Stage);
-        Stays(Offer());
+        const string provider = "https://login.example/authorize?client_id=discord&response_type=code";
+        app.Send(new ChooseSiteEngine(space, new WebAddress(provider).Origin!, EngineKind.WebKit));
+        var signingIn = Offer(url: provider);
+        Assert.Same(app.Pages.Hosted(opener)!.SignIn, app.Pages.Hosted(signingIn)!.SignIn);
+        Stays(signingIn, provider);
+
+        var unrelated = Offer();
+        Assert.Equal(SignInStage.None, app.Pages.Hosted(unrelated)!.SignIn.Stage);
+        app.Send(new DetachPageFromOpener(unrelated));
+        app.Report(chromium, new NavigationStarted(unrelated, destination, SameDocument: false));
+        Assert.Same(webKit, app.Pages.Hosted(unrelated)!.Engine);
     }
 
     /// A server's redirect reaches a site as a link to it does: youtube.com

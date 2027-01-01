@@ -251,8 +251,7 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         var chosen = Chosen(space, tab);
         if (opener is null) return (chosen ?? engines.Default, null);
         if (tab is null) return (opener.Engine, null);
-        if (opener.SignIn.Stage != SignInStage.None && (chosen is null || opener.SignIn.ContinuesAt(tab.Url)))
-            return (opener.Engine, opener.SignIn);
+        if (opener.SignIn.ForLink(tab.Url, chosen) is { } signIn) return (opener.Engine, signIn);
         return (chosen ?? LinkEngine(opener), null);
     }
 

@@ -58,9 +58,12 @@ internal sealed class SignInWatch(Guid pageId) {
 
     #region Actions - Watching
 
-    /// Whether a new tab continues this sign-in at the site or its provider.
     /// An unrelated link can follow its own website rule while the site waits.
-    public bool ContinuesAt(string? url) => way is { } active && url is not null && new WebAddress(url).Origin is { } origin
+    public SignInWatch? ForLink(string? url, Engine? chosen) =>
+        Stage != SignInStage.None && (chosen is null || ContinuesAt(url)) ? this : null;
+
+    /// Whether a new tab continues this sign-in at the site or its provider.
+    private bool ContinuesAt(string? url) => way is { } active && url is not null && new WebAddress(url).Origin is { } origin
         && (IsSites(origin.Host) || active.Provider is { } provider && IsProviders(provider, origin.Host)
             || SignInRequest.Read(url, active.Site.Host) is not null);
 
