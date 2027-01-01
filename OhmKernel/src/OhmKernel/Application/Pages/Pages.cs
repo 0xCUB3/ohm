@@ -261,15 +261,19 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         (device.PersistentPreferences() ?? device.Attached(source.WorkspaceId)?.Current.AppPreferences ?? AppPreferences.Default)
             .KeepsLinksInSameEngine ? source.Engine : engines.Default;
 
-    /// Starts taking the sign-in for `url` along to `page`, which just opened
-    /// on the engine its site is chosen for rather than `usual`, where a link
-    /// or the default engine would have opened it. A link's page showed
-    /// `document`. True when the page waits for it. Only an engine that makes
-    /// its pages in its own time can wait, and only one that runs in the app
-    /// is read, since reading another could start it.
-    internal bool OpensWithSignIn(Page page, Engine? usual, string? url, string? document, PageTurn turn) {
-        if (usual is null || ReferenceEquals(usual, page.Engine) || !usual.Kind.RunsInApp || page.Engine.Kind.RunsInApp
-            || !SignIns.Begin(page, usual, page.Engine, url, document, turn.Issue))
+    /// Starts taking the sign-in along to `page`, which just opened on the
+    /// engine chosen for the site `tab` shows, from the one that runs in the
+    /// app, whichever would have opened it without the choice. True when the
+    /// page waits for it. Only an engine that makes its pages in its own time
+    /// can wait, and only one that runs in the app is read, since reading
+    /// another could start it. A link within the site, from `opener` on the
+    /// chosen engine already, takes nothing: the person uses the site there.
+    internal bool OpensWithSignIn(Page page, SpaceState space, TabState? tab, Page? opener, PageTurn turn) {
+        if (page.Engine.Kind.RunsInApp || !ReferenceEquals(Chosen(space, tab), page.Engine)
+            || engines.All.FirstOrDefault(engine => engine.Kind.RunsInApp) is not { } left) return false;
+        bool continues = ReferenceEquals(opener?.Engine, page.Engine);
+        if (continues && SignInSite.Of(tab?.Url)?.Holds(opener?.DocumentAddress) == true
+            || !SignIns.Begin(page, left, page.Engine, tab?.Url, continues ? null : opener?.DocumentAddress, turn.Issue))
             return false;
         page.AwaitCreation(restore: null);
         return true;

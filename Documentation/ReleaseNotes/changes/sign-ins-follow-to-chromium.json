@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "sign-ins-follow-to-chromium",
+      "category": "fixed",
+      "message": "Fixed sites such as X opening signed out in Chromium when you were signed in to them in WebKit.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

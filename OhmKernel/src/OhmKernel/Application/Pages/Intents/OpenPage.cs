@@ -11,9 +11,9 @@ namespace OhmKernel.Contracts;
 /// to. A page opens on the engine chosen for the site its tab shows
 /// (`ChooseSiteEngine`) when that engine is registered, and otherwise on the
 /// default engine unless links keep their source's engine. Sign-in windows
-/// stay on the source's engine. That engine is asked to
-/// create it, once it took the site's sign-in along from the engine the page
-/// would open on without the choice (see `SignInCarries`). `OpenerTabId` names
+/// stay on the source's engine. Before creating the page, a chosen engine
+/// can take the site's sign-in along from the engine that runs in the app
+/// (see `SignInCarries`). `OpenerTabId` names
 /// the tab instead when it has no page, as for a link the person followed from
 /// a chat in Ask: the new tab goes back to it the same way, while it is in the
 /// Space, and no page chooses its engine. Refused when the workspace, Space or window
@@ -60,7 +60,7 @@ public sealed record OpenPage(Guid PageId, Guid WorkspaceId, Guid SpaceId, Guid?
         if (history is { } resumed) page.Resume(resumed.History, restores: restore is not null || resumed.Archived);
         turn.Changes.Publish(new PageOpened(page.State));
         if (restore is null && history is null
-            && pages.OpensWithSignIn(page, opener?.Engine ?? pages.Engines.Default, tab?.Url, opener?.DocumentAddress, turn)) return;
+            && pages.OpensWithSignIn(page, space, tab, opener, turn)) return;
         turn.Issue(engine, new CreatePage(page.Id, page.ProfileId, workspace.IsPrivateBrowsing, quickWindowFrameId ?? page.WindowId, restore));
     }
 

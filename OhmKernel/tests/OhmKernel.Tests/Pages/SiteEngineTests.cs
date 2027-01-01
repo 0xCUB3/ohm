@@ -138,10 +138,10 @@ public sealed partial class BrowserContractsTests {
         var (app, chromium, chromiumBinding, webKit, webKitBinding, _, workspace, window, space, _) = ChromiumPage();
         using var disposal = app;
         const string discord = "https://discord.com/", video = "https://youtube.com/", reddit = "https://reddit.com/";
-        foreach (var site in new[] { discord, video })
-            app.Send(new ChooseSiteEngine(space, new WebAddress(site).Origin!, EngineKind.Chromium));
         var (source, opener) = LiveTab(app, chromium, workspace, window, space, discord);
         app.Report(chromium, new NavigationCommitted(opener, discord, SameDocument: false));
+        foreach (var site in new[] { discord, video })
+            app.Send(new ChooseSiteEngine(space, new WebAddress(site).Origin!, EngineKind.Chromium));
         app.Send(new SelectDefaultEngine(EngineKind.WebKit));
 
         Guid Follow(string url) {
@@ -156,6 +156,9 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(EngineKind.WebKit, CreatedOn(Follow(reddit), chromiumBinding, webKitBinding));
         Assert.Equal(EngineKind.Chromium, CreatedOn(Follow(discord + "channels/123"), chromiumBinding, webKitBinding));
         var ruled = Follow(video);
+        // A different site chosen for Chromium checks for a WebKit sign-in before creation.
+        Assert.IsType<ReadSiteCookies>(webKitBinding.Commands[^1]);
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
         Assert.Equal(EngineKind.Chromium, CreatedOn(ruled, chromiumBinding, webKitBinding));
         app.Report(chromium, new PageCreated(ruled));
         app.Report(chromium, new NavigationStarted(ruled, video, SameDocument: false));
@@ -170,6 +173,7 @@ public sealed partial class BrowserContractsTests {
         // Typing a new address before the link commits replaces the opening navigation.
         app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, false));
         var replaced = Follow(video);
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
         app.Report(chromium, new PageCreated(replaced));
         const string typed = "https://typed.example/";
         app.Send(new Navigate(replaced, typed));

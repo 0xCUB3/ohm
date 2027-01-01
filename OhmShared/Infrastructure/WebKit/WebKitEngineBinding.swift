@@ -344,11 +344,23 @@ final class WebKitEngineBinding: EngineBinding {
 
     // MARK: - Actions - Data
 
+    /// The store the profile's pages use.
+    func openStore(for profileID: UUID) -> WKWebsiteDataStore? {
+        memoryStores[profileID] ?? persistentStores[profileID]
+    }
+
+    /// The store the profile has, if any. One still taking back the session
+    /// cookies of the last run comes once it has them, so a reader misses none
+    /// and none come back after an erasure.
     func existingStore(for profileID: UUID, ephemeral: Bool) -> () async -> WKWebsiteDataStore? {
-        let live = memoryStores[profileID] ?? persistentStores[profileID]
+        let live = openStore(for: profileID)
+        let restore = pendingSessionRestores[profileID]
         let looksOnDisk = live == nil && !ephemeral && !keepsProfilesInMemory
         return {
-            if let live { return live }
+            if let live {
+                await restore?.value
+                return live
+            }
             return looksOnDisk ? await Self.storeOnDisk(for: profileID) : nil
         }
     }

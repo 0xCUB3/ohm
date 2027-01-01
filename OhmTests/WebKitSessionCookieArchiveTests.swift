@@ -119,6 +119,78 @@ final class WebKitSessionCookieArchiveTests: XCTestCase {
         XCTAssertEqual(archive.load(for: profileID).map(\.name), ["wide"])
     }
 
+    /// A page can move to another engine before WebKit has its session cookies
+    /// back, or before it opened the profile at all, and its sign-in may be one.
+    func testASignInReadAfterARelaunchHoldsItsSessionCookies() async throws {
+        let (archive, profileID) = savedSession()
+        let read = ReadSiteCookies(
+            profileID: profileID, host: "www.example.com", signInHosts: [], readingID: UUID())
+
+        let opened = WebKitEngineBinding(keepsProfilesInMemory: false, sessionCookies: archive)
+        let store = opened.store(for: profileID)
+        XCTAssertNotNil(opened.pendingSessionRestores[profileID])
+        let whileRestoring = await read.cookies(keptBy: opened)()
+        XCTAssertEqual(whileRestoring, [Self.session])
+
+        // A store only on disk is read beside the archive and never written to.
+        for cookie in await store.httpCookieStore.allCookies() { await store.httpCookieStore.deleteCookie(cookie) }
+        let unopened = WebKitEngineBinding(keepsProfilesInMemory: false, sessionCookies: archive)
+        let fromDisk = await read.cookies(keptBy: unopened)()
+        XCTAssertEqual(fromDisk, [Self.session])
+        let written = await store.httpCookieStore.allCookies()
+        XCTAssertEqual(written, [])
+    }
+
+    /// Clearing website data while WebKit still takes back its session cookies
+    /// must not let them return once it is done.
+    func testAnErasureDuringTheSessionCookieRestoreLeavesNone() async throws {
+        let erasures: [@MainActor (UUID, WebKitEngineBinding) -> Void] = [
+            { profileID, binding in
+                EraseBrowsingData(
+                    profileID: profileID, ephemeral: false, since: nil, categories: [.siteData], erasureID: UUID()
+                ).perform(on: binding)
+            },
+            { profileID, binding in
+                EraseSiteData(
+                    profileID: profileID, ephemeral: false, hosts: ["example.com"], categories: [.siteData],
+                    erasureID: UUID()
+                ).perform(on: binding)
+            },
+        ]
+        for erase in erasures {
+            let (archive, profileID) = savedSession()
+            let binding = WebKitEngineBinding(keepsProfilesInMemory: false, sessionCookies: archive)
+            let store = binding.store(for: profileID)
+            let restore = try XCTUnwrap(binding.pendingSessionRestores[profileID])
+            erase(profileID, binding)
+            await restore.value
+
+            var left = await store.httpCookieStore.allCookies()
+            for _ in 0..<100 where !left.isEmpty {
+                try await Task.sleep(for: .milliseconds(20))
+                left = await store.httpCookieStore.allCookies()
+            }
+            XCTAssertEqual(left, [])
+            XCTAssertEqual(archive.load(for: profileID), [])
+        }
+    }
+
+    private static let session = SiteCookie(
+        name: "session", value: "1", domain: "example.com", hostOnly: false, path: "/",
+        expires: nil, secure: true, httpOnly: true, sameSite: .lax, partition: nil)
+
+    /// What a run that was signed in to example.com left for a new profile.
+    private func savedSession() -> (WebKitSessionCookieArchive, UUID) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-session-cookie-sign-in-\(UUID().uuidString)", isDirectory: true)
+        let profileID = UUID()
+        removeStoreAfterTest(for: profileID)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let archive = WebKitSessionCookieArchive(directory: directory)
+        archive.save([Self.session], for: profileID)
+        return (archive, profileID)
+    }
+
     /// A site rotates one cookie and expires another, then WebKit's networking
     /// process dies long before its own delayed write. The next rotation runs
     /// in the process WebKit starts in its place.
