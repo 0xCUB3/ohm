@@ -10,18 +10,19 @@ struct OrbitProviderIcon: View {
     var fallbackSymbol: String = "cpu"
     var size: CGFloat = 15
     var muted: Bool = false
+    var monochrome: Bool = false
 
     // MARK: - Body
 
     var body: some View {
         Group {
             if let artwork = OrbitProviderArtwork.matching(providerID: providerID) {
-                artwork.image
+                (monochrome ? artwork.monochromeImage : artwork.image)
                     .resizable()
                     .scaledToFit()
                     .foregroundStyle(.primary)
-                    .saturation(muted ? 0 : 1)
-                    .opacity(muted ? 0.7 : 1)
+                    .saturation(monochrome || muted ? 0 : 1)
+                    .opacity(monochrome ? 0.68 : 1)
             } else {
                 Image(systemName: Self.symbol(for: fallbackSymbol))
                     .font(.system(size: size * 0.82, weight: .medium))
@@ -29,6 +30,7 @@ struct OrbitProviderIcon: View {
             }
         }
         .frame(width: size, height: size, alignment: .center)
+        .opacity(muted ? 0.7 : 1)
         .opacity(isEnabled ? 1 : 0.45)
         .accessibilityHidden(true)
     }

@@ -4,17 +4,18 @@ import SwiftUI
 struct OrbitProviderArtwork: Hashable, Sendable {
     // MARK: - Static Variables
 
-    static let claude = Self(assetName: "AskProviderClaude", idPrefixes: ["claude"])
-    static let codex = Self(assetName: "AskProviderCodex", idPrefixes: ["codex", "openai", "gpt"])
-    static let antigravity = Self(assetName: "AskProviderAntigravity", idPrefixes: ["antigravity", "agy"])
+    static let claude = Self(assetName: "AskProviderClaude", idPrefixes: ["claude"], isSilhouette: true)
+    static let codex = Self(assetName: "AskProviderCodex", idPrefixes: ["codex", "openai", "gpt"], isSilhouette: true)
+    static let antigravity = Self(
+        assetName: "AskProviderAntigravity", idPrefixes: ["antigravity", "agy"], isSilhouette: true)
     static let cursor = Self(assetName: "AskProviderCursor", idPrefixes: ["cursor"])
     static let openCode = Self(assetName: "AskProviderOpenCode", idPrefixes: ["opencode"])
     static let grok = Self(assetName: "AskProviderGrok", idPrefixes: ["grok"])
     static let fx = Self(assetName: "AskProviderFx", idPrefixes: ["fx"])
     static let kiro = Self(assetName: "AskProviderKiro", idPrefixes: ["kiro"])
-    static let muse = Self(assetName: "AskProviderMuse", idPrefixes: ["muse"])
+    static let muse = Self(assetName: "AskProviderMuse", idPrefixes: ["muse"], isSilhouette: true)
     static let pi = Self(assetName: "AskProviderPi", idPrefixes: ["pi"])
-    static let gemini = Self(assetName: "AskProviderGemini", idPrefixes: ["gemini"])
+    static let gemini = Self(assetName: "AskProviderGemini", idPrefixes: ["gemini"], isSilhouette: true)
     /// The Agent Client Protocol's own mark, for an agent a person adds by its command.
     static let customACP = Self(assetName: "AskProviderACP", idPrefixes: ["custom"])
     static let all = [
@@ -27,7 +28,11 @@ struct OrbitProviderArtwork: Hashable, Sendable {
     /// What the provider's IDs start with; a second instance adds a suffix, as in `claude-2`.
     private let idPrefixes: [String]
 
+    /// A template keeps only the alpha channel. Marks with interior artwork need their original shading.
+    private var isSilhouette = false
+
     var image: Image { Image(assetName) }
+    var monochromeImage: Image { isSilhouette ? image.renderingMode(.template) : image }
 
     // MARK: - Actions - Lookup
 

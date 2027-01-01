@@ -102,7 +102,7 @@ struct OrbitAskChatRow: View {
         return HStack(spacing: 6) {
             OrbitProviderIcon(
                 providerID: chat?.providerID ?? task?.providerID, fallbackSymbol: "person.2", size: 14,
-                muted: !isActive
+                muted: !isActive, monochrome: true
             )
             .frame(width: OrbitAskStepMetrics.iconWidth)
             HStack(spacing: 5) {

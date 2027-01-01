@@ -110,7 +110,8 @@ private struct VersoRequestRow: View {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
-                        OrbitProviderIcon(providerID: run.providerID ?? run.turns.last?.providerID, size: 16)
+                        OrbitProviderIcon(
+                            providerID: run.providerID ?? run.turns.last?.providerID, size: 16, monochrome: true)
                         Text(verbatim: OrbitAgentInsight.title(run.title))
                         Spacer(minLength: 4)
                         Text(verbatim: ask.place(of: run) ?? "")
