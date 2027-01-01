@@ -282,7 +282,7 @@ struct OrbitMobileAskChatList: View {
     private func chatContextMenu(chatID: UUID, fallback: BrowserAskThread, ask: AskSessionStore) -> some View {
         Group {
             let current = ask.thread(chatID) ?? fallback
-            OrbitMobileAskChatMenu(model: model, chat: current)
+            VersoRunMenu(model: model, chat: current) { model.perform($0, on: $1) }
             Divider()
             Button("Rename", systemImage: "pencil") {
                 newTitle = current.title
@@ -561,31 +561,5 @@ private struct OrbitMobileAskSearchField: View {
         .padding(.trailing, query.isEmpty ? 12 : 0)
         .frame(height: 44)
         .background(fill, in: .capsule)
-    }
-}
-
-struct OrbitMobileAskChatMenu: View {
-    let model: MobileBrowserRootModel
-    let chat: BrowserAskThread
-    var isOpen = false
-
-    var body: some View {
-        if let ask = model.askStore, ask.isVisible(chat) {
-            Group {
-                if isOpen { Button("Find in Chat", systemImage: "magnifyingglass") { model.askFinder.isShown = true } }
-                ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
-                    AskChatActionButton(action: action, chat: chat) { model.perform($0, on: $1) }
-                }
-                if isOpen, chat.boundTabID != nil, chat.isRunning || chat.leaseHeldByUser {
-                    let held = chat.leaseHeldByUser
-                    Button(held ? "Resume" : "Take Over", systemImage: held ? "play.circle" : "hand.raised") {
-                        if held { ask.handBack(chat.id) } else { ask.takeOver(chat.id) }
-                    }
-                }
-                AskChatSpaceMenu(chat: chat, ask: ask, browser: model.browser)
-                AskChatMacMenu(chat: chat, ask: ask)
-            }
-            .labelStyle(.titleAndIcon)
-        }
     }
 }

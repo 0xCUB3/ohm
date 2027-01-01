@@ -36,6 +36,12 @@ struct OrbitApprovalCard: View {
     // MARK: - Static Variables
 
     private static let maxVisibleDiffs = 4
+    #if os(iOS)
+        /// What is asked for shows before the buttons that allow it.
+        private static let opensDetails = true
+    #else
+        private static let opensDetails = false
+    #endif
 
     // MARK: - Variables
 
@@ -51,7 +57,7 @@ struct OrbitApprovalCard: View {
     /// Opens a local tab in place without stopping a waiting sign-in turn.
     var onOpenLocalTab: ((UUID) -> Void)? = nil
 
-    @State private var showsDetail = false
+    @State private var showsDetail = Self.opensDetails
     @State private var showsPathEntry = false
     @State private var typedPath = ""
     @State private var oneTimeCode = ""
@@ -155,6 +161,12 @@ struct OrbitApprovalCard: View {
     private var path: String { trimmedNonEmpty(typedPath) ?? "" }
     private var detail: String? { trimmedNonEmpty(approval.detail) }
 
+    #if os(iOS)
+        @Environment(\.verticalSizeClass) private var verticalSizeClass
+        /// Keeps the card near a third of the screen, with the buttons in reach under it.
+        private var detailHeight: CGFloat { verticalSizeClass == .compact ? 96 : 190 }
+    #endif
+
     // MARK: - Body
 
     var body: some View {
@@ -196,19 +208,29 @@ struct OrbitApprovalCard: View {
             }
             if detail != nil || !hiddenFields.isEmpty {
                 DisclosureGroup("Details", isExpanded: $showsDetail) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if !hiddenFields.isEmpty { diffList(hiddenFields) }
-                        if let detail {
-                            ScrollView {
-                                Text(verbatim: detail).font(.subheadline.monospaced()).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                    #if os(iOS)
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if !hiddenFields.isEmpty { diffList(hiddenFields) }
+                                if let detail { detailText(detail).foregroundStyle(.primary) }
                             }
-                            .scrollBounceBehavior(.basedOnSize)
-                            .frame(maxHeight: 160)
-                            .fixedSize(horizontal: false, vertical: true)
                         }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(maxHeight: detailHeight)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
+                    #else
+                        VStack(alignment: .leading, spacing: 6) {
+                            if !hiddenFields.isEmpty { diffList(hiddenFields) }
+                            if let detail {
+                                ScrollView { detailText(detail) }
+                                    .scrollBounceBehavior(.basedOnSize)
+                                    .frame(maxHeight: 160)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                    #endif
                 }
                 .font(.subheadline).foregroundStyle(.secondary)
                 .accessibilityIdentifier("\(accessibilityPrefix)-details")
@@ -256,6 +278,11 @@ struct OrbitApprovalCard: View {
                 Text(verbatim: queuePosition).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func detailText(_ detail: String) -> some View {
+        Text(verbatim: detail).font(.subheadline.monospaced()).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var actionRow: some View {

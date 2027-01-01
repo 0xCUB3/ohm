@@ -156,8 +156,9 @@ struct OrbitMobileAskPane: View {
                         }
                         if let shownChat {
                             Menu {
-                                OrbitMobileAskChatMenu(model: model, chat: shownChat, isOpen: true)
-                                    .labelStyle(.titleAndIcon)
+                                VersoRunMenu(model: model, chat: shownChat, isOpen: true) {
+                                    model.perform($0, on: $1)
+                                }
                             } label: {
                                 Label("More", systemImage: "ellipsis")
                                     .labelStyle(.iconOnly)

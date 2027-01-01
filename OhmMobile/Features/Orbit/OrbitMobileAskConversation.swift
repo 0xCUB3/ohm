@@ -1,3 +1,4 @@
+import ObjectiveC
 import OhmCore
 import SwiftUI
 
@@ -36,6 +37,8 @@ struct OrbitMobileAskConversation: View {
 
     let model: MobileBrowserRootModel
     let chatID: UUID?
+    /// Whether the window's stage shows it, rather than an Agents tab.
+    var isOnStage = false
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -44,7 +47,7 @@ struct OrbitMobileAskConversation: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var surfaceID = UUID()
     @State private var pace = OrbitAskPace()
-    @State private var places = OrbitAskTurnPlaces()
+    @State private var ownPlaces = OrbitAskTurnPlaces()
     @State private var fileOpener = OrbitAskFileOpener()
     @State private var previewedFile: OrbitAskPreviewedFile?
     @State private var scratchpadStore = OrbitAskScratchpadStore.shared
@@ -57,6 +60,10 @@ struct OrbitMobileAskConversation: View {
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
 
     private var ask: AskSessionStore? { ohm?.intelligence?.ask }
+    /// Which steps are open. On the stage they stay so for when the person comes back.
+    private var places: OrbitAskTurnPlaces {
+        isOnStage ? chatID.map { VersoOpenSteps.state(for: model).places(of: $0) } ?? ownPlaces : ownPlaces
+    }
     private var margin: CGFloat { horizontalSizeClass == .regular ? 24 : 16 }
 
     /// The chat being read, which clears its unread mark.
@@ -64,9 +71,9 @@ struct OrbitMobileAskConversation: View {
     /// swipe neighbor previews and conversations covered by the Switcher or search overlay.
     /// Keeps `viewedID` active while a Live Page takeover sheet/cover is open so the host Mac does not re-notify.
     private var viewedID: UUID? {
-        let isVisible = model.shownAskTab != nil || (model.isWide && model.showsAgentsBeside)
+        let isVisible = isOnStage || model.shownAskTab != nil || (model.isWide && model.showsAgentsBeside)
         guard scenePhase == .active, isVisible else { return nil }
-        if ask?.activeTakeover != nil { return chatID }
+        if ask?.activeTakeover != nil || chatID.map({ model.stage == .drive($0) }) == true { return chatID }
         guard !isCovered, model.presentation.sheet == nil else { return nil }
         return chatID
     }
@@ -94,9 +101,9 @@ struct OrbitMobileAskConversation: View {
                 let isHydrating = ask.isThreadHydrating(chatID)
                 if let chat = ask.hydratedThreadSnapshot(chatID), !chat.turns.isEmpty, !awaitsTurns(chat) {
                     VStack(spacing: 0) {
-                        // A stack has its own way back.
+                        // The stage has its own way back.
                         OrbitAskParentBar(
-                            ask: ask, chatID: chat.id, margin: margin, showsParent: true,
+                            ask: ask, chatID: chat.id, margin: margin, showsParent: !isOnStage,
                             open: open)
                         transcript(of: chat, in: ask)
                     }
@@ -159,7 +166,14 @@ struct OrbitMobileAskConversation: View {
 
     private func turnsLoad(of id: UUID) -> AskTurnsLoad? { turnsLoad?.chatID == id ? turnsLoad?.outcome : nil }
 
-    private func open(_ chat: BrowserAskThread) { model.showAsk(.chat(chat.id)) }
+    private func open(_ chat: BrowserAskThread) {
+        if isOnStage { model.open(run: chat.id) } else { model.showAsk(.chat(chat.id)) }
+    }
+
+    private func openLink(_ link: URL, from page: BrowserAskReadPage?) -> Bool {
+        guard isOnStage, let chatID else { return model.openLink(link, from: page) }
+        return model.openLink(link, from: page, of: chatID)
+    }
 
     /// Where the person reads in chat `id`, kept on the session store so returning restores it.
     private func reading(of id: UUID, in ask: AskSessionStore) -> OrbitAskReading {
@@ -353,7 +367,7 @@ struct OrbitMobileAskConversation: View {
                                     fileOpener.open(fileLink, from: hostFiles, fromRow: false)
                                     return true
                                 }
-                                return model.openLink(url, from: page)
+                                return openLink(url, from: page)
                             },
                             onOpenChat: { ask.visibleThreadMetadata($0).map(open) },
                             onReportProblem: { model.reportProblem(turn: $0) }
@@ -373,7 +387,9 @@ struct OrbitMobileAskConversation: View {
                         }
                     }
                 } footer: {
-                    OrbitMobileRemoteSurfaceSlot(model: model, thread: chat, ask: ask)
+                    OrbitMobileRemoteSurfaceSlot(thread: chat, ask: ask, showsLive: isOnStage) {
+                        openLink($0, from: nil)
+                    }
                     if chat.hasPendingSecretPrompt, chat.hostDeviceID != nil {
                         let macName = ask.hostName(for: chat.hostDeviceID)
                         Label {
@@ -482,10 +498,40 @@ struct OrbitMobileAskConversation: View {
     }
 }
 
+// MARK: - Open Steps
+
+/// Which steps are open in each run a window showed, so they are when the person comes back to it.
+@MainActor
+private final class VersoOpenSteps {
+    // MARK: - Static Variables
+
+    private static var associationKey: UInt8 = 0
+
+    // MARK: - Variables
+
+    private var places: [UUID: OrbitAskTurnPlaces] = [:]
+
+    // MARK: - Actions
+
+    static func state(for model: MobileBrowserRootModel) -> VersoOpenSteps {
+        if let existing = objc_getAssociatedObject(model, &associationKey) as? VersoOpenSteps { return existing }
+        let created = VersoOpenSteps()
+        objc_setAssociatedObject(model, &associationKey, created, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return created
+    }
+
+    func places(of run: UUID) -> OrbitAskTurnPlaces {
+        if let known = places[run] { return known }
+        let created = OrbitAskTurnPlaces()
+        places[run] = created
+        return created
+    }
+}
+
 // MARK: - Pairing
 
 /// Says that Ask needs a Mac, and links one right there.
-private struct OrbitMobileAskPairingPrompt: View {
+struct OrbitMobileAskPairingPrompt: View {
     // MARK: - Variables
 
     let deviceLink: DeviceLinkSessionStore
@@ -523,30 +569,109 @@ private struct OrbitMobileAskPairingPrompt: View {
 private struct OrbitMobileRemoteSurfaceSlot: View {
     // MARK: - Variables
 
-    let model: MobileBrowserRootModel
     let thread: BrowserAskThread
     let ask: AskSessionStore
+    /// Whether what the chat works in now shows its live picture, and the rest stay chips.
+    let showsLive: Bool
+    let openHere: (URL) -> Bool
     @Environment(\.scenePhase) private var scenePhase
+    @State private var isSettled = false
 
     // MARK: - Body
 
     var body: some View {
         if OhmAIFeatures.shared.isEnabled, thread.hostDeviceID != nil {
-            let remoteSurfaces = ask.takeover.surfaces(
+            let surfaces = ask.takeover.surfaces(
                 for: thread.id,
                 hostDeviceID: thread.hostDeviceID,
                 remoteSessionID: thread.remoteSessionID
             )
-            if !remoteSurfaces.isEmpty {
-                OrbitAskRemoteSurfaceDeck(
-                    surfaces: remoteSurfaces,
-                    thread: thread,
-                    ask: ask,
-                    hostName: ask.hostName(for: thread.hostDeviceID),
-                    hostSymbol: ask.hosts.first { $0.id == thread.hostDeviceID }?.symbol ?? "desktopcomputer",
-                    openHere: { model.openLink($0, from: nil) },
-                    isWatched: scenePhase == .active
+            let showsLive =
+                showsLive && !thread.leaseHeldByUser && thread.pendingApproval?.opensRemotePage(in: thread) != true
+            let live = showsLive ? surfaces.first(where: \.isWorking) : nil
+            let others = surfaces.filter { $0.id != live?.id }
+            let hostName = ask.hostName(for: thread.hostDeviceID)
+            let hostSymbol = ask.hosts.first { $0.id == thread.hostDeviceID }?.symbol ?? "desktopcomputer"
+            if let live {
+                OrbitAskRemoteSurfaceInlineCard(
+                    surface: live, thread: thread, ask: ask, hostName: hostName, hostSymbol: hostSymbol,
+                    openHere: openHere, isWatched: scenePhase == .active && isSettled
                 )
+                .id(live.id)
+                .modifier(VersoPreviewDelay(isSettled: $isSettled))
+            }
+            if !others.isEmpty {
+                OrbitAskRemoteSurfaceDeck(
+                    surfaces: others, thread: thread, ask: ask, hostName: hostName, hostSymbol: hostSymbol,
+                    openHere: openHere, isWatched: scenePhase == .active)
+            }
+        }
+    }
+}
+
+/// Waits to ask for a live picture until the view this one replaced has let go of its own, which is kept under the same
+/// surface and would take this one's along.
+private struct VersoPreviewDelay: ViewModifier {
+    @Binding var isSettled: Bool
+
+    func body(content: Content) -> some View {
+        content.task {
+            try? await Task.sleep(for: .milliseconds(600))
+            isSettled = !Task.isCancelled
+        }
+    }
+}
+
+/// The live picture of what a run works in on its Mac, asked for only while it is on screen.
+struct VersoLiveThumbnail: View {
+    // MARK: - Static Variables
+
+    private static let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+
+    // MARK: - Variables
+
+    let run: BrowserAskThread
+    let ask: AskSessionStore
+    let drive: () -> Void
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isSettled = false
+
+    private var surface: AskRemoteSurface? {
+        let surfaces = ask.takeover.surfaces(
+            for: run.id, hostDeviceID: run.hostDeviceID, remoteSessionID: run.remoteSessionID)
+        return surfaces.first(where: \.isWorking) ?? surfaces.first
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        Group {
+            if let surface {
+                Button(action: drive) {
+                    OrbitAskRemotePreviewImage(
+                        surface: surface, symbolSize: 16, placeholderRingSize: 12, takeover: ask.takeover,
+                        threadID: run.id, hostDeviceID: run.hostDeviceID, remoteSessionID: run.remoteSessionID,
+                        isWatched: scenePhase == .active && isSettled
+                    )
+                    .id(surface.id)
+                    .frame(width: 84, height: 54)
+                    .background(.background)
+                    .clipShape(Self.shape)
+                    .overlay { Self.shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
+                    .contentShape(Self.shape)
+                }
+                .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.985))
+                .accessibilityLabel(Text("View \(surface.title)"))
+            } else {
+                Color.clear.frame(width: 0, height: 0)
+            }
+        }
+        .modifier(VersoPreviewDelay(isSettled: $isSettled))
+        .task(id: scenePhase) {
+            guard scenePhase == .active, let host = run.hostDeviceID, let session = run.remoteSessionID else { return }
+            while !Task.isCancelled {
+                await ask.takeover.refreshSurfaces(for: run.id, remoteSessionID: session, hostDeviceID: host)
+                try? await Task.sleep(for: .seconds(4))
             }
         }
     }
