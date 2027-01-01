@@ -12,7 +12,7 @@ namespace OhmKernel.Native;
 public static class ContractCodec {
     /// SHA-256 of the canonical contract schema.
     public static ReadOnlySpan<byte> Fingerprint => [
-        0xf3, 0xe4, 0x73, 0x2f, 0xca, 0x22, 0x1d, 0xdd, 0x5c, 0x54, 0x4e, 0xfa, 0xce, 0x0a, 0xef, 0xe1, 0xff, 0xd8, 0xf6, 0x5f, 0xf5, 0x72, 0x1f, 0xec, 0xb9, 0xdb, 0x4e, 0xfe, 0xde, 0x36, 0x3d, 0x80
+        0x77, 0xd0, 0xf8, 0xb9, 0x1a, 0xa9, 0xee, 0x86, 0x13, 0x0e, 0x9d, 0x27, 0x42, 0x5b, 0x03, 0xd1, 0xa4, 0x8f, 0xec, 0x3f, 0x59, 0x91, 0x95, 0x45, 0x3a, 0xac, 0xc0, 0x11, 0x80, 0x5a, 0xa2, 0x20
     ];
 
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
@@ -21144,6 +21144,7 @@ public static class ContractCodec {
             reader.ReadGuid(),
             reader.ReadPresence() ? (TabPlacement?)ReadTabPlacement(reader) : null,
             reader.ReadPresence() ? (Guid?)reader.ReadGuid() : null,
+            reader.ReadPresence() ? (Guid?)reader.ReadGuid() : null,
             reader.ReadPresence() ? (Guid?)reader.ReadGuid() : null);
     }
 
@@ -21170,6 +21171,12 @@ public static class ContractCodec {
         if (value.BeforeTabId is { } presentBeforeTabId) {
             writer.WritePresence(true);
             writer.WriteGuid(presentBeforeTabId);
+        } else {
+            writer.WritePresence(false);
+        }
+        if (value.BeforeFolderId is { } presentBeforeFolderId) {
+            writer.WritePresence(true);
+            writer.WriteGuid(presentBeforeFolderId);
         } else {
             writer.WritePresence(false);
         }

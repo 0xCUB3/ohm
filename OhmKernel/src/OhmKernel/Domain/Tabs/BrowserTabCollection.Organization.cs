@@ -113,6 +113,18 @@ public sealed partial class BrowserTabCollection {
             && remaining[insertion - 1].SplitGroupId == split) throw new Rejected(new SplitBoundary());
     }
 
+    /// Where a tab ends the list of `placement`'s section, or of the folders
+    /// `within`: after the last tab at any depth there, and before the Start
+    /// Pages, which no list shows.
+    private static int ListEnd(List<BrowserTab> tabs, TabPlacement placement, HashSet<Guid>? within) {
+        int last = tabs.FindLastIndex(tab => tab.Placement == placement && !tab.Content.IsStartPage
+            && (within is null || tab.FolderId is { } folder && within.Contains(folder)));
+        if (last >= 0) return last + 1;
+        if (within is not null) return ListEnd(tabs, placement, within: null);
+        int first = tabs.FindIndex(tab => tab.Placement == placement);
+        return first >= 0 ? first : NextSection(tabs, placement);
+    }
+
     private static int SectionEnd(List<BrowserTab> remaining, TabPlacement location) {
         int last = remaining.FindLastIndex(t => t.Placement == location);
         return last >= 0 ? last + 1 : NextSection(remaining, location);

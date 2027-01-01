@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "safari-tab-dragging",
+      "category": "improved",
+      "message": "Tabs in the Separate and Compact layouts now follow the pointer as you drag them while the others slide aside. Drag a tab into the pinned tabs to pin it, drag a pinned tab out to unpin it, or pull a tab off the bar to open it in a new window.",
+      "platforms": ["mac"]
+    }
+  ]
+}

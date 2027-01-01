@@ -5,17 +5,17 @@ namespace OhmKernel.Contracts;
 
 /// Moves a tab to the Space `DestinationSpaceId`: into `FolderId` or to the
 /// top level of `Placement`'s section there, or of the section it is in,
-/// before the tab `BeforeTabId` or after the section's last tab. A split
-/// member leaves its split. The window that asked shows the tab it showed
+/// before the tab `BeforeTabId` or the folder `BeforeFolderId` in the same
+/// list, or after the section's last tab. A split member leaves its split. The window that asked shows the tab it showed
 /// before in the Space the tab left, when it showed the moved one; when this
 /// device's link preferences follow moved tabs, it moves to the destination
 /// and shows the moved tab. Saved with the sync journal before the intent
 /// returns. Refused with `AlreadyInSpace` for the Space the tab is in, with
 /// `TabLimitReached` or `PinnedTabsFull` when the destination has no room, and
 /// with `UnknownFolder` or `InvalidFolderPlacement` for a folder that is not
-/// there or not in the section.
+/// there, not in the section or, for `BeforeFolderId`, not in that list.
 public sealed record MoveTabToSpace(Guid WorkspaceId, Guid WindowId, Guid SpaceId, Guid TabId, Guid DestinationSpaceId,
-    TabPlacement? Placement, Guid? FolderId, Guid? BeforeTabId) : SessionIntent(WorkspaceId) {
+    TabPlacement? Placement, Guid? FolderId, Guid? BeforeTabId, Guid? BeforeFolderId) : SessionIntent(WorkspaceId) {
     #region Actions - Session
 
     /// Moves the tab to another Space of this workspace. The issuing window
@@ -36,6 +36,8 @@ public sealed record MoveTabToSpace(Guid WorkspaceId, Guid WindowId, Guid SpaceI
             space.Tabs.Select(tab => tab.Id).Where(id => id != TabId).ToHashSet());
         var shown = edited.TransferTo(receiving, TabId, followUp.Window?.Tab(space.Id), fallback, Placement,
             FolderId, BeforeTabId, afterSelection: false, shownThere, turn.Now);
+        if (BeforeFolderId is { } next)
+            receiving.FileTabs([TabId], receiving.Tab(TabId).Placement, FolderId, turn.Now, beforeFolder: next);
         if (follows) {
             receiving.Tab(TabId).Activate(turn.Now);
             shownThere = TabId;

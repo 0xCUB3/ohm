@@ -115,7 +115,7 @@ public sealed partial class BrowserContractsTests {
         var window = device.Open(f.Space, (f.Space, f.Open));
         device.Send(new ShowTab(window, f.Space, f.Left));
         MoveTabToSpace Moving(Guid tab, Guid destination, TabPlacement? placement = null) =>
-            new(device.Workspace, window, f.Space, tab, destination, placement, null, null);
+            new(device.Workspace, window, f.Space, tab, destination, placement, null, null, null);
         var before = core.Current;
 
         Assert.Equal(f.Space, Assert.IsType<AlreadyInSpace>(Assert.Throws<Rejected>(() =>
@@ -137,6 +137,77 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal((f.Other, (Guid?)f.Last), (device.Space(window), device.Tab(window, f.Other)));
         Assert.Equal([f.Resident, f.Left, f.Last], core.Current.Spaces[1].Tabs.Where(tab => tab.Placement == TabPlacement.Current)
             .Select(tab => tab.Id));
+    }
+
+    /// The tab lands before the folder in the same turn that moves it, and a folder it can't lie before moves nothing.
+    [Fact]
+    public void AMoveToAnotherSpaceBeforeAFolderLandsThereOrChangesNeitherSpace() {
+        var f = new BatchSpace();
+        using var device = new TestDevice(f.Session);
+        var core = device.Authority;
+        var window = device.Open(f.Space, (f.Space, f.Open));
+        Guid folder = Guid.NewGuid(), inside = Guid.NewGuid();
+        CreateFolder Creating(Guid id, Guid? parent, params Guid[] tabs) => new(device.Workspace, f.Other, id, TabPlacement.Current,
+            parent, "Work", FolderState.DefaultColor, FolderState.DefaultSymbol, tabs, LeavesSplits: false);
+        device.Send(Creating(folder, null, f.Resident));
+        device.Send(Creating(inside, folder));
+        MoveTabToSpace Moving(Guid before, TabPlacement placement) =>
+            new(device.Workspace, window, f.Space, f.Left, f.Other, placement, null, null, before);
+        var before = core.Current;
+
+        Assert.IsType<UnknownFolder>(Assert.Throws<Rejected>(() => device.Send(Moving(Guid.NewGuid(), TabPlacement.Current))).Rejection);
+        Assert.IsType<InvalidFolderPlacement>(Assert.Throws<Rejected>(() => device.Send(Moving(inside, TabPlacement.Current))).Rejection);
+        Assert.IsType<InvalidFolderPlacement>(Assert.Throws<Rejected>(() => device.Send(Moving(folder, TabPlacement.Saved))).Rejection);
+        Assert.Same(before, core.Current);
+
+        device.Send(Moving(folder, TabPlacement.Current));
+        Assert.DoesNotContain(core.Current.Spaces[0].Tabs, tab => tab.Id == f.Left);
+        var list = core.Current.Spaces[1].Sidebar.Lists.Single(list => list.Section == TabPlacement.Current && list.FolderId is null);
+        Assert.Equal([f.Left, folder], list.Rows.Select(row => row.Id));
+    }
+
+    /// A folder that ends the list is part of it, so a tab that goes to the end goes after it, with tabs in it or none,
+    /// and before the Start Page, which the list doesn't show.
+    [Theory, InlineData(false), InlineData(true)]
+    public void AMoveToTheEndOfAnotherSpaceGoesAfterItsLastFolder(bool hasStartPage) {
+        var f = new BatchSpace();
+        using var device = new TestDevice(f.Session);
+        var core = device.Authority;
+        var window = device.Open(f.Space, (f.Space, f.Open));
+        Guid folder = Guid.NewGuid(), inside = Guid.NewGuid(), empty = Guid.NewGuid(), start = Guid.NewGuid();
+        Guid filed = Guid.NewGuid(), nested = Guid.NewGuid();
+        void Open(Guid tab) => device.Send(new OpenTab(device.Workspace, window, f.Other, tab,
+            new TabContent("https://filed.example/", View: null, Title: null), TabPlacement.Current, AfterTabId: null, Shows: false));
+        void Create(Guid id, Guid? parent, params Guid[] tabs) => device.Send(new CreateFolder(device.Workspace, f.Other, id,
+            TabPlacement.Current, parent, "Work", FolderState.DefaultColor, FolderState.DefaultSymbol, tabs, LeavesSplits: false));
+        Guid[] Listed(Guid? parent) => [.. core.Current.Spaces[1].Sidebar.Lists.Single(list =>
+            list.Section == TabPlacement.Current && list.FolderId == parent).Rows.Select(row => row.Id)];
+        Guid[] Kept() => [.. core.Current.Spaces[1].Tabs.Select(tab => tab.Id)];
+        void Move(Guid tab, Guid? into) => device.Send(new MoveTabToSpace(device.Workspace, window, f.Space, tab, f.Other,
+            TabPlacement.Current, into, BeforeTabId: null, BeforeFolderId: null));
+        // Each opens before the tabs already there, and the Start Page goes last.
+        if (hasStartPage) device.Send(new ShowStartPage(device.Workspace, window, f.Other, start, OutsideSplits: false));
+        Open(nested);
+        Open(filed);
+        if (hasStartPage) device.Send(new MoveTab(device.Workspace, f.Other, start, TabPlacement.Current, FolderId: null,
+            BeforeTabId: null, LeavesSplit: false));
+        Create(folder, null, filed);
+        Create(inside, folder, nested);
+        device.Send(new FileTabs(device.Workspace, device.Open(f.Other), f.Other, new TabSelection([f.Resident], [], [f.Resident]),
+            TabPlacement.Current, FolderId: null, BeforeTabId: null, BeforeFolderId: folder, LeavesSplits: false));
+        Guid[] last = hasStartPage ? [start] : [];
+        Assert.Equal([f.Resident, filed, nested, .. last], Kept());
+        Assert.Equal([f.Resident, folder], Listed(null));
+
+        Move(f.Last, into: null);
+        Assert.Equal([f.Resident, folder, f.Last], Listed(null));
+        Create(empty, null);
+        Assert.Equal([f.Resident, folder, f.Last, empty], Listed(null));
+        Move(f.Open, into: null);
+        Assert.Equal([f.Resident, folder, f.Last, empty, f.Open], Listed(null));
+        Move(f.Left, into: folder);
+        Assert.Equal([filed, inside, f.Left], Listed(folder));
+        Assert.Equal([f.Resident, filed, nested, f.Left, f.Last, f.Open, .. last], Kept());
     }
 
     [Fact]

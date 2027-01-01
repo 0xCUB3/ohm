@@ -96,6 +96,24 @@ final class BrowserMacWindowController: NSObject, NSWindowDelegate {
         window.cascadeTopLeft(from: window.cascadeTopLeft(from: sourceTopLeft))
     }
 
+    /// Moves the window so that `point` on the screen lies on its toolbar, as
+    /// far as the screen has room for all of it.
+    func place(under point: NSPoint) {
+        guard let room = (NSScreen.screens.first { $0.frame.contains(point) } ?? window.screen)?.visibleFrame else {
+            return
+        }
+        let size = NSSize(
+            width: min(window.frame.width, room.width), height: min(window.frame.height, room.height))
+        let corner = NSPoint(
+            x: point.x - size.width / 4, y: point.y + OrbitTokens.titlebarHeight / 2 - size.height)
+        window.setFrame(
+            NSRect(
+                x: max(room.minX, min(corner.x, room.maxX - size.width)),
+                y: max(room.minY, min(corner.y, room.maxY - size.height)),
+                width: size.width, height: size.height),
+            display: true)
+    }
+
     /// Brings the window forward as `activation` says, restoring it when it
     /// was minimized.
     func present(_ activation: BrowserMacWindowActivation) {

@@ -48,13 +48,55 @@ extension BrowserStore {
                 to: placement, folderID: folderID, before: destinationTabID)
     }
 
+    /// Moves a tab dragged from another Space into `gap` of the shown one, all at once or not at all.
+    /// - Returns: Whether the core took it there. It is refused for a row that is gone.
+    func moveTab(
+        _ item: BrowserTabDragItem, into assignment: BrowserSpaceRuntimeAssignment, at gap: SidebarListGap
+    ) -> Bool {
+        guard item.spaceAssignment != assignment, showsSpace(matching: assignment),
+            spaceModel(matching: item.spaceAssignment)?.shownTab(item.tabID) != nil,
+            let sidebar = spaceModel(matching: assignment)?.sidebar
+        else { return false }
+        let list = gap.folderID.map(sidebar.inside) ?? sidebar.section(gap.section)
+        let row = list.rows.first { $0.id == gap.beforeRowID }
+        guard gap.beforeRowID == nil || row != nil else { return false }
+        let isFolder = row?.kind.opensList == true
+        return commitTabMove(
+            item.tabID, from: item.spaceAssignment, into: assignment, to: gap.section, folderID: gap.folderID,
+            before: isFolder ? nil : row.map { $0.members.first ?? $0.id }, beforeFolderID: isFolder ? row?.id : nil)
+    }
+
+    /// Drops tabs lifted from the shown Space into one of its lists. A tab alone leaves its split, and a whole split moves
+    /// together.
+    /// - Returns: Whether the core took them, even where they already lay there.
+    @discardableResult
+    func placeTabs(_ ids: [UUID], at gap: SidebarListGap, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
+        showsSpace(matching: assignment)
+            && family.perform(placement(of: ids, at: gap, in: assignment.spaceID), from: self) != nil
+    }
+
+    /// Whether `placeTabs` would move them, asked without changing anything.
+    func canPlaceTabs(_ ids: [UUID], at gap: SidebarListGap, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool
+    {
+        showsSpace(matching: assignment)
+            && family.canSend(placement(of: ids, at: gap, in: assignment.spaceID), from: self)
+    }
+
+    private func placement(of ids: [UUID], at gap: SidebarListGap, in spaceID: UUID) -> PlaceSidebarLift {
+        PlaceSidebarLift(
+            workspaceID: family.workspaceID, windowID: windowID, spaceID: spaceID,
+            selection: TabSelection(tabIDs: ids, folderIDs: [], memberTabIDs: ids),
+            destination: .sidebarListGap(gap))
+    }
+
     func canMoveTab(_ id: UUID, from sourceSpaceID: UUID, into destinationSpaceID: UUID) -> Bool {
         !isDeleting(sourceSpaceID) && !isDeleting(destinationSpaceID) && sourceSpaceID != destinationSpaceID
             && spaceModel(sourceSpaceID)?.shownTab(id) != nil && spaceModel(destinationSpaceID) != nil
             && family.canSend(
                 MoveTabToSpace(
                     workspaceID: family.workspaceID, windowID: windowID, spaceID: sourceSpaceID, tabID: id,
-                    destinationSpaceID: destinationSpaceID, placement: nil, folderID: nil, beforeTabID: nil),
+                    destinationSpaceID: destinationSpaceID, placement: nil, folderID: nil, beforeTabID: nil,
+                    beforeFolderID: nil),
                 from: self)
     }
 
@@ -115,7 +157,7 @@ extension BrowserStore {
 
     private func commitTabMove(
         _ id: UUID, from source: BrowserSpaceRuntimeAssignment, into destination: BrowserSpaceRuntimeAssignment,
-        to placement: TabPlacement?, folderID: UUID?, before destinationTabID: UUID?
+        to placement: TabPlacement?, folderID: UUID?, before destinationTabID: UUID?, beforeFolderID: UUID? = nil
     ) -> Bool {
         if source == destination, let placement {
             // The core takes a tab out of its split for a section that keeps none.
@@ -126,7 +168,7 @@ extension BrowserStore {
                 MoveTabToSpace(
                     workspaceID: family.workspaceID, windowID: windowID, spaceID: source.spaceID, tabID: id,
                     destinationSpaceID: destination.spaceID, placement: placement, folderID: folderID,
-                    beforeTabID: destinationTabID),
+                    beforeTabID: destinationTabID, beforeFolderID: beforeFolderID),
                 from: self) != nil
         else { return false }
         if selectedSpaceID == destination.spaceID, selectedTabID(in: destination.spaceID) == id {

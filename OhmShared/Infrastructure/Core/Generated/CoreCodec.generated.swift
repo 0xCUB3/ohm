@@ -7,7 +7,7 @@ import Foundation
 enum CoreCodec {
     /// SHA-256 of the canonical contract schema. The core refuses any other.
     static let fingerprint: [UInt8] = [
-        0xf3, 0xe4, 0x73, 0x2f, 0xca, 0x22, 0x1d, 0xdd, 0x5c, 0x54, 0x4e, 0xfa, 0xce, 0x0a, 0xef, 0xe1, 0xff, 0xd8, 0xf6, 0x5f, 0xf5, 0x72, 0x1f, 0xec, 0xb9, 0xdb, 0x4e, 0xfe, 0xde, 0x36, 0x3d, 0x80
+        0x77, 0xd0, 0xf8, 0xb9, 0x1a, 0xa9, 0xee, 0x86, 0x13, 0x0e, 0x9d, 0x27, 0x42, 0x5b, 0x03, 0xd1, 0xa4, 0x8f, 0xec, 0x3f, 0x59, 0x91, 0x95, 0x45, 0x3a, 0xac, 0xc0, 0x11, 0x80, 0x5a, 0xa2, 0x20
     ]
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
     static let engineFingerprint: [UInt8] = [
@@ -14192,7 +14192,14 @@ extension MoveTabToSpace {
         } else {
             beforeTabID = nil
         }
-        self.init(workspaceID: workspaceID, windowID: windowID, spaceID: spaceID, tabID: tabID, destinationSpaceID: destinationSpaceID, placement: placement, folderID: folderID, beforeTabID: beforeTabID)
+        let beforeFolderID: UUID?
+        if try reader.readPresence() {
+            let beforeFolderIDValue = try reader.readUUID()
+            beforeFolderID = beforeFolderIDValue
+        } else {
+            beforeFolderID = nil
+        }
+        self.init(workspaceID: workspaceID, windowID: windowID, spaceID: spaceID, tabID: tabID, destinationSpaceID: destinationSpaceID, placement: placement, folderID: folderID, beforeTabID: beforeTabID, beforeFolderID: beforeFolderID)
     }
 
     func encode(into writer: inout WireWriter) {
@@ -14214,6 +14221,12 @@ extension MoveTabToSpace {
             writer.writePresence(false)
         }
         if let present0 = beforeTabID {
+            writer.writePresence(true)
+            writer.writeUUID(present0)
+        } else {
+            writer.writePresence(false)
+        }
+        if let present0 = beforeFolderID {
             writer.writePresence(true)
             writer.writeUUID(present0)
         } else {

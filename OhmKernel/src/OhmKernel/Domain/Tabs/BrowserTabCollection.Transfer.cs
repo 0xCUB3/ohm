@@ -6,8 +6,9 @@ public sealed partial class BrowserTabCollection {
     #region Actions - Transfer
 
     /// Moves ownership without closing, archiving, or creating a replacement tab.
-    /// All destination checks precede mutation of either collection. Refused with
-    /// `TabAlreadyExists` when the destination holds the tab or keeps it in its
+    /// Without a tab to go before, it goes after all its list shows, folders
+    /// included. All destination checks precede mutation of either collection.
+    /// Refused with `TabAlreadyExists` when the destination holds the tab or keeps it in its
     /// archive, `TabLimitReached` or `PinnedTabsFull` when it has no room,
     /// `UnknownFolder` for a folder the destination does not hold, and
     /// `InvalidFolderPlacement` for one outside the section or a tab named to
@@ -30,12 +31,15 @@ public sealed partial class BrowserTabCollection {
         if (before == id) throw new Rejected(new InvalidFolderPlacement());
         bool Matches(BrowserTab tab) => tab.Placement == placement && tab.FolderId == folder;
         int insertion = before is { } anchor ? destination.tabs.FindIndex(t => t.Id == anchor && Matches(t)) : -1;
+        HashSet<Guid> passed = [];
         if (insertion < 0) {
-            int last = destination.tabs.FindLastIndex(Matches);
-            insertion = last >= 0 ? last + 1 : NextSection(destination.tabs, placement);
+            var tree = new FolderTree(destination.folders);
+            insertion = ListEnd(destination.tabs, placement, folder is { } list ? tree.Subtree(list) : null);
+            passed = tree.EmptyPredecessors(before: null, anchor: null, folder, placement, destination.tabs);
         }
         if (afterSelection && destination.tabs.FindIndex(t => t.Id == destinationSelection) is var origin && origin >= 0) {
             insertion = origin + 1;
+            passed = [];
             if (destination.tabs[origin].SplitGroupId is { } group)
                 while (insertion < destination.tabs.Count && destination.tabs[insertion].SplitGroupId == group) insertion++;
         }
@@ -43,6 +47,10 @@ public sealed partial class BrowserTabCollection {
         tabs.Remove(tab); folders.Clear(); folders.AddRange(ordered);
         tab.Place(placement, folder, now); tab.SetSplit(null); tab.MarkPosition(now);
         destination.tabs.Insert(insertion, tab);
+        // A folder without tabs that ended the list keeps its place before the tab that ends it now.
+        for (int index = 0; index < destination.folders.Count; index++)
+            if (passed.Contains(destination.folders[index].Id))
+                destination.folders[index] = destination.folders[index] with { OrderAnchorTabId = id };
         // Cross-Space organization retains a singleton's stored membership,
         // as checkpoint repair does for incomplete sync batches. A window
         // transfer explicitly detaches and normalizes its source run.
