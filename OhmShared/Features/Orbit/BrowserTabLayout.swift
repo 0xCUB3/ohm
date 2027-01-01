@@ -21,7 +21,7 @@ struct BrowserTabLayout: RawRepresentable, Hashable, Identifiable {
     let inline: Bool
     let showsSidebar: Bool
     var id: String { rawValue }
-    /// New tabs go to the right end of a tab bar, as in Safari, and to the top of the sidebar.
+    /// New tabs go to the trailing end of a tab bar and to the top of the sidebar.
     var defaultNewTabPosition: NewTabPosition { showsSidebar ? .top : .bottom }
     var initialColumns: NavigationSplitViewVisibility { showsSidebar ? .all : .detailOnly }
 
@@ -42,9 +42,10 @@ struct BrowserTabLayout: RawRepresentable, Hashable, Identifiable {
 
     // MARK: - Actions - Presentation
 
-    func title(for position: NewTabPosition) -> String {
+    func title(for position: NewTabPosition, layoutDirection: LayoutDirection = .leftToRight) -> String {
         if showsSidebar { return String(localized: position.title) }
-        return position == .top ? String(localized: "Left") : String(localized: "Right")
+        let leftPosition: NewTabPosition = layoutDirection == .rightToLeft ? .bottom : .top
+        return position == leftPosition ? String(localized: "Left") : String(localized: "Right")
     }
 
     func hasSeparateStrip(supportsInlineEditing: Bool) -> Bool {

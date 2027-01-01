@@ -22,6 +22,9 @@ final class BrowserCoreSessionAuthorityTests: XCTestCase {
         let second = try await first.relaunch()
         preferences.bind(to: second.store, initialNewTabPosition: layout.defaultNewTabPosition)
         XCTAssertEqual(preferences.newTabPosition, .top)
+        XCTAssertEqual(
+            layout.title(for: preferences.newTabPosition, layoutDirection: .rightToLeft),
+            layout.title(for: .bottom, layoutDirection: .leftToRight))
 
         preferences.newTabPosition = .bottom
         selection.wrappedValue = .vertical

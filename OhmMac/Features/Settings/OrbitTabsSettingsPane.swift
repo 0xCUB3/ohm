@@ -8,6 +8,7 @@ struct OrbitTabsSettingsPane: View {
     @Bindable private var preferences = BrowserAppPreferenceStore.shared
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
         OrbitSettingsForm {
@@ -20,7 +21,9 @@ struct OrbitTabsSettingsPane: View {
             }
 
             OrbitSettingsPopUp("New tabs open at", selection: $preferences.newTabPosition) {
-                ForEach(NewTabPosition.all, id: \.self) { Text(layout.title(for: $0)).tag($0) }
+                ForEach(NewTabPosition.all, id: \.self) { position in
+                    Text(layout.title(for: position, layoutDirection: layoutDirection)).tag(position)
+                }
             }
             .orbitSettingsGroup()
 
