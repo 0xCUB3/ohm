@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ios-chat-list-selection",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "The selected chat’s highlight now has smooth corners and more room around the title and timestamp."
+    }
+  ]
+}

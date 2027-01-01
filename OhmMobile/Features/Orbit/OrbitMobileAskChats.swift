@@ -78,6 +78,7 @@ struct OrbitMobileAskChatList: View {
             if !shelves.settled.isEmpty { settledSection(shelves.settled, ctx) }
         }
         .listStyle(.sidebar).listSectionSpacing(.compact)
+        .contentMargins(.horizontal, 8, for: .scrollContent)
         .transaction(value: query) { $0.animation = nil }
         .animation(
             OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion),
@@ -196,7 +197,6 @@ struct OrbitMobileAskChatList: View {
     private func liveRow(_ thread: BrowserAskThread, in ask: AskSessionStore) -> some View {
         let chatID = thread.id
         let isShown = chatID == model.shownChatID
-        let ground = OrbitRowGround(state: isShown ? .selected : .idle)
         OrbitMobileAskLiveRow(
             thread: thread,
             ask: ask,
@@ -205,9 +205,7 @@ struct OrbitMobileAskChatList: View {
                 openChat(target)
             }
         )
-        .listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
-        .listRowBackground(ground)
-        .accessibilityAddTraits(isShown ? .isSelected : [])
+        .chatListRow(isShown: isShown)
         .contextMenu {
             chatContextMenu(chatID: chatID, fallback: thread, ask: ask)
         }
@@ -251,7 +249,6 @@ struct OrbitMobileAskChatList: View {
             let snapshot = OrbitAskSidebarRowSnapshot.from(
                 thread: chat, ask: ask, space: model.browser.otherSpace(of: chat, in: ask), group: group, now: ctx.now)
             let isShown = chatID == ctx.shownChatID
-            let ground = OrbitRowGround(state: isShown ? .selected : .idle)
             let key = RowKey(
                 snapshot: snapshot, showHost: ctx.showHost, isShown: isShown,
                 isDeleting: dialog?.deleting?.id == chatID)
@@ -263,8 +260,6 @@ struct OrbitMobileAskChatList: View {
                         .contentShape(.rect)
                 }
                 .tint(.primary)
-                .listRowBackground(ground)
-                .accessibilityAddTraits(isShown ? .isSelected : [])
                 .askChatSwipes(for: chat) { action, _ in perform(action, ask.thread(chatID) ?? chat) }
                 .confirmationDialog(
                     "Delete Chat?",
@@ -280,9 +275,7 @@ struct OrbitMobileAskChatList: View {
                 }
             }
             .equatable()
-            // Set inside the equatable view, neither of these reaches the list.
-            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-            .listRowBackground(ground)
+            .chatListRow(isShown: isShown)
         }
     }
 
@@ -302,6 +295,24 @@ struct OrbitMobileAskChatList: View {
 
     private func perform(_ action: AskChatAction, _ chat: BrowserAskThread) {
         if action == .delete { dialog = .delete(chat) } else { model.perform(action, on: chat) }
+    }
+}
+
+extension View {
+    /// The sidebar clips cell backgrounds at the section’s rounded corners. Keep the rim and shadow in the row.
+    fileprivate func chatListRow(isShown: Bool) -> some View {
+        let radius: CGFloat = 22
+        return padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(minHeight: 44)
+            .background(OrbitRowGround(state: isShown ? .selected : .idle, radius: radius))
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .accessibilityAddTraits(isShown ? .isSelected : [])
     }
 }
 
