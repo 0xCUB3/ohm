@@ -33,16 +33,7 @@ struct OrbitTabBehavior<Accessories: View, FieldItems: View>: ViewModifier {
                 if let audio { Button(audio.title, action: audio.action) }
                 Button("Close Tab", action: close)
             }
-            .modifier(
-                OrbitSidebarTabDrag(
-                    item: isInStrip
-                        ? nil
-                        : BrowserTabDragItem(
-                            tabID: tab.id, spaceID: space.id, profileID: space.profileID, windowID: model.windowID)
-                ) {
-                    OrbitTabActions.select(tab: tab, model: model)
-                }
-            )
+            .modifier(OrbitSidebarTabDrag(tab: isInStrip ? nil : tab, space: space, model: model))
             .overlay { accessories(audio) }
             .contextMenu {
                 Group {
@@ -95,27 +86,38 @@ extension OrbitTabBehavior where FieldItems == EmptyView {
 private struct OrbitSidebarTabDrag: ViewModifier {
     // MARK: - Variables
 
-    let item: BrowserTabDragItem?
-    let select: @MainActor () -> Void
+    let tab: TabStateModel?
+    let space: SpaceModel
+    let model: BrowserRootModel
     @Environment(\.isEnabled) private var isEnabled
+    @State private var previousTabID: UUID?
 
     // MARK: - Body
 
     func body(content: Content) -> some View {
-        if let item {
+        if let tab, isEnabled {
+            let item = BrowserTabDragItem(
+                tabID: tab.id, spaceID: space.id, profileID: space.profileID, windowID: model.windowID)
             content
-                // Hear the press alongside the button and the system drag, below the close and audio buttons.
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 0).onChanged { _ in
-                        guard isEnabled, let event = NSApp.currentEvent, OrbitTabPress.selectsOnPress(event) else {
-                            return
-                        }
-                        select()
-                    }
-                )
-                .draggable(OrbitTabDragTracker.shared.beginDrag(item))
+                .overlay {
+                    OrbitTabPressArea(forwardsEvents: true) { press(tab, with: $0) }
+                        .accessibilityHidden(true)
+                }
+                .draggable(OrbitTabDragTracker.shared.beginDrag(item, restoring: previousTabID, in: model))
         } else {
             content
         }
+    }
+
+    // MARK: - Actions
+
+    private func press(_ tab: TabStateModel, with event: NSEvent) {
+        let selectedID = model.browser.shownTab?.id
+        guard OrbitTabPress.selectsOnPress(event), !model.selectedSpaceIsLocked, selectedID != tab.id else {
+            previousTabID = nil
+            return
+        }
+        previousTabID = selectedID
+        OrbitTabActions.select(tab: tab, model: model)
     }
 }

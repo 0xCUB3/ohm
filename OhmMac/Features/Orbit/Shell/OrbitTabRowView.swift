@@ -63,7 +63,17 @@ final class OrbitTabDragTracker {
     }
 
     @discardableResult
-    func beginDrag(_ item: BrowserTabDragItem) -> BrowserTabDragItem {
+    func beginDrag(_ item: BrowserTabDragItem, restoring previousTabID: UUID?, in model: BrowserRootModel)
+        -> BrowserTabDragItem
+    {
+        // Once the system takes the drag, the page it started over is a possible Split View destination.
+        if let previousTabID, model.browser.shownTab?.id == item.tabID,
+            let space = model.browser.selectedUnlockedSpace(
+                matching: item.spaceAssignment, accessController: model.spaceAccess),
+            let previous = space.shownTab(previousTabID)
+        {
+            OrbitTabActions.select(tab: previous, model: model)
+        }
         guard NSEvent.pressedMouseButtons & 1 != 0 else { return item }
         if activeItem != item { activeItem = item }
         if localMonitor == nil {

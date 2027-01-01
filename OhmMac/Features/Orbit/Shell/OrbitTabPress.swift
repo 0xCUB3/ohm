@@ -30,10 +30,11 @@ struct OrbitTabPress: ViewModifier {
 }
 
 /// Hears the main button go down on the tab it lies over, and leaves every other event to the tab.
-private struct OrbitTabPressArea: NSViewRepresentable {
+struct OrbitTabPressArea: NSViewRepresentable {
     // MARK: - Types
 
     final class PressView: NSView {
+        var forwardsEvents = false
         var press: @MainActor (NSEvent) -> Void = { _ in }
 
         /// The toolbar would move the window by it.
@@ -48,20 +49,34 @@ private struct OrbitTabPressArea: NSViewRepresentable {
             return super.hitTest(point)
         }
 
-        override func mouseDown(with event: NSEvent) { press(event) }
-        /// The drag hears the rest itself, as this view may go before the mouse is up.
-        override func mouseDragged(with event: NSEvent) {}
-        override func mouseUp(with event: NSEvent) {}
+        // Sidebar drags belong to SwiftUI. A gesture competing for the press would prevent them from starting.
+        override func mouseDown(with event: NSEvent) {
+            press(event)
+            if forwardsEvents { super.mouseDown(with: event) }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            if forwardsEvents { super.mouseDragged(with: event) }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            if forwardsEvents { super.mouseUp(with: event) }
+        }
     }
 
     // MARK: - Variables
 
+    var forwardsEvents = false
     let press: @MainActor (NSEvent) -> Void
 
     // MARK: - Actions
 
     func makeNSView(context: Context) -> PressView { PressView() }
-    func updateNSView(_ view: PressView, context: Context) { view.press = press }
+
+    func updateNSView(_ view: PressView, context: Context) {
+        view.forwardsEvents = forwardsEvents
+        view.press = press
+    }
 }
 
 /// Takes a tab that a drag brings over a strip, which makes room for it as it does for its own.
