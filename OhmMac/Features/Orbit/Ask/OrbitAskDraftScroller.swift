@@ -46,11 +46,13 @@ struct OrbitAskDraftScroller<Content: View>: View {
             .scrollBounceBehavior(.basedOnSize, axes: isHorizontal ? .horizontal : .vertical)
             .defaultScrollAnchor(isHorizontal ? .trailing : .bottom, for: .initialOffset)
             .onScrollGeometryChange(for: Overflow.self) { geometry in
-                let (shown, whole) = (geometry.visibleRect, geometry.contentSize)
-                let before = isHorizontal ? shown.minX : shown.minY
-                let after = isHorizontal ? whole.width - shown.maxX : whole.height - shown.maxY
+                // The visible rectangle starts elsewhere right to left while everything fits, but the offset doesn't.
+                let (whole, room, offset) = (geometry.contentSize, geometry.containerSize, geometry.contentOffset)
+                let hidden = isHorizontal ? whole.width - room.width : whole.height - room.height
+                guard hidden > 0.5 else { return Overflow() }
+                let before = isHorizontal ? offset.x : offset.y
                 return Overflow(
-                    leading: min(max(0, before), fadeLength), trailing: min(max(0, after), fadeLength))
+                    leading: min(max(0, before), fadeLength), trailing: min(max(0, hidden - before), fadeLength))
             } action: {
                 overflow = $1
             }

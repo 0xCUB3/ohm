@@ -13,6 +13,13 @@ final class BrowserMacQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPa
     private(set) var ownerTag: String?
 
     var acceptsControl: Bool { !items.isEmpty }
+    /// The panel while it shows `items`. It lets go of its data source, yet stays open, when a popover takes the keys.
+    private var shownPanel: QLPreviewPanel? {
+        guard !items.isEmpty, QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(),
+            panel.dataSource === self || panel.dataSource == nil && panel.isVisible
+        else { return nil }
+        return panel
+    }
 
     // MARK: - Actions - Presentation
 
@@ -42,12 +49,29 @@ final class BrowserMacQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPa
         }
     }
 
+    /// Replaces the files `tag` is showing, staying on the one in view while it is still there.
+    func refresh(_ list: [URL], tag: String) {
+        guard ownerTag == tag, list != items else { return }
+        guard !list.isEmpty else { return dismiss(tag: tag) }
+        let panel = shownPanel
+        // The arrow keys move the panel's own index.
+        let index = panel?.currentPreviewItemIndex ?? selectedIndex
+        let shown = items.indices.contains(index) ? items[index] : nil
+        items = list
+        selectedIndex = shown.flatMap(list.firstIndex) ?? min(max(index, 0), list.count - 1)
+        guard let panel else { return }
+        beginControl(of: panel)
+        panel.reloadData()
+        panel.currentPreviewItemIndex = selectedIndex
+    }
+
     func dismiss(tag: String? = nil) {
         if let tag, ownerTag != tag { return }
+        let panel = shownPanel
         items = []
         selectedIndex = 0
         ownerTag = nil
-        guard let panel = QLPreviewPanel.shared(), panel.dataSource === self else { return }
+        guard let panel else { return }
         panel.orderOut(nil)
         panel.dataSource = nil
         panel.delegate = nil

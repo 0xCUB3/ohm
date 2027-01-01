@@ -61,6 +61,42 @@ final class BrowserMacQuickLookTests: XCTestCase {
         XCTAssertNil(panel.dataSource)
     }
 
+    func testRefreshFollowsItsOwnersFilesAndClosesWithNone() throws {
+        let first = try makeImageFile(named: "first.png")
+        let second = try makeImageFile(named: "second.png")
+        defer {
+            try? FileManager.default.removeItem(at: first)
+            try? FileManager.default.removeItem(at: second)
+        }
+        let window = BrowserMacWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 320, height: 240),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+
+        window.quickLook.present(second, in: [first, second], from: window, tag: "draft")
+        window.quickLook.refresh([], tag: "other")
+        XCTAssertEqual(window.quickLook.items, [first, second])
+
+        window.quickLook.refresh([second], tag: "draft")
+        let panel = try XCTUnwrap(QLPreviewPanel.shared())
+        XCTAssertEqual(panel.dataSource?.numberOfPreviewItems(in: panel), 1)
+        XCTAssertEqual(panel.currentPreviewItem?.previewItemURL, second)
+
+        // A popover that takes the keys leaves the open panel without a data source.
+        panel.dataSource = nil
+        window.quickLook.refresh([], tag: "draft")
+        XCTAssertTrue(window.quickLook.items.isEmpty)
+        // The panel fades before it is gone.
+        let closed = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in MainActor.assumeIsolated { !panel.isVisible } }, object: nil)
+        wait(for: [closed], timeout: 5)
+    }
+
     func testAskTextViewsDoNotAcceptPreviewPanelControl() throws {
         let panel = try XCTUnwrap(QLPreviewPanel.shared())
         let transcript = OrbitAskTextView(shape: .flow)

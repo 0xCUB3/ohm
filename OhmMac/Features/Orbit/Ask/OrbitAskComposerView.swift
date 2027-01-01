@@ -42,6 +42,13 @@ struct OrbitAskComposerView: View {
         let document: Int
     }
 
+    /// What Quick Look may show of the draft, which it follows.
+    private struct PreviewedDraft: Equatable {
+        let chatID: UUID?
+        let isVisible: Bool
+        let files: [BrowserAskAttachment]
+    }
+
     /// Wraps context chips onto multiple lines while keeping each chip within the container width.
     private struct ChipMaxWidthKey: LayoutValueKey {
         static let defaultValue: CGFloat = .infinity
@@ -211,6 +218,8 @@ struct OrbitAskComposerView: View {
     @State private var caret = 0
     @State private var recalledPrompt: Int?
     @State private var selectedChipID: String?
+    /// Tells this field's files in Quick Look from everyone else's.
+    @State private var quickLookTag = "ask-draft-" + UUID().uuidString
     @State private var composerCardHeight: CGFloat = 0
     @State private var isMovingToWorktree = false
     @State private var devErrors: PageDevToolsErrorSummary?
@@ -449,7 +458,8 @@ struct OrbitAskComposerView: View {
                 contextChipRow
                 if !pictures.isEmpty {
                     OrbitAskDraftImageStrip(
-                        pictures: pictures, selectedID: selectedChipID, onOpen: quickLook, onRemove: detach
+                        pictures: pictures, selectedID: selectedChipID, isVisible: isVisible, onOpen: quickLook,
+                        onRemove: detach
                     )
                     .id(chatID)
                 }
@@ -562,7 +572,12 @@ struct OrbitAskComposerView: View {
         .onChange(of: [folder, resolvedModelSelection.providerID, "\(ask.permissions)"]) { _, _ in
             if isComposerFocused { scheduleComposerPrewarm() }
         }
+        .onChange(of: PreviewedDraft(chatID: chatID, isVisible: isVisible, files: attachments)) { old, new in
+            let isSameDraft = old.chatID == new.chatID && new.isVisible
+            quickLookPreview?.refresh(isSameDraft ? new.files.compactMap(previewURL) : [], tag: quickLookTag)
+        }
         .onDisappear {
+            quickLookPreview?.refresh([], tag: quickLookTag)
             if isDictatingHere { dictation.cancel() }
             ask.cancelScheduledPrewarm()
         }
@@ -857,6 +872,7 @@ struct OrbitAskComposerView: View {
             }
             .frame(maxHeight: Self.maxContextChipRowHeight)
             .fixedSize(horizontal: false, vertical: true)
+            .id(chatID)
         }
     }
 
@@ -1009,10 +1025,14 @@ struct OrbitAskComposerView: View {
 
     /// Opens `file` in Quick Look, where the arrow keys go through everything attached.
     private func quickLook(_ file: BrowserAskAttachment) {
-        let files = attachments.map { URL(filePath: $0.path) }
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
-        let chosen = URL(filePath: file.path)
-        if files.contains(chosen) { quickLookPreview?(chosen, in: files) }
+        guard let chosen = previewURL(of: file) else { return }
+        quickLookPreview?(chosen, in: attachments.compactMap(previewURL), tag: quickLookTag)
+    }
+
+    /// Nil for a file that is gone, or one from a chat on another Mac, whose path is empty here.
+    private func previewURL(of file: BrowserAskAttachment) -> URL? {
+        guard !file.path.isEmpty, FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return URL(filePath: file.path)
     }
 
     /// Why `files` can't go along to the Mac this chat runs on, or nil when they can.

@@ -8,6 +8,7 @@ struct OrbitAskDraftImageStrip: View {
 
     let pictures: [BrowserAskAttachment]
     let selectedID: String?
+    let isVisible: Bool
     let onOpen: (BrowserAskAttachment) -> Void
     let onRemove: (BrowserAskAttachment) -> Void
 
@@ -18,16 +19,17 @@ struct OrbitAskDraftImageStrip: View {
     var body: some View {
         let ids = pictures.map(\.id.uuidString)
         OrbitAskDraftScroller(axis: .horizontal, ids: ids, selectedID: selectedID, fadeLength: 28) {
-            HStack(spacing: 6) {
+            LazyHStack(spacing: 6) {
                 ForEach(pictures) { picture in
                     OrbitAskDraftImageTile(
-                        picture: picture, isSelected: picture.id.uuidString == selectedID,
+                        picture: picture, isSelected: picture.id.uuidString == selectedID, isVisible: isVisible,
                         onOpen: { onOpen(picture) }, onRemove: { onRemove(picture) }
                     )
                     .id(picture.id.uuidString)
                     .transition(OhmMotion.inPlaceTransition)
                 }
             }
+            .frame(height: OrbitAskDraftImageTile.size)
             .animation(OhmMotion.resolved(OhmMotion.micro, reduceMotion: reduceMotion), value: ids)
         }
         .accessibilityIdentifier("orbit-ask-draft-pictures")
@@ -37,9 +39,45 @@ struct OrbitAskDraftImageStrip: View {
 // MARK: - Tile
 
 private struct OrbitAskDraftImageTile: View {
+    // MARK: - Types
+
+    private enum Load {
+        case waiting
+        case shown(CGImage)
+        /// The file is gone or isn't a picture that can be read.
+        case missing
+    }
+
+    private struct Watch: Equatable {
+        let path: String
+        let pixels: Int
+        let isVisible: Bool
+    }
+
+    /// Which bytes a path leads to, through any link, so a file replaced in place is read again.
+    nonisolated private struct FileVersion: Hashable, Sendable {
+        let device: Int32
+        let file: UInt64
+        let size: Int64
+        let changedSeconds: Int
+        let changedNanoseconds: Int
+
+        var cacheKey: String { "\(device)|\(file)|\(size)|\(changedSeconds)|\(changedNanoseconds)" }
+
+        init?(of path: String) {
+            var info = stat()
+            guard !path.isEmpty, stat(path, &info) == 0 else { return nil }
+            (device, file, size) = (info.st_dev, info.st_ino, info.st_size)
+            (changedSeconds, changedNanoseconds) = (info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec)
+        }
+
+        @concurrent
+        static func read(of path: String) async -> Self? { Self(of: path) }
+    }
+
     // MARK: - Static Variables
 
-    private static let size: CGFloat = 48
+    static let size: CGFloat = 48
     private static let removeSize: CGFloat = 16
     private static let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
     nonisolated(unsafe) private static let cache: NSCache<NSString, CGImage> = {
@@ -52,15 +90,15 @@ private struct OrbitAskDraftImageTile: View {
 
     let picture: BrowserAskAttachment
     let isSelected: Bool
+    let isVisible: Bool
     let onOpen: () -> Void
     let onRemove: () -> Void
 
     @Environment(\.displayScale) private var displayScale
-    @State private var decoded: CGImage?
+    @State private var load = Load.waiting
     @State private var isRemoveHovered = false
 
     private var pixels: Int { Int((Self.size * displayScale).rounded(.up)) }
-    private var cacheKey: String { "\(picture.id)|\(pixels)" }
 
     // MARK: - Body
 
@@ -88,19 +126,19 @@ private struct OrbitAskDraftImageTile: View {
             }
             .labelStyle(.titleAndIcon)
         }
-        .task(id: cacheKey) {
-            let image = await Self.decode(at: picture.path, pixels: pixels, key: cacheKey)
-            if !Task.isCancelled { decoded = image }
-        }
+        .task(id: Watch(path: picture.path, pixels: pixels, isVisible: isVisible)) { await follow() }
+        .onDisappear { load = .waiting }
     }
 
     // MARK: - Actions - Subviews
 
     @ViewBuilder
     private var thumbnail: some View {
-        if let image = decoded ?? Self.cache.object(forKey: cacheKey as NSString) {
+        switch load {
+        case .shown(let image):
             Image(decorative: image, scale: displayScale).resizable().interpolation(.high).scaledToFill()
-        } else {
+        case .waiting: Rectangle().fill(.fill.tertiary)
+        case .missing:
             Rectangle().fill(.fill.tertiary)
                 .overlay { Image(systemName: picture.symbolName).foregroundStyle(.secondary) }
         }
@@ -124,11 +162,32 @@ private struct OrbitAskDraftImageTile: View {
 
     // MARK: - Actions - Decoding
 
+    /// Shows the file as it is now, and again whenever it changes while the tile is in view, since it is read again to
+    /// be sent.
+    private func follow() async {
+        guard isVisible else { return }
+        var (isFirst, shown) = (true, FileVersion?.none)
+        while !Task.isCancelled {
+            let version = await FileVersion.read(of: picture.path)
+            if isFirst || version != shown {
+                let image: CGImage? =
+                    if let version { await Self.decode(version, at: picture.path, pixels: pixels) } else { nil }
+                guard !Task.isCancelled else { return }
+                load = image.map(Load.shown) ?? .missing
+                (isFirst, shown) = (false, version)
+            }
+            try? await Task.sleep(for: .seconds(1), tolerance: .milliseconds(500))
+        }
+    }
+
     /// Decodes just enough of the picture to fill a tile. A long screenshot keeps its short side sharp, up to a limit.
     @concurrent
-    nonisolated private static func decode(at path: String, pixels: Int, key: String) async -> CGImage? {
-        if let kept = cache.object(forKey: key as NSString) { return kept }
-        guard let source = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil) else { return nil }
+    nonisolated private static func decode(_ version: FileVersion, at path: String, pixels: Int) async -> CGImage? {
+        let key = "\(version.cacheKey)|\(pixels)" as NSString
+        if let kept = cache.object(forKey: key) { return kept }
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil) else {
+            return nil
+        }
         let look = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         let (width, height) = (
             look?[kCGImagePropertyPixelWidth] as? Double ?? 1, look?[kCGImagePropertyPixelHeight] as? Double ?? 1
@@ -138,8 +197,9 @@ private struct OrbitAskDraftImageTile: View {
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: Int((Double(pixels) * stretch).rounded(.up)),
         ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        cache.setObject(image, forKey: key as NSString, cost: image.bytesPerRow * image.height)
+        guard !Task.isCancelled, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
+        cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
         return image
     }
 }
