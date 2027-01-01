@@ -15,6 +15,8 @@ struct MobileBrowserWindowScene: View {
     @State private var workspaceKind: WorkspaceKind = .persistent
     /// Whether the window came to this workspace from the other one's tabs, to its own.
     @State private var startsInOverview = false
+    /// Counts the pages that something outside the window asked it to show.
+    @State private var shownPages = 0
     @State private var pendingPairInviteURL: URL?
 
     init(
@@ -191,7 +193,7 @@ struct MobileBrowserWindowScene: View {
     private var windowContext: MobileBrowserWindowContext {
         MobileBrowserWindowContext(
             spaces: model.browser, tabPictures: model.tabPictures, startsInOverview: startsInOverview,
-            showTabs: showTabs)
+            shownPages: shownPages, showTabs: showTabs)
     }
 
     /// Goes from one workspace's tabs to the other's. The tab overview is the
@@ -222,6 +224,7 @@ struct MobileBrowserWindowScene: View {
     private func show(_ kind: WorkspaceKind) {
         if kind.isPrivate { ohm.intelligence?.ask.clearRequestedChat() }
         startsInOverview = false
+        shownPages += 1
         withAnimation(modeAnimation) { workspaceKind = kind }
     }
 

@@ -17,7 +17,7 @@ struct VersoChatView: View {
     // MARK: - Body
 
     var body: some View {
-        OrbitMobileAskConversation(model: model, chatID: run, isOnStage: true)
+        OrbitMobileAskConversation(model: model, chatID: run)
             .id(run)
             .safeAreaInset(edge: .top, spacing: 0) { topBar }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -76,7 +76,7 @@ struct VersoChatView: View {
         if let ask = model.askStore, let chat {
             let name = OrbitAgentInsight.title(chat.title)
             Menu {
-                VersoRunMenu(model: model, chat: chat, isOpen: true) { model.performOnStage($0, on: $1) }
+                VersoRunMenu(model: model, chat: chat, isOpen: true) { model.perform($0, on: $1) }
             } label: {
                 VStack(spacing: 0) {
                     Text(verbatim: name.isEmpty ? String(localized: "New Chat") : name).font(.subheadline.bold())
@@ -164,7 +164,7 @@ struct VersoRunActions: ViewModifier {
                 .labelStyle(.titleAndIcon)
             }
             .confirmationDialog("Delete Chat?", isPresented: shows(.delete), titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { model.performOnStage(.delete, on: run) }
+                Button("Delete", role: .destructive) { model.perform(.delete, on: run) }
             } message: {
                 Text("“\(OrbitAgentInsight.title(run.title))” will be permanently deleted.")
             }
@@ -189,7 +189,7 @@ struct VersoRunActions: ViewModifier {
     // MARK: - Actions
 
     private func perform(_ action: AskChatAction, on run: BrowserAskThread) {
-        if action == .delete { dialog = .delete } else { model.performOnStage(action, on: run) }
+        if action == .delete { dialog = .delete } else { model.perform(action, on: run) }
     }
 
     private func shows(_ shown: Dialog) -> Binding<Bool> {

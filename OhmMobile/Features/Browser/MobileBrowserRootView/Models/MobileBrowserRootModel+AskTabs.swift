@@ -28,10 +28,9 @@ extension MobileBrowserRootModel {
             .tabs(notAttached: taken).compactMap { attachableTab($0.id) }
     }
 
-    /// The Space whose tabs a prompt may name: that of the run on the stage, or else the one on screen.
+    /// The Space whose tabs a prompt may name: that of the run the message field speaks to, or else the one on screen.
     var askSpace: SpaceModel? {
-        guard case .chat(let id) = stage, presentation.threadID == id, let askStore,
-            let home = askStore.threadMetadata(id).flatMap(askStore.spaceID), home != browser.shownSpace?.id
+        guard let home = shownChat.flatMap({ askStore?.spaceID(of: $0) }), home != browser.shownSpace?.id
         else { return browser.shownSpace }
         return browser.spaceModel(home)
     }
@@ -53,7 +52,7 @@ extension MobileBrowserRootModel {
         guard let mention, attachableTab(id) != nil else { return }
         var draft = askDraft
         draft.removeSubrange(mention.range)
-        send(.typedPrompt(draft))
+        askDraft = draft
         attachTab(id)
     }
 

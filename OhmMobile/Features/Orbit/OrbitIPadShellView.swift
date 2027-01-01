@@ -786,7 +786,7 @@ private struct OrbitIPadTab: View, Equatable {
     }
 
     var body: some View {
-        let title = model.shellTabTitle(for: tab)
+        let title = OrbitMobileTokens.title(for: tab)
         let height = standsAlone ? OrbitMobileTokens.ipadFieldHeight : OrbitMobileTokens.ipadTabHeight
         let showsClose = (isActive || isHovered) && showsTitle && !tab.placement.isDurable
         Button(action: { if isActive, showsTitle { model.editAddress() } else { model.selectTab(tab.id) } }) {
@@ -845,7 +845,7 @@ private struct OrbitIPadFolderTab: View {
         Menu {
             ForEach(tabs) { tab in
                 Button(
-                    model.shellTabTitle(for: tab),
+                    OrbitMobileTokens.title(for: tab),
                     systemImage: tab.id == shownID ? "checkmark" : "globe"
                 ) { model.selectTab(tab.id) }
             }

@@ -204,7 +204,7 @@ struct MobileBrowserShortcutAliases: View {
             if !isComposing {
                 let page = page
                 let canLeaveTab = canLeaveTab
-                let canChangeTab = canLeaveTab && model.neighboringTabs.count > 1
+                let canChangeTab = canLeaveTab && model.showsPage && model.webTabs.count > 1
                 Button("Back") { perform { context?.stepBack() } }
                     .keyboardShortcut(.leftArrow)
                     .disabled(
@@ -221,13 +221,7 @@ struct MobileBrowserShortcutAliases: View {
                     .keyboardShortcut("]", modifiers: [.command, .shift])
                     .disabled(!canChangeTab)
                 Button("Tab Overview") {
-                    perform {
-                        if model.overview.phase.isOpenOrOpening {
-                            model.overview.close()
-                        } else {
-                            model.overview.open()
-                        }
-                    }
+                    perform { if model.showsPage { model.zoom.open() } else { model.zoom.close(to: nil) } }
                 }
                 .keyboardShortcut("\\", modifiers: [.command, .shift])
                 .disabled(!canLeaveTab)

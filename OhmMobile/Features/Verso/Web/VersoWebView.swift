@@ -12,6 +12,7 @@ struct VersoWebView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @State private var scroll = OrbitWebViewScrollObserver()
     /// The safe areas with the keyboard down, which the page keeps while the keyboard comes and goes.
     @State private var safeArea = EdgeInsets()
@@ -62,6 +63,7 @@ struct VersoWebView: View {
         }
         .allowsHitTesting(isInFront).accessibilityHidden(!isInFront)
         .onChange(of: model.selectedPage?.tabID, initial: true) { scroll.observe(model.selectedPage?.webView) }
+        .onChange(of: [isInFront, barIsOnTop, scenePhase == .background]) { scroll.rest(isCollapsed: false) }
     }
 
     // MARK: - Actions - Pages

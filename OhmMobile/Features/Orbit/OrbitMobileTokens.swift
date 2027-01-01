@@ -69,16 +69,15 @@ enum OrbitMobileTokens {
     // MARK: - Tab Filtering & Titles
 
     @MainActor static func isVisibleMobileTab(_ tab: TabStateModel) -> Bool {
-        tab.nativeView != .gettingStarted && !(OhmAIFeatures.shared.isEnabled && tab.nativeView == .ask)
+        // The Mac shows its agents in a tab, which a Space may still hold.
+        !(tab.nativeView == .ask || tab.nativeView == .gettingStarted)
     }
     @MainActor static func isStartSurface(_ tab: TabStateModel) -> Bool {
         tab.surface == .startPage || tab.nativeView == .gettingStarted
     }
 
-    /// Reads `chat` only for Ask tabs so unrelated tabs skip streaming observation updates.
-    @MainActor static func title(for tab: TabStateModel, chat: @autoclosure () -> BrowserAskThread?) -> String {
+    @MainActor static func title(for tab: TabStateModel) -> String {
         if isStartSurface(tab) { return String(localized: "Start Page") }
-        if tab.nativeView == .ask { return chat()?.title ?? String(localized: "Agents") }
         if tab.nativeView == .settings { return String(localized: "Settings") }
         if !tab.displayTitle.isEmpty { return tab.displayTitle }
         return displayHost(for: tab.url.flatMap(URL.init(string:))) ?? String(localized: "New Tab")
@@ -167,8 +166,6 @@ struct OrbitMobilePageCardView: View {
     var bottomOverlayInset: CGFloat = 0
     var systemSafeAreaTop: CGFloat = 0
     var systemSafeAreaBottom: CGFloat = 0
-    /// The room beside a phone on its side, which Ask's navigation bar reaches into.
-    var systemSafeAreaSides = EdgeInsets()
     var onFocusTap: (() -> Void)? = nil
 
     // MARK: - Body
@@ -180,25 +177,10 @@ struct OrbitMobilePageCardView: View {
             } else if tab?.surface == .webPage, let page {
                 webSurface(for: page)
             } else {
-                Group {
-                    switch tab?.nativeView {
-                    case .ask? where OhmAIFeatures.shared.isEnabled:
-                        OrbitMobileAskView(
-                            model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
-                            onComposerFocus: onFocusTap
-                        )
-                        .safeAreaPadding(.leading, systemSafeAreaSides.leading)
-                        .safeAreaPadding(.trailing, systemSafeAreaSides.trailing)
-                    case .settings?:
-                        OrbitMobileEmptyView(
-                            model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
-                            onTap: onFocusTap ?? { model.openSettings() })
-                    default:
-                        OrbitMobileEmptyView(
-                            model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
-                            onTap: onFocusTap ?? model.editAddress)
-                    }
-                }
+                OrbitMobileEmptyView(
+                    model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
+                    onTap: onFocusTap ?? { if tab?.nativeView == .settings { model.openSettings() } else { model.editAddress() } }
+                )
                 .simultaneousGesture(focusTap, including: onFocusTap == nil ? .subviews : .all)
             }
         }

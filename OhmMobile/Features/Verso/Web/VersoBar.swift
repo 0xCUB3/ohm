@@ -242,8 +242,8 @@ private struct VersoPill: View {
         .buttonStyle(.plain).contextMenu { if isShown, tuck < 0.5 { VersoPageMenu(model: model) } }
         .accessibilityHint(tuck < 0.5 ? Text("Opens search") : Text("Shows navigation bar"))
         .accessibilityActions {
-            Button("Previous Tab") { _ = model.showNeighbor(-1, in: model.webTabs) }
-            Button("Next Tab") { _ = model.showNeighbor(1, in: model.webTabs) }
+            Button("Previous Tab") { _ = model.showNeighbor(-1) }
+            Button("Next Tab") { _ = model.showNeighbor(1) }
         }
         .overlay(alignment: .bottom) {
             if isShown, tuck == 0, let page = model.selectedPage { OrbitMobileLoadingProgress(page: page, height: 2.5) }

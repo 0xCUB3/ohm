@@ -23,6 +23,7 @@ struct MobileBrowserRootView: View {
     private let transientBrowsing: BrowserTransientBrowsingCoordinator
     private let togglePrivateBrowsing: () -> Void
     private let openInPrivateBrowsing: ((URL) -> Void)?
+    private let shownPages: Int
 
     @State private var model: MobileBrowserRootModel
     @Environment(\.scenePhase) private var scenePhase
@@ -43,6 +44,7 @@ struct MobileBrowserRootView: View {
         self.transientBrowsing = transientBrowsing
         self.togglePrivateBrowsing = togglePrivateBrowsing
         self.openInPrivateBrowsing = openInPrivateBrowsing
+        shownPages = window.shownPages
         _model = State(
             initialValue: MobileBrowserRootModel(
                 browser: browser, pages: pages, spaceAccess: spaceAccess, windowState: windowState,
@@ -54,6 +56,7 @@ struct MobileBrowserRootView: View {
             model: model, dataDeleter: dataDeleter, transientBrowsing: transientBrowsing,
             togglePrivateBrowsing: togglePrivateBrowsing, openInPrivateBrowsing: openInPrivateBrowsing
         )
+        .onChange(of: shownPages) { model.go(.page) }
         .onChange(of: scenePhase, initial: true) { _, phase in model.sceneDidChange(to: phase) }
     }
 }

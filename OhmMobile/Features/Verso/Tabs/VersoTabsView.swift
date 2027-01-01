@@ -171,7 +171,7 @@ private struct VersoTabsGrid: UIViewControllerRepresentable {
     let insets: EdgeInsets
 
     func makeUIViewController(context: Context) -> OrbitMobileOverviewGridController {
-        OrbitMobileOverviewGridController(model: model, host: model.zoom)
+        OrbitMobileOverviewGridController(model: model)
     }
 
     func updateUIViewController(_ grid: OrbitMobileOverviewGridController, context: Context) {

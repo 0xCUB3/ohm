@@ -98,7 +98,7 @@ final class VersoDictation {
         if let words, !words.isEmpty {
             session.written = session.base + words
             phase = .listening(session)
-            model.send(.typedPrompt(session.written))
+            model.askDraft = session.written
         }
         if isOver { stop() }
     }

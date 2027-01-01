@@ -4,7 +4,7 @@ import SwiftUI
 /// whether the tabs are up. Without a picture to fly, or with less motion, they fade.
 @Observable
 @MainActor
-final class VersoTabsZoom: OrbitMobileOverviewHost {
+final class VersoTabsZoom {
     // MARK: - Static Variables
 
     private static let duration: TimeInterval = 0.36
@@ -20,8 +20,9 @@ final class VersoTabsZoom: OrbitMobileOverviewHost {
     @ObservationIgnored private var card: OrbitMobileCardFace?
     @ObservationIgnored private var animator: UIViewPropertyAnimator?
     @ObservationIgnored private var velocity = CGVector.zero
+    /// The tab whose page is in flight, so its card is not.
     private(set) var hiddenTabID: UUID?
-    let showsCards = true
+    /// Whether the cards are on their way out.
     var isLeaving: Bool { if case .tabs = model.stage { false } else { true } }
     var isAtRest: Bool { card == nil && !isLeaving }
 
@@ -48,7 +49,7 @@ final class VersoTabsZoom: OrbitMobileOverviewHost {
         withAnimation(frame == nil ? .easeOut(duration: 0.2) : nil) { model.go(.tabs) }
     }
 
-    /// Lands the page in its card.
+    /// Lands the page in its card, once the cards have their places.
     func cardsDidLayOut() {
         guard let card, let hiddenTabID, !isLeaving else { return }
         grid?.reveal(hiddenTabID)

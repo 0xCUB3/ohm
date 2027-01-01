@@ -546,7 +546,6 @@ struct OrbitMobileDraftImageStrip: View {
 
     let pictures: [BrowserAskAttachment]
     let loading: [OrbitMobileAskAttachmentImporter.LoadingItem]
-    var edgeInset: CGFloat = 0
     let onRemove: (BrowserAskAttachment) -> Void
 
     @Environment(\.orbitQuickLookPreview) private var picturePreview
@@ -565,7 +564,6 @@ struct OrbitMobileDraftImageStrip: View {
                     }
                 }
             }
-            .contentMargins(.horizontal, edgeInset, for: .scrollContent)
             .scrollClipDisabled()
         }
     }

@@ -1,14 +1,13 @@
 import Foundation
 
-/// Where Ask is: at its list of chats, in a new chat, or in one of them.
+/// Where a window's message field speaks to: a new chat, or one there is.
 enum AskPlace: Hashable, Sendable {
-    case list
     case new
     case chat(UUID)
 }
 
-/// What Ask holds for one Space of a window: where it is, where a new chat runs, the page that goes along and the
-/// prompt on its way.
+/// What a window's message field holds for one Space, apart from the words: where it speaks to, where a new chat runs, the
+/// page that goes along and the prompt on its way.
 struct BrowserConversation: Equatable, Sendable {
     // MARK: - Types
 
@@ -24,12 +23,10 @@ struct BrowserConversation: Equatable, Sendable {
     private(set) var place = AskPlace.new
     /// The chat that began on the new chat's page, which stays that page.
     private(set) var begunID: UUID?
-    /// The unsent prompt of a chat that doesn't exist yet.
-    var opening = ""
     var pending: BrowserPresentation.Prompt?
     var host = Host.usual
-    /// The tab whose page Ask was opened about, for the new chat.
-    var pageTabID: UUID?
+    /// The tab whose page the new chat is about.
+    private(set) var pageTabID: UUID?
     /// Whether the page goes along, once the person said so where Ask is now.
     var attachesPage: Bool?
 
@@ -37,12 +34,11 @@ struct BrowserConversation: Equatable, Sendable {
 
     // MARK: - Actions - Places
 
-    mutating func go(to next: AskPlace) {
-        guard next != place else { return }
-        // The last new chat took its page with it.
-        if next == .new, begunID != nil { (begunID, pageTabID) = (nil, nil) }
-        attachesPage = nil
-        place = next
+    /// A new chat about another page is offered that page again, even after one was taken out.
+    mutating func go(to next: AskPlace, about tabID: UUID? = nil) {
+        guard next != place || next == .new && tabID != pageTabID else { return }
+        if next == .new { (begunID, pageTabID) = (nil, tabID) }
+        (place, attachesPage) = (next, nil)
     }
 
     /// The new chat is chat `id` from here on, without going anywhere.

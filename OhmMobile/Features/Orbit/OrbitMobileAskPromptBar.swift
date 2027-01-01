@@ -7,7 +7,6 @@ struct OrbitMobilePromptField: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
-    var onFocusTap: (() -> Void)?
     @State private var isFocused = false
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
@@ -28,7 +27,7 @@ struct OrbitMobilePromptField: View {
         let mentionSelection = OrbitMobileMentionSelection.state(for: model)
         let importer = OrbitMobileAskAttachmentImporter.state(for: model)
         OrbitMobilePromptEditor(
-            text: Binding(get: { model.askDraft }, set: { model.send(.typedPrompt($0)) }),
+            text: Binding(get: { model.askDraft }, set: { model.askDraft = $0 }),
             placeholder: prompt,
             placeholderColor: promptColor,
             isFocused: $isFocused,
@@ -59,8 +58,7 @@ struct OrbitMobilePromptField: View {
             },
             onImportProviders: { providers in
                 importer.importProviders(providers, in: model)
-            },
-            onFocusTap: onFocusTap
+            }
         )
         .onChange(of: model.askDraft) { _, draft in
             mentionSelection.sync(with: draft)
@@ -131,421 +129,6 @@ struct OrbitMobilePromptButton: View {
             .foregroundStyle(Color(uiColor: .systemBackground))
             .background(Color(uiColor: .label).opacity(isEnabled ? 1 : 0.3), in: .circle)
             .contentShape(.circle.inset(by: -7)).buttonStyle(.plain).disabled(!isEnabled)
-    }
-}
-
-/// What the next prompt goes with: the page, the folder and Mac it runs in, the model and its effort.
-struct OrbitMobilePromptOptions: View {
-    // MARK: - Types
-
-    enum OptionKind: String, CaseIterable, Identifiable, Hashable {
-        case page
-        case folder
-        case permissions
-        case model
-        case effort
-
-        var id: Self { self }
-    }
-
-    private typealias ModelSelection = (provider: BrowserAskProvider, model: BrowserAskModel?, effortID: String?)
-
-    // MARK: - Variables
-
-    let model: MobileBrowserRootModel
-    /// Whether they lie in the prompt's own card, which is their ground.
-    var isInCard = false
-    /// Horizontal outer margin to bleed through so pills scroll cleanly edge-to-edge on compact screens.
-    var edgeInset: CGFloat = 0
-
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var showsFolderPicker = false
-    @State private var showsModels = false
-    @State private var showsEfforts = false
-    @State private var editedFolder: AskFolder?
-    @State private var browsedMac: BrowserAskHost?
-    @State private var isPairingMac = false
-
-    private var ask: AskSessionStore? { model.askStore }
-    private var isCompact: Bool { horizontalSizeClass != .regular }
-    private var isRunning: Bool { model.shownChatSummary?.isRunning == true }
-    /// The Mac whose models show, while the app is in front.
-    private var shownMacID: UUID? { scenePhase == .active ? model.askMac?.id : nil }
-    private var isTargetReachable: Bool { model.askTargetIsReachable }
-    // MARK: - Body
-
-    var body: some View {
-        let resolvedSelection = model.askSelection
-        let permissions = model.askMac.flatMap { ask?.settingsSnapshot(for: $0.id)?.permissions }
-        let visible = visibleOptions(selection: resolvedSelection, permissions: permissions)
-        let macID = model.askMac?.id
-        let isRefreshing = macID.map { ask?.refreshingRemoteHosts.contains($0) == true } ?? false
-        let silence = macID.flatMap { ask?.silence(of: $0) }
-        ScrollView(.horizontal, showsIndicators: false) {
-            GlassEffectContainer(spacing: isInCard ? 0 : 8) {
-                HStack(spacing: isInCard ? 0 : 8) {
-                    ForEach(visible) { kind in
-                        optionView(for: kind, selection: resolvedSelection, permissions: permissions)
-                    }
-                    if resolvedSelection == nil, isRefreshing, silence == nil { ProgressView().controlSize(.small) }
-                    if let macID, let silence {
-                        Button(silence, systemImage: "arrow.clockwise") {
-                            Task { await ask?.refreshRemoteProviders(for: macID, forceRefresh: true) }
-                        }
-                        .disabled(isRefreshing)
-                    }
-                }
-            }
-            .font(.subheadline)
-            .buttonStyle(OrbitMobilePromptOptionStyle(isPlain: isInCard))
-            .menuStyle(.button)
-        }
-        .contentMargins(.horizontal, isInCard ? edgeInset : max(16, edgeInset), for: .scrollContent)
-        .contentMargins(.vertical, 2, for: .scrollContent)
-        .padding(.horizontal, -edgeInset)
-        .padding(.vertical, -2)
-        .task(id: shownMacID) { if let shownMacID { await ask?.keepRemoteProvidersFresh(for: shownMacID) } }
-    }
-
-    // MARK: - Actions - Subviews
-
-    @ViewBuilder
-    private func optionView(
-        for kind: OptionKind,
-        selection: ModelSelection?, permissions: AskPermissions?
-    ) -> some View {
-        switch kind {
-        case .page:
-            if let page = model.askPageContext {
-                let attaches = model.attachesPage
-                let title = page.displayTitle.isEmpty ? String(localized: "This Page") : page.displayTitle
-                let tab = page.tabID.flatMap { model.browser.shownSpace?.shownTab($0) }
-                Button(
-                    action: { model.setAttachesPage(!attaches) },
-                    label: { pageLabel(title, tab: tab, attaches: attaches) }
-                )
-                .contextMenu {
-                    Group {
-                        Button(
-                            attaches ? "Detach Page" : "Attach Page",
-                            systemImage: attaches ? "text.page.slash" : "text.page"
-                        ) { model.setAttachesPage(!attaches) }
-                        if let tabID = page.tabID,
-                            model.browser.shownSpace?.shownTab(tabID)?.surface == .webPage
-                        {
-                            Button("View Page", systemImage: "safari") {
-                                model.selectTab(tabID)
-                            }
-                        }
-                    }
-                    .labelStyle(.titleAndIcon)
-                }
-                .accessibilityLabel(Text(verbatim: title))
-                .accessibilityValue(attaches ? Text("Attached") : Text("Not attached"))
-            }
-        case .folder:
-            if let ask {
-                folderButton(ask, permissions: permissions)
-            }
-        case .permissions:
-            if let mac = model.askMac, let permissions {
-                permissionMenu(permissions, on: mac)
-            }
-        case .model:
-            if let selection {
-                modelButton(selection)
-            }
-        case .effort:
-            if let selection, let chosen = selection.model, chosen.efforts.count > 1,
-                let effort = chosen.efforts.first(where: { $0.id == selection.effortID }) ?? chosen.efforts.first
-            {
-                effortButton(chosen, provider: selection.provider, effort: effort)
-            }
-        }
-    }
-
-    private func pageLabel(_ title: String, tab: TabStateModel?, attaches: Bool) -> some View {
-        Label {
-            Text(verbatim: title).lineLimit(1).truncationMode(.tail).frame(maxWidth: 140)
-        } icon: {
-            if let tab {
-                OrbitMobileTabFavicon(
-                    tab: tab, favicons: model.browser.core.state.favicons, size: 15, cornerRadius: 3.5
-                )
-                .opacity(attaches ? 1 : 0.45)
-            } else {
-                Image(systemName: attaches ? "text.page.fill" : "text.page")
-            }
-        }
-        .foregroundStyle(attaches ? .primary : .secondary)
-    }
-
-    private func folderLabel(_ ask: AskSessionStore) -> some View {
-        let folder = model.askFolder
-        let mac = model.askMac
-        let localHost = ask.hosts.first(where: { $0.id == nil })
-        let hostName = mac?.name ?? localHost?.name ?? String(localized: "This Device")
-        let hostSymbol = mac?.isReachable == false ? "wifi.slash" : mac?.symbol ?? localHost?.symbol ?? "iphone"
-        let hasPath = folder.path != nil
-        let isCompact = horizontalSizeClass != .regular
-        return Label {
-            HStack(spacing: 6) {
-                if hasPath {
-                    Text(verbatim: ask.name(of: folder))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: isCompact ? 110 : nil, alignment: .leading)
-                }
-                Text(verbatim: hostName)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: isCompact && hasPath ? 110 : nil, alignment: .leading)
-                    .foregroundStyle(hasPath ? .secondary : .primary)
-            }
-        } icon: {
-            Image(systemName: !hasPath || mac?.isReachable == false ? hostSymbol : "folder")
-        }
-    }
-
-    private func folderButton(_ ask: AskSessionStore, permissions: AskPermissions?) -> some View {
-        let folder = model.askFolder
-        let mac = model.askMac
-        let localHost = ask.hosts.first(where: { $0.id == nil })
-        let hostName = mac?.name ?? localHost?.name ?? String(localized: "This Device")
-        let deviceLink = model.ohm?.intelligence?.deviceLink
-        let summary = model.shownChatSummary
-        let hasStarted = summary.map { $0.hasTurns || $0.remoteSessionID != nil } ?? false
-        let lockedToHost = isRunning && summary?.lifecycleState != .unreachable
-        return Button {
-            showsFolderPicker = true
-        } label: {
-            folderLabel(ask)
-        }
-        .ohmPopover(isPresented: $showsFolderPicker, arrowEdge: .bottom) {
-            VStack(spacing: 0) {
-                OrbitAskFolderPicker(
-                    ask: ask, selected: folder, isRunning: lockedToHost, onSelect: model.chooseFolder,
-                    chatID: summary?.id, locksLocalHostSwitch: hasStarted, showsViewScreen: true,
-                    onChooseOther: { browsedMac = $0 },
-                    onEditFolder: { editedFolder = $0 },
-                    onConnectMac: model.pairedMacs.isEmpty && deviceLink != nil
-                        ? {
-                            isPairingMac = true
-                            deviceLink?.startLinking()
-                        } : nil,
-                    onDismiss: { showsFolderPicker = false })
-                if isCompact, let mac, let permissions {
-                    Divider()
-                    compactFolderExtras(mac: mac, permissions: permissions, folder: folder, ask: ask)
-                }
-            }
-        }
-        .contextMenu {
-            folderContextMenu(mac: mac, permissions: permissions, folder: folder, ask: ask)
-        }
-        .sheet(item: $editedFolder) { OrbitAskFolderSettings($0, ask: ask) }
-        .sheet(item: $browsedMac) { OrbitAskFolderBrowser(ask: ask, mac: $0, onChoose: model.chooseFolder) }
-        .sheet(
-            isPresented: Binding(
-                get: { isPairingMac && deviceLink?.linking != .idle && deviceLink != nil },
-                set: { if !$0 { deviceLink?.stopLinking() } })
-        ) {
-            if let deviceLink { BrowserDeviceLinkingView(deviceLink: deviceLink) }
-        }
-        .onChange(of: deviceLink?.linking == .idle) { _, isIdle in if isIdle { isPairingMac = false } }
-        .accessibilityLabel(Text("Folder"))
-        .accessibilityValue(
-            Text(
-                verbatim: [folder.path == nil ? nil : folder.name, hostName].compactMap(\.self).joined(separator: ", "))
-        )
-    }
-
-    private func compactFolderExtras(
-        mac: BrowserLinkedDevice, permissions: AskPermissions, folder: AskFolder, ask: AskSessionStore
-    ) -> some View {
-        HStack(spacing: 8) {
-            Menu {
-                Picker(
-                    "Agent permissions",
-                    selection: Binding(get: { permissions.dial }, set: { model.setPermissions($0, on: mac) })
-                ) {
-                    ForEach(TrustDialMode.allCases, id: \.self) {
-                        Label($0.title, systemImage: $0.symbolName).tag($0)
-                    }
-                }
-                .pickerStyle(.inline).labelsHidden()
-                .labelStyle(.titleAndIcon)
-            } label: {
-                Label(permissions.dial.title, systemImage: permissions.dial.symbolName)
-                    .font(.subheadline)
-                    .lineLimit(1)
-            }
-            .buttonStyle(.plain)
-            .disabled(!mac.isReachable || ask.silence(of: mac.id) != nil)
-            Spacer(minLength: 4)
-            if folder.path != nil {
-                Button("Folder Settings…", systemImage: "gearshape") {
-                    showsFolderPicker = false
-                    editedFolder = folder
-                }
-                .font(.subheadline)
-                .buttonStyle(.plain)
-                .labelStyle(.titleAndIcon)
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: OrbitFlyout.rowHeight)
-    }
-
-    @ViewBuilder
-    private func folderContextMenu(
-        mac: BrowserLinkedDevice?, permissions: AskPermissions?, folder: AskFolder, ask: AskSessionStore
-    ) -> some View {
-        Group {
-            if isCompact, let mac, let permissions {
-                Menu("Agent permissions", systemImage: permissions.dial.symbolName) {
-                    Picker(
-                        "Agent permissions",
-                        selection: Binding(get: { permissions.dial }, set: { model.setPermissions($0, on: mac) })
-                    ) {
-                        ForEach(TrustDialMode.allCases, id: \.self) {
-                            Label($0.title, systemImage: $0.symbolName).tag($0)
-                        }
-                    }
-                    .pickerStyle(.inline).labelsHidden()
-                    .labelStyle(.titleAndIcon)
-                }
-                .disabled(!mac.isReachable || ask.silence(of: mac.id) != nil)
-            }
-            if let mac, mac.isReachable {
-                OrbitViewScreenButton(macID: mac.id, macName: mac.name)
-            }
-            if mac != nil, folder.path != nil {
-                Button("Folder Settings…", systemImage: "gearshape") { editedFolder = folder }
-            }
-        }
-        .labelStyle(.titleAndIcon)
-    }
-
-    /// How far agents go on their own on the Mac that answers (that Mac's own setting across all its chats).
-    private func permissionMenu(_ permissions: AskPermissions, on mac: BrowserLinkedDevice) -> some View {
-        Menu {
-            Section(mac.name) {
-                Picker(
-                    "Agent permissions",
-                    selection: Binding(get: { permissions.dial }, set: { model.setPermissions($0, on: mac) })
-                ) {
-                    ForEach(TrustDialMode.allCases, id: \.self) {
-                        Label($0.title, systemImage: $0.symbolName).tag($0)
-                    }
-                }
-                .pickerStyle(.inline).labelsHidden()
-            }
-            .labelStyle(.titleAndIcon)
-        } label: {
-            Label(permissions.dial.title, systemImage: permissions.dial.symbolName)
-        }
-        .disabled(!mac.isReachable || ask?.silence(of: mac.id) != nil)
-        .accessibilityLabel(Text("Agent permissions"))
-        .accessibilityValue(Text(verbatim: permissions.dial.title))
-    }
-
-    private func modelLabel(_ selection: ModelSelection) -> some View {
-        Label {
-            Text(verbatim: selection.model?.title ?? selection.provider.title)
-        } icon: {
-            if OrbitProviderArtwork.matching(providerID: selection.provider.id) != nil {
-                OrbitProviderIcon(
-                    providerID: selection.provider.id, fallbackSymbol: selection.provider.symbol, size: 15)
-            } else {
-                Image(systemName: selection.provider.symbol == "cpu" ? "terminal" : selection.provider.symbol)
-                    .font(.system(size: 15 * 0.82, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 15, height: 15, alignment: .center)
-                    .accessibilityHidden(true)
-            }
-        }
-    }
-
-    private func modelButton(_ selection: ModelSelection) -> some View {
-        Button(action: { showsModels = true }, label: { modelLabel(selection) })
-            .disabled(isRunning || !isTargetReachable)
-            .ohmPopover(isPresented: $showsModels, arrowEdge: .bottom) {
-                OrbitAskModelPicker(
-                    providers: model.askProviders, selectedProviderID: selection.provider.id,
-                    selectedModelID: selection.model?.id,
-                    onSelect: { provider, choice in
-                        model.chooseModel(
-                            providerID: provider.id, modelID: choice.id,
-                            effortID: ask?.effort(for: choice, of: provider.id, on: model.askMac?.id))
-                    },
-                    onOpenSettings: model.askMac == nil ? { _ in model.openSettings(section: .aiAndMemory) } : nil,
-                    onOpenDevices: { model.openSettings(section: .devices) },
-                    onDismiss: { showsModels = false }
-                )
-                .task {
-                    if let macID = model.askMac?.id {
-                        await ask?.refreshRemoteProviders(for: macID)
-                    } else if model.canAskLocally {
-                        await ask?.refreshProviders()
-                    }
-                }
-            }
-            .accessibilityLabel(Text("Model"))
-            .accessibilityValue(Text(verbatim: selection.model?.title ?? selection.provider.title))
-    }
-
-    private func effortButton(
-        _ chosen: BrowserAskModel, provider: BrowserAskProvider, effort: BrowserAskEffort
-    ) -> some View {
-        Button {
-            showsEfforts = true
-        } label: {
-            Label(effort.title, systemImage: effort.gauge(in: chosen.efforts))
-        }
-        .disabled(isRunning || !isTargetReachable)
-        .ohmPopover(isPresented: $showsEfforts, arrowEdge: .bottom) {
-            OrbitAskEffortPicker(
-                efforts: chosen.efforts, selectedEffortID: effort.id,
-                onSelect: { model.chooseModel(providerID: provider.id, modelID: chosen.id, effortID: $0.id) },
-                onDismiss: { showsEfforts = false })
-        }
-        .accessibilityLabel(Text("Reasoning effort"))
-        .accessibilityValue(Text(verbatim: effort.title))
-    }
-
-    // MARK: - Actions - Options
-
-    private func visibleOptions(selection: ModelSelection?, permissions: AskPermissions?) -> [OptionKind] {
-        let base: [OptionKind] = isCompact ? [.page, .folder, .model, .effort] : OptionKind.allCases
-        return base.filter { kind in
-            switch kind {
-            case .page: model.askPageContext != nil
-            case .folder: ask != nil
-            case .permissions: permissions != nil
-            case .model: selection != nil
-            case .effort: (selection?.model?.efforts.count ?? 0) > 1
-            }
-        }
-    }
-}
-
-/// A small capsule that reads as part of the bar it sits in.
-private struct OrbitMobilePromptOptionStyle: ButtonStyle {
-    let isPlain: Bool
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .labelIconToTitleSpacing(6).lineLimit(1).padding(.horizontal, 12).frame(minHeight: 34)
-            .opacity(isEnabled ? 1 : 0.4)
-            .background(.fill.tertiary.opacity(isPlain && configuration.isPressed ? 1 : 0), in: .capsule)
-            .glassEffect(isPlain ? .identity : .regular.interactive(isEnabled), in: .capsule)
-            .padding(.vertical, 5)
-            .contentShape(.capsule)
-            .padding(.vertical, -5)
-            .hoverEffect(.highlight, isEnabled: isPlain)
     }
 }
 
@@ -769,7 +352,6 @@ struct OrbitMobileAskDraftAttachments: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
-    var edgeInset: CGFloat = 0
 
     // MARK: - Body
 
@@ -787,7 +369,6 @@ struct OrbitMobileAskDraftAttachments: View {
                         OrbitMobileDraftImageStrip(
                             pictures: pictures,
                             loading: loading,
-                            edgeInset: edgeInset,
                             onRemove: { model.removeDraftAttachment($0) }
                         )
                     }
@@ -811,7 +392,6 @@ struct OrbitMobileAskDraftAttachments: View {
                                 }
                             }
                         }
-                        .contentMargins(.horizontal, edgeInset, for: .scrollContent)
                         .scrollClipDisabled()
                     }
                 }

@@ -109,7 +109,7 @@ final class VersoPillDrag {
             guard abs(headed) >= Self.commitShare, let next = before.first(where: { $0.side == side }) else { return }
             let left = Slot(tab: model.browser.shownTab, side: -side)
             (self.beside, self.leftID, self.showsNewTab) = ([left], left.id, next.isNew)
-            if model.showNeighbor(Int(side), in: model.webTabs) { return }
+            if model.showNeighbor(Int(side)) { return }
             (self.beside, self.leftID, self.showsNewTab) = (before, nil, false)
         } rested: {
             if let page, page !== model.selectedPage, !model.selectedSpaceIsLocked { model.tabPictures.capture(page) }

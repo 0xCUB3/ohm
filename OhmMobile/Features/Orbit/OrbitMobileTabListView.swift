@@ -137,7 +137,7 @@ struct OrbitMobileRecentlyClosedMenu: View {
                 Button("Reopen Closed Tab", systemImage: "arrow.uturn.backward") {
                     guard model.browser.reopenClosedTab() else { return }
                     model.pages.select()
-                    if model.overview.phase.isOpenOrOpening { model.overview.close() }
+                    model.go(.page)
                 }
                 Menu("Recently Closed Tabs", systemImage: "clock.arrow.circlepath") {
                     Group {
@@ -159,7 +159,7 @@ struct OrbitMobileRecentlyClosedMenu: View {
         guard model.browser.restoreArchivedTab(entry.tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
         else { return }
         model.pages.select()
-        if model.overview.phase.isOpenOrOpening { model.overview.close() }
+        model.go(.page)
     }
 }
 
@@ -368,34 +368,6 @@ struct OrbitIPadSpaceList: View {
     }
 }
 
-/// A dot while chats of the shown Space work or need the person. It reads the chats' states rather than the chats, so
-/// a streamed reply never draws it again.
-struct OrbitMobileAgentsDot: View {
-    // MARK: - Variables
-
-    let model: MobileBrowserRootModel
-    /// Whether it leaves out the open chat and those only at work.
-    var isForOtherChats = false
-    @Environment(\.ohmAccent) private var ohmAccent
-
-    /// The most pressing state there is to tell of. A failure the person saw is no news.
-    private var state: BrowserAskLifecycleState? {
-        guard model.offersSidebarAgents, let space = model.browser.shownSpace else { return nil }
-        return model.askStore?.shellStatusSummaries(in: space.id).first {
-            guard isForOtherChats else { return $0.lifecycleState != .failed || $0.hasUnread }
-            return $0.id != model.presentation.threadID && ($0.lifecycleState == .needsInput || $0.hasUnread)
-        }?.lifecycleState
-    }
-
-    // MARK: - Body
-
-    var body: some View {
-        if let state {
-            Circle().fill(ohmAccent).frame(width: 6, height: 6).accessibilityLabel(Text(verbatim: state.title))
-        }
-    }
-}
-
 /// A Space's tabs as a native list, in the iPad sidebar.
 struct OrbitUnboxedTabListView: View {
     let model: MobileBrowserRootModel
@@ -404,8 +376,8 @@ struct OrbitUnboxedTabListView: View {
     // MARK: - Body
 
     var body: some View {
-        let savedEntries = listed(Self.savedEntries(in: space))
-        let currentEntries = listed(Self.entries(in: space.sidebar.section(.current).rows, space: space))
+        let savedEntries = Self.savedEntries(in: space)
+        let currentEntries = Self.entries(in: space.sidebar.section(.current).rows, space: space)
         let selectedTabID = model.browser.shownTab?.id
         ScrollViewReader { scroll in
             List {
@@ -457,20 +429,9 @@ struct OrbitUnboxedTabListView: View {
     ) -> [OrbitMobileTabListRow.Entry] {
         rows.flatMap { row -> [OrbitMobileTabListRow.Entry] in
             let entry = [OrbitMobileTabListRow.Entry(row: row, depth: depth)]
-            guard row.kind.opensList, let folder = space.folders.model(row.id), !folder.isCollapsed else {
-                return entry
-            }
+            guard row.kind.opensList else { return visibleTabs(from: [row], in: space).isEmpty ? [] : entry }
+            guard let folder = space.folders.model(row.id), !folder.isCollapsed else { return entry }
             return entry + entries(in: space.sidebar.inside(folder.id).rows, space: space, depth: depth + 1)
-        }
-    }
-
-    /// `entries` without the Agents tab where the chat list opens it. One split with a page stays with it.
-    private func listed(_ entries: [OrbitMobileTabListRow.Entry]) -> [OrbitMobileTabListRow.Entry] {
-        guard model.offersSidebarAgents else { return entries }
-        return entries.filter { entry in
-            guard !entry.row.kind.opensList else { return true }
-            let tabs = Self.visibleTabs(from: [entry.row], in: space)
-            return tabs.isEmpty || tabs.contains { $0.nativeView != .ask }
         }
     }
 
@@ -669,7 +630,7 @@ struct OrbitMobileTabListRow: View, Equatable {
     private func leadingPadding(_ depth: Int) -> CGFloat {
         Self.horizontalPadding + CGFloat(depth) * Self.nestingIndent
     }
-    private func tabTitle(_ tab: TabStateModel) -> String { model.shellTabTitle(for: tab) }
+    private func tabTitle(_ tab: TabStateModel) -> String { OrbitMobileTokens.title(for: tab) }
     private func tabContextMenu(for tab: TabStateModel) -> some View {
         Group { OrbitMobileTabMenu(tab: tab, model: model, isInList: true, offersSplit: model.isWide) }
             .labelStyle(.titleAndIcon)
@@ -693,15 +654,6 @@ extension MobileBrowserRootModel {
         }
     }
 
-    /// Whether a regular-width sidebar can show this Space's agents.
-    var offersSidebarAgents: Bool {
-        isWide && OhmAIFeatures.shared.isEnabled && !browser.isPrivateBrowsing
-            && !selectedSpaceIsLocked
-    }
-
-    /// Whether the window is at the Space's Agents tab, alone or beside a page.
-    var showsAgents: Bool { offersSidebarAgents && browser.shownTab?.nativeView == .ask }
-
     // MARK: - Actions - Tab Menus
 
     /// What the menu of `tab`, which the shown Space holds, does with the tab itself, last of all.
@@ -720,7 +672,7 @@ extension MobileBrowserRootModel {
             items.append(
                 shared.item(String(localized: "Split with Current Tab"), "rectangle.split.2x1") { [self] in
                     splitWithShownTab(tab.id)
-                    if overview.phase.isOpenOrOpening { overview.close() }
+                    go(.page)
                 })
         }
         if tab.splitGroupID != nil, !selectedSpaceIsLocked, !isShown || browser.allows(.separateSplitTabs) {
@@ -737,21 +689,6 @@ extension MobileBrowserRootModel {
                 })
         }
         return items
-    }
-
-    // MARK: - Actions - Titles
-
-    /// Tab title backed by `AskSessionStore.shellOfferedTitle` so streaming deltas never invalidate shell rows or overview cells.
-    func shellTabTitle(for tab: TabStateModel) -> String {
-        guard tab.nativeView == .ask else { return OrbitMobileTokens.title(for: tab, chat: nil) }
-        guard !browser.isPrivateBrowsing, let askStore, let id = presentation.threadID else {
-            return String(localized: "Agents")
-        }
-        let hasLocked = browser.core.state.workspaces.values.contains {
-            $0.spaces.models.contains(where: spaceAccess.isLocked)
-        }
-        return askStore.shellOfferedTitle(for: id, in: browser.shownSpace?.id, hasLockedSpace: hasLocked)
-            ?? String(localized: "Agents")
     }
 }
 

@@ -6,10 +6,6 @@ import WebKit
 /// Follows a page's scrolling for the address bar, which tucks as the page
 /// moves up and comes back as it moves down. It watches the scroll view
 /// without replacing WebKit's own `UIScrollViewDelegate`.
-///
-/// Whether the bar is tucked is the presentation's to say. This keeps the live
-/// drag fraction together with the resting tuck so bar views in their own
-/// `UIHostingController` transition in one transaction.
 @Observable
 @MainActor
 final class OrbitWebViewScrollObserver {
@@ -26,17 +22,12 @@ final class OrbitWebViewScrollObserver {
 
     /// How far the bar is tucked while the finger moves it, or nil at rest.
     private(set) var fraction: CGFloat?
-    /// The resting tuck (0 = full, 1 = collapsed), mirrored from presentation
-    /// and updated alongside `fraction` inside the settle animation.
+    /// Whether it rests tucked, which changes together with `fraction` as it settles.
     private(set) var isTucked = false
 
-    /// Single source of truth for the bar's tuck (0 = full, 1 = collapsed).
+    /// How far the bar is tucked, from 0 for all of it to 1.
     var effectiveTuck: CGFloat { fraction ?? (isTucked ? 1 : 0) }
 
-    /// Whether the presentation has the bar tucked. Without one to ask, the bar rests where the page left it.
-    @ObservationIgnored var isCollapsed: (() -> Bool)?
-    /// Tells the presentation where the bar came to rest.
-    @ObservationIgnored var settle: (_ isCollapsed: Bool) -> Void = { _ in }
     /// Keeps the whole bar while something stands on it.
     @ObservationIgnored var staysFull = false { didSet { if staysFull { rest(isCollapsed: false) } } }
 
@@ -47,10 +38,7 @@ final class OrbitWebViewScrollObserver {
     // MARK: - Actions
 
     func observe(_ webView: WKWebView?) {
-        observe(webView?.scrollView)
-    }
-
-    func observe(_ scrollView: UIScrollView?) {
+        let scrollView = webView?.scrollView
         guard scrollView !== observedScrollView else { return }
         observation?.invalidate()
         observation = nil
@@ -58,7 +46,7 @@ final class OrbitWebViewScrollObserver {
         observedScrollView = scrollView
         lastOffsetY = scrollView?.contentOffset.y ?? 0
         fraction = nil
-        isTucked = isCollapsed?() ?? false
+        isTucked = false
         guard let scrollView else { return }
         scrollView.panGestureRecognizer.addTarget(self, action: #selector(fingerMoved))
         observation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
@@ -67,15 +55,8 @@ final class OrbitWebViewScrollObserver {
         }
     }
 
-    /// Mirrors an external resting-state change (tab switch, scene reset, pill tap)
-    /// into this observer's single source of truth.
-    func syncCollapsed(_ isCollapsed: Bool) {
-        guard isTucked != isCollapsed else { return }
-        isTucked = isCollapsed
-    }
-
     /// Determines whether the bar collapses or expands when the finger lifts.
-    static func shouldCollapse(velocityY: CGFloat, fraction: CGFloat) -> Bool {
+    private static func shouldCollapse(velocityY: CGFloat, fraction: CGFloat) -> Bool {
         if abs(velocityY) > settleVelocityThreshold {
             return velocityY < 0
         }
@@ -122,18 +103,11 @@ final class OrbitWebViewScrollObserver {
         rest(isCollapsed: Self.shouldCollapse(velocityY: velocityY, fraction: currentFraction))
     }
 
-    /// Transitions from a partial drag fraction to resting state atomically so
-    /// child `UIHostingController` bar hosts never observe `fraction == nil`
-    /// with a stale `bars` value.
+    /// Goes the rest of the way, or to where something outside the page wants it.
     func rest(isCollapsed: Bool) {
-        let presented = self.isCollapsed?() ?? isTucked
-        guard fraction != nil || isTucked != isCollapsed || presented != isCollapsed else { return }
+        guard fraction != nil || isTucked != isCollapsed else { return }
         withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : OrbitMobileTokens.tabMotion) {
-            fraction = nil
-            isTucked = isCollapsed
-            settle(isCollapsed)
-            let resolved = self.isCollapsed?() ?? isCollapsed
-            if isTucked != resolved { isTucked = resolved }
+            (fraction, isTucked) = (nil, isCollapsed)
         }
     }
 }

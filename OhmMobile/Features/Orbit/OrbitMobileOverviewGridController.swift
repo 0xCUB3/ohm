@@ -1,21 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// What shows the grid, and flies a page into its card and out of it.
-@MainActor
-protocol OrbitMobileOverviewHost: AnyObject {
-    var showsCards: Bool { get }
-    /// Whether the cards are on their way out.
-    var isLeaving: Bool { get }
-    var isAtRest: Bool { get }
-    /// The tab whose page is in flight, so its card is not.
-    var hiddenTabID: UUID? { get }
-
-    func close(to tabID: UUID?)
-    /// The cards have their places, once for each grid.
-    func cardsDidLayOut()
-}
-
 /// A Space's tabs in the tab overview, updated only when the overview is open and idle.
 final class OrbitMobileOverviewGridController: UIViewController {
     // MARK: - Types
@@ -43,7 +28,8 @@ final class OrbitMobileOverviewGridController: UIViewController {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
-    let host: any OrbitMobileOverviewHost
+    /// What flies a page into its card and out of it.
+    let host: VersoTabsZoom
     var sync: BrowserSync?
     var query = "" { didSet { if query != oldValue { setNeedsUpdateProperties() } } }
     var insets = EdgeInsets() { didSet { if insets != oldValue { inset() } } }
@@ -70,9 +56,9 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     // MARK: - Initializers
 
-    init(model: MobileBrowserRootModel, host: (any OrbitMobileOverviewHost)? = nil) {
+    init(model: MobileBrowserRootModel) {
         self.model = model
-        self.host = host ?? model.overview
+        host = model.zoom
         super.init(nibName: nil, bundle: nil)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -117,19 +103,12 @@ final class OrbitMobileOverviewGridController: UIViewController {
 
     // MARK: - Actions - Tabs
 
-    /// Keeps the tabs in the window only while the overview shows them. A
-    /// hidden view stays in the accessibility tree that automation reads, so
-    /// a closed overview's tabs, or a locked Space's, leave the window.
+    /// A hidden view stays in the accessibility tree that automation reads, so a locked Space's tabs leave the window.
     func applyVisibility() {
         guard isViewLoaded else { return }
         let isLocked = model.selectedSpaceIsLocked
         let hidesAX = host.isLeaving
-        let expectedAttached = !isLocked && host.showsCards
-        if lastVisibilityLeaving == hidesAX, lastVisibilityLocked == isLocked,
-            (collectionView.superview != nil) == expectedAttached
-        {
-            return
-        }
+        if lastVisibilityLeaving == hidesAX, lastVisibilityLocked == isLocked { return }
         lastVisibilityLeaving = hidesAX
         lastVisibilityLocked = isLocked
         if isLocked {
@@ -137,14 +116,8 @@ final class OrbitMobileOverviewGridController: UIViewController {
             collectionView.removeFromSuperview()
             return
         }
-        guard host.showsCards else {
-            // Removing the collection view keeps a closed overview out of the
-            // window and accessibility tree while retaining its snapshot for instant reopen.
-            collectionView.removeFromSuperview()
-            return
-        }
         if collectionView.superview == nil {
-            // Placed by bounds and centre, as the overview's motion may have it scaled.
+            // Placed by bounds and centre, as the zoom may have it scaled.
             collectionView.bounds.size = view.bounds.size
             collectionView.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
             view.addSubview(collectionView)
@@ -161,7 +134,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
         }
     }
 
-    func clearSnapshot() {
+    private func clearSnapshot() {
         listing = nil
         openTabs = []
         savedEntries = [:]
@@ -174,8 +147,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
     override func updateProperties() {
         super.updateProperties()
         applyVisibility()
-        guard host.showsCards, !model.selectedSpaceIsLocked else { return }
-        guard !isDragging else { return }
+        guard !model.selectedSpaceIsLocked, !isDragging else { return }
         let next = Listing(
             place: model.place, isLocked: model.selectedSpaceIsLocked,
             query: query.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -245,12 +217,10 @@ final class OrbitMobileOverviewGridController: UIViewController {
                 return
             }
             cell.show(tab, in: model, host: host) { [weak self] step in self?.moving(id, by: step) }
-            if !host.showsCards || host.isLeaving {
-                cell.setPrivacyHidden(true)
-            }
+            if host.isLeaving { cell.setPrivacyHidden(true) }
         }
         let row = UICollectionView.CellRegistration<UICollectionViewCell, Item> { [unowned self] cell, path, item in
-            let hidesContent = model.selectedSpaceIsLocked || !host.showsCards
+            let hidesContent = model.selectedSpaceIsLocked
             cell.contentConfiguration =
                 hidesContent
                 ? nil
@@ -262,7 +232,7 @@ final class OrbitMobileOverviewGridController: UIViewController {
         let header = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(
             elementKind: UICollectionView.elementKindSectionHeader
         ) { [unowned self] header, _, path in
-            let hidesContent = model.selectedSpaceIsLocked || !host.showsCards
+            let hidesContent = model.selectedSpaceIsLocked
             if hidesContent {
                 header.contentConfiguration = nil
                 header.accessibilityElementsHidden = true
@@ -329,9 +299,6 @@ final class OrbitMobileOverviewGridController: UIViewController {
         collectionView.scrollToItem(at: path, at: .centeredVertically, animated: false)
     }
 
-    func face(of tabID: UUID) -> OrbitMobileCardFace? {
-        dataSource.indexPath(for: .tab(tabID)).flatMap(card(at:))?.face
-    }
     func card(at path: IndexPath) -> OrbitMobileOverviewCell? {
         collectionView.cellForItem(at: path) as? OrbitMobileOverviewCell
     }
