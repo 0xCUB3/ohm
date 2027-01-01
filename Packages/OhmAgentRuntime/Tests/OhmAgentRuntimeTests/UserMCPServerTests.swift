@@ -506,7 +506,7 @@ struct UserMCPServerTests {
 
         func arguments(_ request: HarnessRequest) -> [String] {
             ClaudeCodeHarness.buildArguments(
-                executablePath: "claude", request: request, mcpConfigPath: config, inputFormatStreamJSON: true)
+                executablePath: "claude", request: request, mcpConfigPath: config)
         }
         let args = arguments(asking)
         #expect(args.contains("--strict-mcp-config") && args.contains("--permission-prompt-tool"))

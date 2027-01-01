@@ -108,6 +108,8 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
     public let peerPID: Int32
     /// The Space the connection works in, or nil for the one on screen.
     public let spaceID: UUID?
+    /// The `ohm exec` run whose agent this is.
+    public let run: MCPAgentRun?
 
     public init(
         connectionID: UUID = UUID(),
@@ -115,7 +117,8 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
         clientVersion: String? = nil,
         clientPID: Int32? = nil,
         peerPID: Int32 = 0,
-        spaceID: UUID? = nil
+        spaceID: UUID? = nil,
+        run: MCPAgentRun? = nil
     ) {
         self.connectionID = connectionID
         self.clientName = clientName
@@ -123,6 +126,7 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
         self.clientPID = clientPID
         self.peerPID = peerPID
         self.spaceID = spaceID
+        self.run = run
     }
 
     /// What each `ohm` command calls itself; `ohm mcp` gives the name of the app that runs it.
@@ -245,11 +249,9 @@ public enum OhmMCPProtocol {
 
     private static let toolsListCache = Mutex<CachedToolsList?>(nil)
 
-    /// Only Ask sockets have a chat to delegate from. Filter the shared cache for each caller.
+    /// The tools a connection that may use those `named` lists. The others it finds with `tool_search`.
     public static func toolsListResult(
-        includeWorkspaceTools: Bool = false,
-        excludedTools: Set<String> = [],
-        pack: AskPack = .current
+        named names: Set<String> = AgentToolCatalog.mcpToolNames, pack: AskPack = .current
     ) -> [String: Any] {
         let schemas = AgentToolCatalog.eagerEntries
         let descriptions = schemas.map { pack.description(ofTool: $0.name) }
@@ -260,14 +262,7 @@ public enum OhmMCPProtocol {
             cache = built
             return built
         }
-        if includeWorkspaceTools && excludedTools.isEmpty { return ["tools": cached.full] }
-        let allowed = includeWorkspaceTools ? AgentToolCatalog.askMCPToolNames : AgentToolCatalog.mcpToolNames
-        return [
-            "tools": cached.full.filter {
-                guard let name = $0["name"] as? String else { return false }
-                return allowed.contains(name) && !excludedTools.contains(name)
-            }
-        ]
+        return ["tools": cached.full.filter { ($0["name"] as? String).map(names.contains) == true }]
     }
 
     public static func resourcesListResult() -> [String: Any] {

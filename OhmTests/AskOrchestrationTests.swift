@@ -206,6 +206,56 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertEqual(missingReq.modelID, "removed-model")
     }
 
+    /// `ohm exec` gives tasks away from outside Ohm. Nothing of it may run before the person's yes, go further than the
+    /// run may, or start a turn in Ohm once the run is over.
+    func testAnExecRunDelegatesFromOneChatThatNothingWakes() async throws {
+        let backend = makeBackend(defaultProviderID: "claude")
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let (folder, skills) = (dir.appending(path: "work"), dir.appending(path: "skills"))
+        for place in [folder, skills] {
+            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        }
+        let run = MCPAgentRun(
+            title: "Fix the build", providerID: "codex", effortID: "high",
+            request: HarnessRequest(
+                prompt: "Fix the build", model: "gpt-6.2-astra", workingDirectory: folder, skillFolders: [skills],
+                policyContext: AgentPolicyContext(trustDialMode: .look), permissionMode: .fullAccess))
+        var (asked, allows) = ([[String]](), false)
+        let host = store.orchestrationHost(for: run, in: UUID()) { folders in
+            asked.append(folders)
+            return allows
+        }
+        do {
+            _ = try await host.delegateTask(AgentDelegateTaskRequest(task: "Look"))
+            XCTFail("Nobody allowed it")
+        } catch AgentDelegationError.invalidTarget {}
+        XCTAssertTrue(store.threads.isEmpty)
+
+        allows = true
+        async let one = host.delegateTask(AgentDelegateTaskRequest(task: "First", callerTrustDial: .handsFree))
+        async let two = host.delegateTask(AgentDelegateTaskRequest(task: "Second", callerTrustDial: .handsFree))
+        let given = try await [one, two]
+        XCTAssertEqual(asked.count, 2, "Tasks given at once ask once.")
+        XCTAssertEqual(asked.last?.last, run.skillFolders.first)
+        XCTAssertTrue(given.allSatisfy { $0.next?.contains("task_status") == true })
+        let children = given.compactMap { UUID(uuidString: $0.childThreadId).flatMap(store.thread) }
+        XCTAssertEqual(children.count, 2)
+        for child in children {
+            XCTAssertEqual(child.parentThreadID, run.id)
+            XCTAssertEqual([child.providerID, child.modelID, child.effortID], ["codex", "gpt-6.2-astra", "high"])
+            XCTAssertEqual(child.delegatedTrustCeiling, .look, "A run that only looks gives away no more.")
+            await backend.waitForRun(threadID: child.id)
+            XCTAssertEqual(backend.lastRequest(for: child.id)?.skillFolders, run.skillFolders)
+        }
+
+        store.runEnded(run)
+        try await waitUntil("the tasks to stop") { children.allSatisfy { store.thread($0.id)?.isRunning == false } }
+        XCTAssertEqual(store.thread(run.id)?.delegatedTasks.filter(\.isOpen).count, 0)
+        XCTAssertEqual(store.thread(run.id)?.turns.count, 1, "No result starts a turn in the run's chat.")
+        XCTAssertNil(backend.lastRequest(for: run.id))
+    }
+
     func testASubagentWorksOnTheChatsOwnModelUnlessAnotherIsNamed() async throws {
         let backend = makeBackend()
         let store = makeStore(local: backend)

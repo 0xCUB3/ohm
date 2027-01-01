@@ -183,6 +183,8 @@ extension AskSessionStore {
             var resultImportTasks: [UUID: Task<Void, Never>] = [:]
             var resultImportTokens: [UUID: UUID] = [:]
             var delegatedResultNotes: [UUID: String] = [:]
+            /// The folders approved only while an `ohm exec` run works in them.
+            var runFolders: [UUID: String] = [:]
         #endif
     }
 

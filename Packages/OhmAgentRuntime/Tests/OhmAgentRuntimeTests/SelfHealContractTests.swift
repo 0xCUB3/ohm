@@ -112,13 +112,14 @@ struct SelfHealContractTests {
         #expect(AgentToolCatalog.askMCPToolNames.contains("ohm_repair"))
 
         let externalTools =
-            (OhmMCPProtocol.toolsListResult(includeWorkspaceTools: false)["tools"] as? [[String: Any]]) ?? []
+            (OhmMCPProtocol.toolsListResult()["tools"] as? [[String: Any]]) ?? []
         let externalNames = Set(externalTools.compactMap { $0["name"] as? String })
         #expect(!externalNames.contains("ohm_diagnose"))
         #expect(!externalNames.contains("ohm_repair"))
 
         // Self-heal tools stay deferred out of the compact eager tools/list and are discoverable only inside Ask.
-        let askTools = (OhmMCPProtocol.toolsListResult(includeWorkspaceTools: true)["tools"] as? [[String: Any]]) ?? []
+        let askTools =
+            (OhmMCPProtocol.toolsListResult(named: AgentToolCatalog.askMCPToolNames)["tools"] as? [[String: Any]]) ?? []
         let askNames = Set(askTools.compactMap { $0["name"] as? String })
         #expect(!askNames.contains("ohm_diagnose"))
         #expect(!askNames.contains("ohm_repair"))

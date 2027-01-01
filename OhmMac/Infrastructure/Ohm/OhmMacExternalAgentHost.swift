@@ -16,15 +16,17 @@ final class OhmMacExternalAgentHost {
     private final class Client {
         let bridge: OhmOhmBrowserBridge
         let dispatcher: AgentToolDispatcher
+        let run: MCPAgentRun?
         private var repl: OhmJSREPL?
         private let artifacts: URL
 
-        init(bridge: OhmOhmBrowserBridge, memory: MemoryVault?, artifacts: URL) {
+        init(bridge: OhmOhmBrowserBridge, memory: MemoryVault?, artifacts: URL, run: MCPAgentRun?) {
             self.bridge = bridge
             self.artifacts = artifacts
+            self.run = run
             dispatcher = AgentToolDispatcher(
                 bridge: bridge, memoryVault: memory, artifactsDirectory: artifacts,
-                allowedToolNames: AgentToolCatalog.mcpToolNames)
+                allowedToolNames: run == nil ? AgentToolCatalog.mcpToolNames : AgentToolCatalog.execToolNames)
         }
 
         func run(
@@ -304,7 +306,8 @@ final class OhmMacExternalAgentHost {
         let isIsolated =
             BrowserLaunchEnvironment.current.requiresIsolation
             && ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] == nil
-        let client = Client(bridge: bridge, memory: isIsolated ? nil : memory.vault, artifacts: artifacts)
+        let client = Client(
+            bridge: bridge, memory: isIsolated ? nil : memory.vault, artifacts: artifacts, run: identity.run)
         guard !isStopped else {
             client.end()
             return client.dispatcher
@@ -332,7 +335,37 @@ final class OhmMacExternalAgentHost {
             return try await client.run(
                 code, policy, isOneCommand: identity.isOneCommand, timeoutSeconds: timeoutSeconds)
         }
+        if let run = identity.run {
+            await client.dispatcher.setOrchestrationHost(
+                application.ohm.activate().ask.orchestrationHost(
+                    for: run, in: identity.spaceID ?? shownSpaceID,
+                    mayStart: { [weak self] in
+                        await self?.letsSubagents(workIn: $0) ?? false
+                    }))
+        }
         return client.dispatcher
+    }
+
+    /// The Space on screen, unless agents have no business there.
+    private var shownSpaceID: UUID? {
+        let bridge = OhmOhmBrowserBridge(application: application)
+        let visible = Set(bridge.spaces().map(\.id))
+        return bridge.activeBrowser?.shownSpace.flatMap { visible.contains($0.id) ? $0.id : nil }
+    }
+
+    /// Asks once for a folder the person hasn't approved yet, and for skills outside it each time.
+    private func letsSubagents(workIn folders: [String]) async -> Bool {
+        let approved = UserDefaultsWorkspaceApprovalStore().approvedPaths()
+        guard OhmAskTrust.saved.dial != .handsFree, let folder = folders.first, !approved.isSuperset(of: folders) else {
+            return true
+        }
+        let isAllowed = await confirmDeviceControl(
+            summary: String(
+                localized:
+                    "Let a command line agent start subagents in folder “\(URL(filePath: folder).lastPathComponent)”"),
+            site: folders.joined(separator: "\n"), opensMac: true)
+        guard isAllowed else { return false }
+        return await OhmWorkspaceService().approveUserSelectedFolder(folder) != nil
     }
 
     private func releaseDisconnectedClients() {
@@ -341,6 +374,9 @@ final class OhmMacExternalAgentHost {
             client.end()
             Task { await client.dispatcher.endComputerUse() }
             clients[id] = nil
+            if let run = client.run, !clients.values.contains(where: { $0.run?.id == run.id }) {
+                application.intelligence?.ask.runEnded(run)
+            }
         }
     }
 
@@ -733,11 +769,6 @@ final class OhmMacExternalAgentHost {
                 !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { return fail("Message cannot be empty.") }
             let ask = application.ohm.activate().ask
-            let bridge = OhmOhmBrowserBridge(application: application)
-            let visibleSpaces = Set(bridge.spaces().map(\.id))
-            let spaceID = bridge.activeBrowser?.shownSpace.flatMap {
-                visibleSpaces.contains($0.id) ? $0.id : nil
-            }
             let rawFolder = (params["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             var workspacePath: String?
             if let rawFolder, !rawFolder.isEmpty {
@@ -754,7 +785,7 @@ final class OhmMacExternalAgentHost {
                 }
                 workspacePath = approved
             }
-            let thread = ask.startThread(in: spaceID, workspacePath: workspacePath, select: false)
+            let thread = ask.startThread(in: shownSpaceID, workspacePath: workspacePath, select: false)
             if workspacePath != nil {
                 ask.update(thread.id, touch: false, content: false) { $0.isFolderAgents = true }
             }

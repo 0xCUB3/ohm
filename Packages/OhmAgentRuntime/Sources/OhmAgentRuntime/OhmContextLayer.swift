@@ -52,14 +52,14 @@ public enum OhmContextLayer {
 
     /// The instructions `ohm exec` starts an agent with.
     public static func execPrompt(
-        isPrivateSpace: Bool, permissionMode: HarnessPermissionMode, workingDirectory: URL?
+        isPrivateSpace: Bool, trustDialMode: TrustDialMode, workingDirectory: URL?
     ) -> String {
         let pack = AskPack.current
         if isPrivateSpace {
             return [pack[.exec], pack[.execPrivateSpace], pack[.execPrivateSpaceTools]].joined(separator: "\n\n")
         }
         var parts = [pack[.exec], pack[.execTools]]
-        if permissionMode == .fullAccess, let workingDirectory {
+        if trustDialMode == .handsFree, let workingDirectory {
             parts.append(pack[.execWorkspace].replacingOccurrences(of: "{{workspace}}", with: workingDirectory.path))
         }
         return parts.joined(separator: "\n\n")

@@ -24,6 +24,61 @@ extension AskSessionStore {
         StoreOrchestrationHost(store: self, parentThreadID: threadID, parentTurnID: turnID)
     }
 
+    /// The host for the agent of `run`, an `ohm exec` outside Ohm. Its tasks belong to a chat made with the first of
+    /// them, once `mayStart` allows work in the run's folders.
+    func orchestrationHost(
+        for run: MCPAgentRun, in spaceID: UUID?, mayStart: @escaping @MainActor ([String]) async -> Bool
+    ) -> any AgentOrchestrationHost {
+        StoreOrchestrationHost(store: self, parentThreadID: run.id, parentTurnID: run.id) { [weak self] in
+            guard let self else { throw AgentDelegationError.unavailable }
+            try await startChat(for: run, in: spaceID, mayStart: mayStart)
+        }
+    }
+
+    private func startChat(
+        for run: MCPAgentRun, in spaceID: UUID?, mayStart: @MainActor ([String]) async -> Bool
+    ) async throws {
+        guard threadMetadata(run.id) == nil else { return }
+        let skills = run.skillFolders.compactMap { OhmWorkspaceService.skillFolder(at: $0)?.path }
+        var folder: String?
+        if let asked = run.folder {
+            folder = OhmWorkspaceService.validatedWorkspaceDirectory(asked)
+            guard let folder else {
+                throw AgentDelegationError.invalidTarget("Subagents can't work in \(asked). Do the work yourself.")
+            }
+            guard await mayStart([folder] + skills) else {
+                throw AgentDelegationError.invalidTarget(
+                    "Nobody allowed subagents to work in \(folder). Do the work yourself.")
+            }
+            if await OhmWorkspaceService().approveTemporaryFolder(folder)?.addedApproval == true {
+                orchestration.runFolders[run.id] = folder
+            }
+        }
+        var chat = BrowserAskThread(
+            id: run.id, title: run.title, workspacePath: folder, providerID: run.providerID, modelID: run.modelID,
+            effortID: run.effortID,
+            turns: [
+                BrowserAskTurn(
+                    id: run.id, prompt: run.title, state: .done, providerID: run.providerID, modelID: run.modelID,
+                    finishedAt: Date(), spaceID: spaceID)
+            ], spaceID: spaceID)
+        chat.skillFolders = skills
+        chat.delegatedTrustCeiling = run.trustDialMode
+        chat.isFolderAgents = true
+        threads.insert(chat, at: 0)
+    }
+
+    /// Stops what the agent of `run` gave away, once the run is over and nobody waits for it.
+    func runEnded(_ run: MCPAgentRun) {
+        if let folder = orchestration.runFolders.removeValue(forKey: run.id) {
+            Task { await OhmWorkspaceService().revokeTemporaryFolder(folder) }
+        }
+        var seen: Set<UUID> = []
+        for task in threadMetadata(run.id)?.delegatedTasks ?? [] where task.isOpen {
+            _ = stopDelegatedTasks(from: task.childThreadID, seen: &seen)
+        }
+    }
+
     // MARK: - Actions - Capabilities
 
     func orchestratorCapabilities(for parentThreadID: UUID, search: String?) -> AgentOrchestratorCapabilities {
@@ -302,8 +357,10 @@ extension AskSessionStore {
         return (root.id, active.count + orchestration.reservedDelegationsByRoot[root.id, default: 0])
     }
 
+    /// Gives `request` to a chat of its own. Unless it `wakesParent`, the agent that gave it asks for the result itself.
     func delegateTask(
-        _ request: AgentDelegateTaskRequest, from parentThreadID: UUID, turn parentTurnID: UUID
+        _ request: AgentDelegateTaskRequest, from parentThreadID: UUID, turn parentTurnID: UUID,
+        wakesParent: Bool = true
     ) async throws -> AgentDelegatedTaskStatus {
         guard let parent = thread(parentThreadID), isVisible(parent) else {
             throw AgentDelegationError.privateOrLocked
@@ -496,6 +553,7 @@ extension AskSessionStore {
         child.delegatedBranch = worktree?.branch ?? (request.isolation == .worktree ? "origin/HEAD" : nil)
         child.delegatedTrustCeiling = folderDial.map { TrustDialMode.strictest(effectiveDial, $0) } ?? effectiveDial
         child.isFolderAgents = true
+        if isHere { child.skillFolders = parent.skillFolders }
 
         threads.insert(child, at: 0)
         var task = DelegatedTask(
@@ -507,7 +565,7 @@ extension AskSessionStore {
             task.localRepoPath = gitRecord.localRepoPath
             task.remoteWorktreePath = gitRecord.remoteWorktreePath
         }
-        if request.mode == .wait { task.delivery.awaitInline() }
+        if !wakesParent { task.delivery.dispose() } else if request.mode == .wait { task.delivery.awaitInline() }
         update(parent.id, touch: false, content: false) { $0.delegatedTasks.append(task) }
         releaseCapacitySlot()
         releaseLocalLoadSlot()
@@ -540,9 +598,12 @@ extension AskSessionStore {
         }
         if current.workState != DelegatedTaskProgress.resultAvailable.rawValue {
             current.next =
-                "Completion wakes this thread with the child's full final summary. If the rest depends on it, end your "
-                + "turn now and never start the same work again. Do not poll task_status or call thread(action: \"read\") unless "
-                + "you need earlier turns."
+                !wakesParent
+                ? "Nothing wakes you for the result. Call task_status until workState is result_available; each call waits "
+                    + "for it a while. Ending your turn stops the task."
+                : "Completion wakes this thread with the child's full final summary. If the rest depends on it, end your "
+                    + "turn now and never start the same work again. Do not poll task_status or call thread(action: \"read\") unless "
+                    + "you need earlier turns."
         }
         return current
     }
@@ -616,7 +677,9 @@ extension AskSessionStore {
     }
 
     /// Waits until a task is over or needs the person, for `timeoutMs` at most.
-    private func waitForDelegatedTask(_ taskID: UUID, timeoutMs: Int) async {
+    fileprivate func waitForDelegatedTask(
+        _ taskID: UUID, timeoutMs: Int = AgentDelegationLimits.defaultWaitMilliseconds
+    ) async {
         guard let (_, task) = delegatedTask(taskID), task.isOpen else { return }
         _ = await Duration.milliseconds(timeoutMs).awaitAnswer { (finish: @escaping @MainActor (Bool?) -> Void) in
             orchestration.waiters[taskID, default: []].append { finish(true) }
@@ -1063,11 +1126,33 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, @unchecked S
     private weak var store: AskSessionStore?
     private let parentThreadID: UUID
     private let parentTurnID: UUID
+    /// Makes the chat of a run outside Ohm, which no result can wake. Nil for one of Ohm's own chats.
+    private let startChat: (@MainActor () async throws -> Void)?
+    /// Tasks given at once share one chat, and one question to the person.
+    @MainActor private var starting: Task<Void, any Error>?
 
-    init(store: AskSessionStore, parentThreadID: UUID, parentTurnID: UUID) {
+    init(
+        store: AskSessionStore, parentThreadID: UUID, parentTurnID: UUID,
+        startChat: (@MainActor () async throws -> Void)? = nil
+    ) {
         self.store = store
         self.parentThreadID = parentThreadID
         self.parentTurnID = parentTurnID
+        self.startChat = startChat
+    }
+
+    @MainActor private func prepareChat() async throws {
+        guard let startChat else { return }
+        let start = starting ?? Task { try await startChat() }
+        starting = start
+        defer { starting = nil }
+        // A run that ends while the person decides takes its question along, and starts nothing.
+        try await withTaskCancellationHandler {
+            try await start.value
+        } onCancel: {
+            start.cancel()
+        }
+        try Task.checkCancellation()
     }
 
     @MainActor var canDelegate: Bool {
@@ -1090,11 +1175,16 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost, @unchecked S
 
     func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
         guard let store else { throw AgentDelegationError.unavailable }
-        return try await store.delegateTask(request, from: parentThreadID, turn: parentTurnID)
+        try await prepareChat()
+        return try await store.delegateTask(
+            request, from: parentThreadID, turn: parentTurnID, wakesParent: startChat == nil)
     }
 
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
-        try await withStore { [parentThreadID] in try $0.delegatedTaskStatus(taskID: taskID, readBy: parentThreadID) }
+        if startChat != nil { await store?.waitForDelegatedTask(taskID) }
+        return try await withStore { [parentThreadID] in
+            try $0.delegatedTaskStatus(taskID: taskID, readBy: parentThreadID)
+        }
     }
 
     func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult {

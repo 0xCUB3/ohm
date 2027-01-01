@@ -418,27 +418,28 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
             requiresExplicitConfirmation, fieldDiffs, actionVerb
         )
     }
-    static func ofOwnTool(_ tool: String, command: String?, path: String?, isReading: Bool, detail: [String])
-        -> AgentApprovalRequest
-    {
+    /// A call of a tool on this Mac that an agent asks about, in the words its provider has for it.
+    static func ofAgent(_ tool: String, summary: String, detail: String?) -> AgentApprovalRequest {
+        AgentApprovalRequest(
+            toolName: ApprovalTextSanitizer.bounded(tool, limit: 128), domain: "",
+            actionSummary: ApprovalTextSanitizer.bounded(summary, limit: 180), reversibility: .irreversible,
+            detail: detail.map { ApprovalTextSanitizer.bounded($0, limit: 16_000) }, kind: .command)
+    }
+    static func ofOwnTool(
+        _ tool: String, command: String?, path: String?, host: String? = nil, isReading: Bool, detail: [String]
+    ) -> AgentApprovalRequest {
         let name = path.map { ($0 as NSString).lastPathComponent }
-        let summary = command.map { "Run command: \($0)" } ?? name.map { isReading ? "Read \($0)" : "Change \($0)" }
+        let summary: String =
+            if let command { "Run command: \(command)" } else if let name {
+                "\(isReading ? "Read" : "Change") \(name)"
+            } else if let host { "Connect to \(host)" } else { "Use \(tool)" }
         let details = [command, path].compactMap(\.self) + detail
-        return AgentApprovalRequest(
-            toolName: tool, domain: "",
-            actionSummary: ApprovalTextSanitizer.bounded(summary ?? "Use \(tool)", limit: 180),
-            reversibility: .irreversible,
-            detail: details.isEmpty
-                ? nil : ApprovalTextSanitizer.bounded(details.joined(separator: "\n\n"), limit: 16_000),
-            kind: .command)
+        return ofAgent(tool, summary: summary, detail: details.isEmpty ? nil : details.joined(separator: "\n\n"))
     }
     /// A call of a tool from one of the person's own MCP servers, with what it is given.
     static func ofMCPTool(_ tool: String, summary: String, arguments: Any?) -> AgentApprovalRequest {
         let detail = arguments.map { OhmJSON.string($0) }.flatMap { $0 == "{}" ? nil : $0 }
-        return AgentApprovalRequest(
-            toolName: ApprovalTextSanitizer.bounded(tool, limit: 128), domain: "",
-            actionSummary: ApprovalTextSanitizer.bounded(summary, limit: 180), reversibility: .irreversible,
-            detail: detail.map { ApprovalTextSanitizer.bounded($0, limit: 16_000) }, kind: .command)
+        return ofAgent(tool, summary: summary, detail: detail)
     }
     func withScopeContext(taint: ScopeTaintGate, sourceOrigin: String?, reason: String? = nil)
         -> AgentApprovalRequest
@@ -467,6 +468,8 @@ public struct AgentPolicyContext: Sendable {
     public let autoStartDriving: Bool
     public let isHumanDirectAction: Bool
     public let computerUseEnabled: Bool
+    /// Whether nobody is there to answer, as in `ohm exec`. What needs the person is refused, and the agent goes on.
+    public let isUnattended: Bool
     /// True only for Ohm's own internal Ask turns; false for external MCP clients so self-heal tools
     /// (`ohm_diagnose`, `ohm_repair`) are blocked even via nested `browser_repl` dispatch.
     public private(set) var allowInternalAskTools: Bool
@@ -480,8 +483,8 @@ public struct AgentPolicyContext: Sendable {
 
     public init(
         isPrivateSpace: Bool = false, trustDialMode: TrustDialMode = .ask, autoStartDriving: Bool = true,
-        isHumanDirectAction: Bool = false, computerUseEnabled: Bool = false, allowInternalAskTools: Bool = false,
-        memoryAccess: MemoryAccessContext? = nil,
+        isHumanDirectAction: Bool = false, computerUseEnabled: Bool = false, isUnattended: Bool = false,
+        allowInternalAskTools: Bool = false, memoryAccess: MemoryAccessContext? = nil,
         approvalHandler: (@Sendable (AgentApprovalRequest) async -> Bool)? = nil,
         workspaceApprovalHandler: (@Sendable (WorkspaceApprovalRequest) async -> WorkspaceApprovalDecision)? = nil,
         onWorkspaceBound: (@Sendable (WorkspaceBindingEvent) async -> Void)? = nil,
@@ -498,6 +501,7 @@ public struct AgentPolicyContext: Sendable {
             workspaceApprovalHandler, onWorkspaceBound, permissions, onVaultUsed
         )
         self.excludedToolNames = excludedToolNames
+        self.isUnattended = isUnattended
     }
 
     func forSocket(allowWorkspaceTools: Bool, excluding excluded: Set<String>) -> Self {
@@ -973,10 +977,10 @@ public enum AgentToolCatalog {
         ]
     }()
     public static let workspaceToolNames: Set<String> = Set(workspaceTools.map(\.name))
-    public static let orchestrationToolNames: Set<String> = [
+    public static let delegationToolNames: Set<String> = [
         "orchestrator_capabilities", "delegate_task", "task_status", "task_cancel",
-        "thread", "watch", "schedule_task",
     ]
+    public static let orchestrationToolNames = delegationToolNames.union(["thread", "watch", "schedule_task"])
     /// Internal self-inspection and self-healing tools. Only Ohm's own Ask harnesses get them, never external MCP clients.
     public static let selfHealToolNames: Set<String> = ["ohm_diagnose", "ohm_repair"]
     public static let eagerToolOrder: [String] = [
@@ -995,6 +999,8 @@ public enum AgentToolCatalog {
         .subtracting(orchestrationToolNames)
         .subtracting(selfHealToolNames)
         .subtracting([askQuestionToolName, visualsGuideToolName])
+    /// `ohm exec` has a chat to delegate from, which the app makes once its agent does. Nothing could wake the run later.
+    public static let execToolNames = mcpToolNames.union(delegationToolNames)
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
     /// Accepted keys for strict `browser_*` argument validation (including internal/legacy aliases).
     fileprivate static let validBrowserArguments: [String: Set<String>] = {

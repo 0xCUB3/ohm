@@ -1299,17 +1299,16 @@ struct AgentShellAdmissionTests {
 
     @Test("Cached tools/list matches full, compact, and excluded tool catalogs")
     func cachedToolsListParity() {
-        for includeWorkspace in [false, true] {
-            let full = OhmMCPProtocol.toolsListResult(includeWorkspaceTools: includeWorkspace)
-            let fullAgain = OhmMCPProtocol.toolsListResult(includeWorkspaceTools: includeWorkspace)
+        for names in [AgentToolCatalog.mcpToolNames, AgentToolCatalog.askMCPToolNames] {
+            let full = OhmMCPProtocol.toolsListResult(named: names)
+            let fullAgain = OhmMCPProtocol.toolsListResult(named: names)
             let fullTools = (full["tools"] as? [[String: Any]]) ?? []
             let fullAgainTools = (fullAgain["tools"] as? [[String: Any]]) ?? []
             #expect(OhmJSON.string(fullTools) == OhmJSON.string(fullAgainTools))
             #expect(fullTools.contains { $0["name"] as? String == "browser_login" })
 
             let excluded = Set(fullTools.prefix(2).compactMap { $0["name"] as? String })
-            let filtered = OhmMCPProtocol.toolsListResult(
-                includeWorkspaceTools: includeWorkspace, excludedTools: excluded)
+            let filtered = OhmMCPProtocol.toolsListResult(named: names.subtracting(excluded))
             let filteredNames = Set(
                 ((filtered["tools"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String })
             #expect(filteredNames.isDisjoint(with: excluded))

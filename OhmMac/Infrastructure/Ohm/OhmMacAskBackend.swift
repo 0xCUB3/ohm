@@ -1204,6 +1204,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             resumeFallbackPrompt: resumeFallbackPrompt,
             dynamicContextPrompt: turnContext,
             modelID: request.modelID, effortID: request.effortID, compactLimit: request.compactLimit,
+            skillFolders: request.skillFolders,
             policy: approvals.policy(threadID: request.threadID, seat: seat, access: origin.access))
         let readPage =
             contextIsPrivate
@@ -1316,6 +1317,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         modelID: String?,
         effortID: String?,
         compactLimit: AskCompactionLimit?,
+        skillFolders: [String] = [],
         policy: AgentPolicyContext
     ) -> HarnessRequest {
         let server = session.host.server
@@ -1332,6 +1334,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             fastMode: transports[threadID]?.transport.kind == .codex,
             compactLimit: compactLimit,
             workingDirectory: isOnDevice ? nil : session.folder,
+            skillFolders: isOnDevice ? [] : skillFolders.map { URL(filePath: $0, directoryHint: .isDirectory) },
             includeFolderInstructions: !isOnDevice && hasExplicitFolder,
             policyContext: policy,
             permissionMode: isOnDevice ? .guardMode : session.mode,

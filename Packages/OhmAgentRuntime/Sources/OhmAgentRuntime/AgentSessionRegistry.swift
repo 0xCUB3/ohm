@@ -313,13 +313,14 @@ public struct OhmLiveTarget: Sendable, Equatable {
     public var nonce: String?
     public var spaceID: UUID?
     public var device: String?
+    public var run: MCPAgentRun?
 
     public init(
         socketPath: String? = nil, nonce: String? = nil, spaceID: UUID? = nil,
-        device: String? = nil
+        device: String? = nil, run: MCPAgentRun? = nil
     ) {
-        (self.socketPath, self.nonce, self.spaceID, self.device) = (
-            socketPath, nonce, spaceID, device
+        (self.socketPath, self.nonce, self.spaceID, self.device, self.run) = (
+            socketPath, nonce, spaceID, device, run
         )
     }
 
@@ -329,14 +330,13 @@ public struct OhmLiveTarget: Sendable, Equatable {
 public struct OhmCLIExecOptions: Sendable, Equatable {
     public var model: String?
     public var harness: HarnessKind?
-    public var modelTier: ModelTier = .auto
-    public var effortLabel: String = "medium"
     public var effort: HarnessReasoningEffort = .medium
     public var fastMode: Bool = false
     public var timeoutSeconds: TimeInterval?
     public var trustDialMode: TrustDialMode = .ask
     public var permissionMode: HarnessPermissionMode = .guardMode
     public var workingDirectoryPath: String?
+    public var skillFolderPaths: [String] = []
     public var space: String?
     public var asJSON: Bool = false
     public var isPrivate: Bool = false
@@ -408,10 +408,11 @@ public enum OhmCLIArgParser {
         "devices", "sync", "adblock", "service", "computer", "sign-in", "space", "device", "schedule",
     ]
     private static let execValueFlags: Set<String> = [
-        "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--folder", "--space",
+        "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--folder", "--skills",
+        "--space",
     ]
     private static let execSwitchFlags: Set<String> = ["--json", "--incognito"]
-    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--home-space", "--device"]
+    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--home-space", "--device", "--run"]
     private static let computerStringFlags: [String: String] = [
         "--app": "app", "--bundle-id": "bundleId", "--do": "do", "--state": "state", "--query": "query",
         "--ref": "ref", "--text": "text", "--key": "key",
@@ -443,6 +444,7 @@ public enum OhmCLIArgParser {
                 case "--socket": target.socketPath = args[i + 1]
                 case "--home-space": target.spaceID = UUID(uuidString: args[i + 1])
                 case "--device": target.device = args[i + 1]
+                case "--run": target.run = MCPAgentRun(argument: args[i + 1])
                 default: target.nonce = args[i + 1]
                 }
                 i += 2
@@ -684,8 +686,6 @@ public enum OhmCLIArgParser {
                     !value.contains(where: \.isWhitespace), let requested = HarnessReasoningEffort(rawValue: key)
                 else { throw invalid("Invalid --effort '\(value)'") }
                 opts.effort = effortAliases[key] ?? requested
-                opts.effortLabel = key
-                opts.modelTier = opts.effort.modelTier
             case "--speed":
                 let value = try requireValue(arg)
                 switch normalized(value) {
@@ -708,6 +708,7 @@ public enum OhmCLIArgParser {
                 let value = try requireValue(arg)
                 guard !value.isEmpty else { throw invalid("Missing value for \(arg)") }
                 opts.workingDirectoryPath = value
+            case "--skills": opts.skillFolderPaths.append(try requireValue(arg))
             case "--space": opts.space = try requireValue(arg)
             case "--json":
                 opts.asJSON = true

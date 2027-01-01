@@ -33,7 +33,6 @@ public actor CodexHarness: WarmSessionHarness {
         // MARK: - Variables
 
         let process: HarnessProcessIdentity
-        let sandboxMode: CodexSandboxMode
         let approvalPolicy: String
         let model: String?
         let baseInstructions: String?
@@ -45,7 +44,6 @@ public actor CodexHarness: WarmSessionHarness {
 
         init(request: HarnessRequest) {
             process = request.processIdentity
-            sandboxMode = request.codexSandboxMode
             approvalPolicy = CodexHarness.desiredApprovalPolicy(for: request)
             (model, baseInstructions) = (request.model, request.staticResolvedSystemInstructions)
             persistSession = request.persistSession
@@ -660,7 +658,7 @@ public actor CodexHarness: WarmSessionHarness {
     static func desiredApprovalPolicy(for request: HarnessRequest) -> String {
         let mode = request.effectivePermissionMode
         let asks =
-            request.codexSandboxMode == .workspaceWrite
+            request.sandbox == .workspaceWrite
             || mode == .askInFolder
             || (mode == .guardMode && !request.policyContext.isPrivateSpace
                 && request.policyContext.trustDialMode != .look)
@@ -738,26 +736,19 @@ public actor CodexHarness: WarmSessionHarness {
 
     private static func makeApprovalRequest(method: String, params: [String: Any]?) -> AgentApprovalRequest? {
         guard supportedApprovalMethods.contains(method) else { return nil }
-        let explicitTool = ["toolName", "tool"].compactMap { sanitizedNonEmpty(params?[$0] as? String) }.first
-        func build(_ fallback: String, summary: String, detail: String) -> AgentApprovalRequest {
-            AgentApprovalRequest(
-                toolName: String((explicitTool ?? fallback).prefix(64)), domain: "",
-                actionSummary: summary, reversibility: .irreversible,
-                detail: ApprovalTextSanitizer.bounded(detail, limit: 16_000), kind: .command)
-        }
+        let tool = ["toolName", "tool"].compactMap { sanitizedNonEmpty(params?[$0] as? String) }.first
         if method == "item/commandExecution/requestApproval" {
             guard let command = extractCommand(from: params) else { return nil }
             let cwd = sanitizedNonEmpty(params?["cwd"] as? String)
-            return build(
-                "command", summary: "Run command: \(ApprovalTextSanitizer.bounded(command, limit: 180))",
+            return .ofAgent(
+                tool ?? "command", summary: "Run command: \(command)",
                 detail: cwd.map { "\(command)\ncwd: \($0)" } ?? command)
         }
         let changes = extractFileChanges(from: params)
         guard !changes.isEmpty else { return nil }
         let headline = changes.count == 1 ? changes[0] : "\(changes.count) files: \(changes.joined(separator: ", "))"
-        return build(
-            "file_change", summary: "Modify files: \(ApprovalTextSanitizer.bounded(headline, limit: 180))",
-            detail: changes.joined(separator: "\n"))
+        return .ofAgent(
+            tool ?? "file_change", summary: "Modify files: \(headline)", detail: changes.joined(separator: "\n"))
     }
 
     /// Puts Codex's own questions to the person. Codex names no item for them, so the step they show as is made here.
@@ -804,7 +795,8 @@ public actor CodexHarness: WarmSessionHarness {
         var turnState = AppServerTurnState()
         var fileChanges: [String: Any] = [:]
         var work = AgentWorkReader()
-        var usage: HarnessEvent?
+        /// What the thread had used before this turn, since Codex counts from its start.
+        var usedBefore: HarnessUsage?
         var sawFailure = false
         var sawTurnCompleted = false
         var turnErrorMessage: String?
@@ -832,7 +824,7 @@ public actor CodexHarness: WarmSessionHarness {
                 if reqMethod.contains("requestApproval") {
                     let reqParams = obj["params"] as? [String: Any]
                     let accept: Bool
-                    if request.codexSandboxMode == .fullAccess {
+                    if request.isFullAccess {
                         accept = true
                     } else if !Self.supportedApprovalMethods.contains(reqMethod) {
                         accept = reqMethod.lowercased().contains("mcp") && Self.isOhmMCPApproval(reqParams)
@@ -852,7 +844,7 @@ public actor CodexHarness: WarmSessionHarness {
                     let approval = Self.mcpToolApproval(
                         in: obj["params"] as? [String: Any], servers: warm.mcpServers)
                 {
-                    var accept = request.codexSandboxMode == .fullAccess
+                    var accept = request.isFullAccess
                     if !accept { accept = await request.allows(approval, clock: clock) }
                     reply = OhmMCPProtocol.result(id: reqID, ["action": accept ? "accept" : "decline"])
                 } else if reqMethod == "item/tool/requestUserInput" {
@@ -916,11 +908,12 @@ public actor CodexHarness: WarmSessionHarness {
                     sink.yield(event)
                 }
             case "thread/tokenUsage/updated":
-                let tokenUsage = params?["tokenUsage"] as? [String: Any]
-                if let counted = (tokenUsage?["total"] ?? tokenUsage?["last"]) as? [String: Any] {
-                    usage = .usage(
-                        inputTokens: (counted["inputTokens"] as? Int) ?? 0,
-                        outputTokens: (counted["outputTokens"] as? Int) ?? 0, costMicros: 0)
+                let counts = params?["tokenUsage"] as? [String: Any]
+                let last = HarnessUsage(counts?["last"] as? [String: Any], as: .codex)
+                if let total = HarnessUsage(counts?["total"] as? [String: Any], as: .codex) ?? last {
+                    let before = usedBefore ?? last.map { total - $0 } ?? HarnessUsage()
+                    usedBefore = before
+                    sink.yield(.usage(total - before))
                 }
             case "turn/completed":
                 // One Codex began unasked before this may only end now.
@@ -951,7 +944,6 @@ public actor CodexHarness: WarmSessionHarness {
                     Self.terminalsRequestID, method: "thread/backgroundTerminals/list", params: ["threadId": threadID]),
                 to: warm.child.inWriteFD)
         }
-        if let usage { sink.yield(usage) }
         if Task.isCancelled { return (true, false, sawTurnCompleted) }
         if sawFailure {
             sink.yield(.failed(message: turnErrorMessage ?? "codex turn failed"))
@@ -1105,8 +1097,6 @@ public actor CodexHarness: WarmSessionHarness {
 
     // MARK: - Actions - Arguments & Lean Profile
 
-    public static func combinedPrompt(for request: HarnessRequest) -> String { combinedPromptText(for: request) }
-
     private static func appendCommonOverrides(to args: inout [String], for request: HarnessRequest, codexHome: URL) {
         if request.fastMode { args += ["-c", "service_tier=\"\(request.fastTierID ?? "priority")\""] }
         if request.folderInstructions != nil, !request.usesLeanProfile { args += ["-c", "project_doc_max_bytes=0"] }
@@ -1241,7 +1231,7 @@ public actor CodexHarness: WarmSessionHarness {
         if !request.persistSession && !isResuming { args.append("--ephemeral") }
         let codexHome = codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment)
         appendCommonOverrides(to: &args, for: request, codexHome: codexHome)
-        let sandbox = request.codexSandboxMode
+        let sandbox = request.sandbox
         if sandbox == .fullAccess {
             args.append("--dangerously-bypass-approvals-and-sandbox")
         } else {
@@ -1263,7 +1253,7 @@ public actor CodexHarness: WarmSessionHarness {
             codexHome: codexHome)
         args +=
             resumeID.flatMap { $0.isEmpty ? nil : [$0, request.prompt] }
-            ?? [leanProfile == nil ? combinedPrompt(for: request) : request.userMessageForPersistentTurn]
+            ?? [leanProfile == nil ? combinedPromptText(for: request) : request.userMessageForPersistentTurn]
         return args
     }
 
@@ -1288,10 +1278,12 @@ public actor CodexHarness: WarmSessionHarness {
         for (name, table) in mcpTables { config["mcp_servers.\(name)"] = table }
         var threadParams: [String: Any] = [
             "cwd": request.spawnDirectory.path,
-            "sandbox": request.codexSandboxMode.rawValue,
+            "sandbox": request.sandbox.rawValue,
             "approvalPolicy": desiredApprovalPolicy(for: request),
             "config": config,
         ]
+        // Codex otherwise has a model of its own approve what leaves the sandbox.
+        if request.policyContext.isUnattended { threadParams["approvalsReviewer"] = "user" }
         setFastAndModel(in: &threadParams, for: request)
         if let resumeID = resumeThreadID, !resumeID.isEmpty {
             threadParams["threadId"] = resumeID
@@ -1498,12 +1490,7 @@ public actor CodexHarness: WarmSessionHarness {
         case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/agentMessage/delta":
             return state.processNotification(method: type, params: obj["params"] as? [String: Any])
         case "turn.completed":
-            guard let usage = obj["usage"] as? [String: Any] else { return [] }
-            return [
-                .usage(
-                    inputTokens: (usage["input_tokens"] as? Int) ?? 0,
-                    outputTokens: (usage["output_tokens"] as? Int) ?? 0, costMicros: 0)
-            ]
+            return HarnessUsage(obj["usage"] as? [String: Any], as: .codexExec).map { [.usage($0)] } ?? []
         case "error", "turn.failed":
             return ((obj["message"] as? String) ?? ((obj["error"] as? [String: Any])?["message"] as? String))
                 .map { [.failed(message: $0)] } ?? []

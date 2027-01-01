@@ -1268,7 +1268,8 @@ public enum HarnessEvent: Sendable, Equatable {
     case toolCallWork(callID: String, AgentStepWork)
     case toolCallOutput(callID: String, String)
     case approvalRequired(AgentApprovalRequest)
-    case usage(inputTokens: Int, outputTokens: Int, costMicros: Int64)
+    /// What the turn has used so far. Each one takes the place of the last, so a turn cut short keeps its count.
+    case usage(HarnessUsage)
     case completed(finalText: String)
     case failed(message: String)
 }
@@ -1298,7 +1299,8 @@ extension HarnessEvent {
     }
 }
 
-public enum CodexSandboxMode: String, Sendable, Equatable, CaseIterable {
+/// How far the commands an agent runs on its own reach.
+public enum HarnessSandbox: String, Sendable, Equatable, CaseIterable {
     case readOnly = "read-only"
     case workspaceWrite = "workspace-write"
     case fullAccess = "danger-full-access"
@@ -1318,7 +1320,9 @@ public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIte
 /// Process settings shared by every warm agent. Each provider adds only its own reuse constraints.
 struct HarnessProcessIdentity: Equatable, Sendable {
     let permissionMode: HarnessPermissionMode
+    let sandbox: HarnessSandbox
     let workingDirectory: String
+    let skillFolders: [URL]
     let mcpSocketPath: String?
     let mcpNonce: String?
 }
@@ -1338,6 +1342,9 @@ public struct HarnessRequest: Sendable {
     /// Nil leaves the agent to go by its model's own window.
     public let compactLimit: AskCompactionLimit?
     public let workingDirectory: URL?
+    /// Folders elsewhere that the person named for this run, such as skills its folder only links to. The agent reads them
+    /// and changes nothing there. No link adds one.
+    public let skillFolders: [URL]
     public private(set) var folderInstructions: FolderInstructions?
     public let policyContext: AgentPolicyContext
     public let permissionMode: HarnessPermissionMode
@@ -1365,7 +1372,7 @@ public struct HarnessRequest: Sendable {
         sessionID: UUID = UUID(), prompt: String, resumeFallbackPrompt: String? = nil,
         systemPrompt: String? = nil, dynamicContextPrompt: String? = nil, model: String? = nil,
         reasoningEffort: HarnessReasoningEffort = .low, fastMode: Bool = false, fastTierID: String? = nil,
-        compactLimit: AskCompactionLimit? = nil, workingDirectory: URL? = nil,
+        compactLimit: AskCompactionLimit? = nil, workingDirectory: URL? = nil, skillFolders: [URL] = [],
         includeFolderInstructions: Bool = true,
         policyContext: AgentPolicyContext = AgentPolicyContext(),
         permissionMode: HarnessPermissionMode = .guardMode, mcpSocketPath: String? = nil,
@@ -1384,6 +1391,8 @@ public struct HarnessRequest: Sendable {
             isPrivate ? nil : dynamicContextPrompt, model, reasoningEffort, fastMode, fastTierID
         )
         self.compactLimit = compactLimit
+        self.skillFolders =
+            isPrivate ? [] : skillFolders.compactMap { OhmWorkspaceService.skillFolder(at: $0.path) }
         (self.workingDirectory, self.policyContext, self.permissionMode, self.mcpSocketPath, self.mcpNonce) = (
             workingDirectory, policyContext, permissionMode, mcpSocketPath, mcpNonce
         )
@@ -1412,15 +1421,28 @@ public struct HarnessRequest: Sendable {
         return permissionMode == .askInFolder && policyContext.approvalHandler == nil ? .readFolder : permissionMode
     }
 
-    /// Only Full Access (`.handsFree`) with an attached folder grants unsandboxed Codex execution.
-    /// Auto (`.ask`) with an attached folder stays sandboxed inside `.workspaceWrite`.
-    public var codexSandboxMode: CodexSandboxMode {
+    /// The one rule for what every agent runs without asking. Auto (`.ask`) keeps commands in the attached folder with
+    /// the network off, in the sandbox each agent brings, and what would leave it waits for the person. Only Full Access
+    /// (`.handsFree`) lifts that.
+    public var sandbox: HarnessSandbox {
         switch effectivePermissionMode {
         case .fullAccess:
             policyContext.trustDialMode == .handsFree ? .fullAccess : .workspaceWrite
         case .guardMode, .readFolder, .askInFolder:
             .readOnly
         }
+    }
+
+    /// The mode for an agent that only knows to ask or not to. In Auto it asks, and Ohm answers what needs nobody.
+    var askingMode: HarnessPermissionMode {
+        effectivePermissionMode == .fullAccess && !isFullAccess ? .askInFolder : effectivePermissionMode
+    }
+
+    /// What an agent is told of a call that nobody allowed.
+    var refusalNote: String {
+        policyContext.isUnattended
+            ? "Nobody is here to approve this. Go on without it, and say at the end what you left undone."
+            : "The user didn't allow this. Don't try it another way."
     }
 
     var folderBrief: String? {
@@ -1434,8 +1456,11 @@ public struct HarnessRequest: Sendable {
             case .guardMode: "Only Ohm's workspace_* tools reach its files."
             }
         let missing = folder.leftOut.joined(separator: ", ")
+        let skills = skillFolders.map(\.path).joined(separator: ", ")
         return SubprocessLifecycle.joinedNonEmpty([
             "This chat's folder is \(folder.folder). \(access)",
+            skills.isEmpty || effectivePermissionMode == .guardMode
+                ? nil : "You can also read the skills in \(skills), and change nothing there.",
             folder.text.map { "Follow the folder's instructions below from your first reply on.\n\n\($0)" },
             missing.isEmpty ? nil : "Left out, since they may hold secrets, aren't text or are too long: \(missing)",
         ])
@@ -1494,7 +1519,8 @@ public struct HarnessRequest: Sendable {
     var usesLeanProfile: Bool { isGuardBrowserTurn || forbidsTools }
     var processIdentity: HarnessProcessIdentity {
         HarnessProcessIdentity(
-            permissionMode: effectivePermissionMode, workingDirectory: spawnDirectory.path,
+            permissionMode: effectivePermissionMode, sandbox: sandbox, workingDirectory: spawnDirectory.path,
+            skillFolders: skillFolders,
             mcpSocketPath: mcpSocketPath, mcpNonce: mcpNonce)
     }
 
@@ -1509,10 +1535,7 @@ public struct HarnessRequest: Sendable {
         let agent = "\(pack[.fullAccessAgent]) \(browserGuide)"
         return isFullAccess ? "\(agent) \(pack[.fullAccessYes])" : agent
     }
-    var isFullAccess: Bool {
-        effectivePermissionMode == .fullAccess && policyContext.trustDialMode == .handsFree
-            && !policyContext.isPrivateSpace
-    }
+    var isFullAccess: Bool { sandbox == .fullAccess }
     private var preamble: String {
         let agent = "\(pack[.browserAgent]) \(pack[.guardShell]) \(browserGuide)"
         return policyContext.isPrivateSpace ? agent : "\(agent) \(pack[.codingTask])"
@@ -1528,9 +1551,7 @@ public struct HarnessRequest: Sendable {
     }
     var fallbackPrompt: String { resumeFallbackPrompt ?? prompt }
     var commandParts: (words: String, context: String?)? {
-        guard let command, effectivePermissionMode == .fullAccess, policyContext.trustDialMode == .handsFree else {
-            return nil
-        }
+        guard let command, isFullAccess else { return nil }
         return (command.words, SubprocessLifecycle.joinedNonEmpty([dynamicContextPrompt, command.rest]))
     }
     var asksForSuggestion: Bool { showsSuggestions && persistSession && !forbidsTools }
@@ -1538,12 +1559,6 @@ public struct HarnessRequest: Sendable {
     func withPrompt(_ newPrompt: String) -> HarnessRequest {
         var request = self
         request.prompt = newPrompt
-        return request
-    }
-
-    func withoutMCPServers() -> HarnessRequest {
-        var request = self
-        request.userMCPServers = []
         return request
     }
 

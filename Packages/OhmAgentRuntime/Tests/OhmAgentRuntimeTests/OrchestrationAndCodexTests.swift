@@ -125,7 +125,7 @@ struct OrchestrationAndCodexTests {
     func mcpToolsFiltering() async {
         let eagerAsk =
             ((OhmMCPProtocol.toolsListResult(
-                includeWorkspaceTools: true, excludedTools: ["browser_search", "task_status"])["tools"]
+                named: AgentToolCatalog.askMCPToolNames.subtracting(["browser_search", "task_status"]))["tools"]
             as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
         #expect(Set(eagerAsk) == AgentToolCatalog.eagerToolNames.subtracting(["browser_search", "task_status"]))
         #expect(eagerAsk.contains("tool_search") && eagerAsk.contains("tool_call"))

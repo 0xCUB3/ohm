@@ -54,6 +54,11 @@ struct OhmCLI {
     private static let jsonDecoder = JSONDecoder()
     private static let isoDecoder = OhmJSON.iso8601Decoder()
     private static let jsonEncoder = OhmJSON.iso8601Encoder(prettySorted: true, withoutEscapingSlashes: true)
+    private static let lineEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }()
 
     private static let usageText = """
         ohm — Ohm Browser Universal CLI
@@ -93,7 +98,7 @@ struct OhmCLI {
           ohm exec [--model <m>] [--harness auto|claude|codex|acp|pi]
                    [--effort <level>] [--timeout <duration>]
                    [--permission ask|guard|full-access] [--folder <path>]
-                   [--space <name|id>] [--json] [--incognito] <prompt>
+                   [--skills <folder>]... [--space <name|id>] [--json] [--incognito] <prompt>
           ohm computer apps|windows|open|tree|click|type|key|scroll|drag|set|select|menu|read|wait|screenshot|steps
                        [--app <name>] [--bundle-id <id>] [--pid <n>] [--window-id <n>]
                        [--ref <ref>] [--x <n>] [--y <n>] [--text <text>] [--key <key>]
@@ -267,7 +272,8 @@ struct OhmCLI {
                 - Shorthand: `ohm https://example.com` opens a URL; `ohm "Summarize this page"` runs `ohm exec`.
                 - `ohm doctor` inspects your login shell, discovery PATH, harnesses (`claude`, `codex`, `agy`, `opencode`, `gemini`), and MCP configs.
                 - `ohm space "Interview Prep" --symbol book --pin https://leetcode.com --folder Reading --save notes.pdf --cwd . --note "Check STUDY.md first"` sets up a Space in one step, once the person allows it: its look, pinned (`--pin`), saved (`--save`, in the `--folder` before it) and open tabs of sites or local files, an Ask chat that works in `--cwd` (`--message` starts it), and a memory note for that project, or for the Space without one. `--separate` keeps a new Space's sign-ins to itself. Asked to set something up in Ohm, run this instead of describing the steps. Run it again to check or add to it: nothing doubles, a page already there moves, and the reply gives each ID and what changed. `ohm space` lists Spaces.
-                - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`. With `--folder` (or `--cwd`) it works in that folder, follows its AGENTS.md or CLAUDE.md, and reads, edits and runs commands there; with `--permission guard` it only reads it.
+                - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`. With `--folder` (or `--cwd`) it works in that folder, follows its AGENTS.md or CLAUDE.md, and reads, edits and runs commands there; with `--permission guard` it only reads it. `--skills <folder>` names a folder elsewhere it may read too, such as shared skills the folder links to. Nobody is there to approve anything: commands run in the agent's sandbox, and what would leave it is refused and told while the run goes on. While Ohm is open its agent can give tasks to subagents.
+                - `ohm exec --json` prints one object a line, each named by `event`. The last is `result`, with `outcome` (`completed`, `failed`, `timedOut`), `text`, `approvalsNeeded` and `usage`, where null is what the agent doesn't tell.
                 - `ohm session` manages persisted runs: `list`, `resume`, `steer`, `queue`, `stop`, `archive`, `delete --yes`.
                 - `ohm status`, `ohm tabs`, `ohm open <url>`, `ohm snapshot`, `ohm act`, and `ohm screenshot` drive your running Ohm app directly (auto-discovers your local socket and 0600 key).
                 - `ohm repl` executes persistent sandboxed Playwright-style JavaScript against Ohm tabs, memory, and jailed `./artifacts/`.
@@ -1883,6 +1889,13 @@ struct OhmCLI {
         if let folder, (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true {
             fail("ohm exec: there's no folder at \(folder.path).", code: 2)
         }
+        let skillFolders = opts.skillFolderPaths.map { path in
+            let absolute = resolvedAbsolutePath(path, expandTilde: true)
+            guard let folder = OhmWorkspaceService.skillFolder(at: absolute) else {
+                fail("ohm exec: --skills needs a folder that isn't your home folder or a private one: \(path)", code: 2)
+            }
+            return folder
+        }
         let report = HarnessDiscovery.scan(checkAuth: false)
         let matchedHarness: DiscoveredHarness
         if let requested = opts.harness {
@@ -1897,15 +1910,14 @@ struct OhmCLI {
         } else {
             fail("ohm exec: no supported CLI harness found (install claude, codex, antigravity, or pi).")
         }
-        let sessionID = UUID()
+        let (sessionID, title) = (UUID(), String(opts.prompt.prefix(80)))
         let registry = AgentSessionRegistry(isPrivateSpace: opts.isPrivate)
         _ = try? await registry.createSession(
-            id: sessionID, title: String(opts.prompt.prefix(80)),
+            id: sessionID, title: title,
             harnessName: matchedHarness.harnessKind.rawValue, status: .running)
         var systemPromptParts = [
             OhmContextLayer.execPrompt(
-                isPrivateSpace: opts.isPrivate, permissionMode: opts.permissionMode, workingDirectory: folder),
-            "Reasoning Effort: \(opts.effortLabel)",
+                isPrivateSpace: opts.isPrivate, trustDialMode: opts.trustDialMode, workingDirectory: folder)
         ]
         let live = OhmSocketClient(target: target)
         let liveSocketPath =
@@ -1921,48 +1933,37 @@ struct OhmCLI {
                 } catch { fail("ohm exec: \(OhmSocketClient.plainMessage("\(error)"))") }
             }
         }
-        let transport = matchedHarness.makeTransport(
-            ohmBinaryPath: OhmCLIArgParser.currentExecutablePath(), ohmMCPBaseArgs: bridgeArguments)
-        let req = HarnessRequest(
+        let run = OhmExecRun { event in
+            if opts.asJSON { return printJSONLine(event) }
+            switch event {
+            case .textDelta(let text):
+                print(text, terminator: "")
+                fflush(stdout)
+            case .completed: print("")
+            case .approvalRequired(let approval):
+                fputs("\nohm exec: refused, since it needs approval. \(approval.actionSummary)\n", stderr)
+            default: break
+            }
+        }
+        var request = HarnessRequest(
             sessionID: sessionID, prompt: opts.prompt, systemPrompt: systemPromptParts.joined(separator: "\n\n"),
             model: opts.model, reasoningEffort: opts.effort, fastMode: opts.fastMode, workingDirectory: folder,
-            policyContext: AgentPolicyContext(isPrivateSpace: opts.isPrivate, trustDialMode: opts.trustDialMode),
+            skillFolders: skillFolders,
+            policyContext: run.policy(trustDialMode: opts.trustDialMode, isPrivateSpace: opts.isPrivate),
             permissionMode: opts.permissionMode, mcpSocketPath: liveSocketPath,
             mcpNonce: liveSocketPath == nil ? nil : live.resolvedNonce())
-        if let warning = folderWarning(for: req) { fputs("ohm exec: \(warning)\n", stderr) }
-
-        let failedFlag = Mutex(false)
-        let summaryBox = Mutex("")
-        let timeoutTask = opts.timeoutSeconds.map { seconds in
-            Task {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                guard !Task.isCancelled else { return }
-                fputs("\nohm exec: timed out after \(String(format: "%g", seconds))s and stopped the agent.\n", stderr)
-                failedFlag.withLock { $0 = true }
-                await transport.stop()
-            }
-        }
-        for await event in await transport.start(request: req) {
-            if case .failed = event { failedFlag.withLock { $0 = true } }
-            if opts.asJSON {
-                printJSON(["event": "\(event)"])
-            } else {
-                switch event {
-                case .textDelta(let text):
-                    summaryBox.withLock { $0.append(text) }
-                    print(text, terminator: "")
-                    fflush(stdout)
-                case .completed(let finalText):
-                    if !finalText.isEmpty { summaryBox.withLock { $0 = finalText } }
-                    print("")
-                case .failed(let msg): fputs("\nohm exec: \(msg)\n", stderr)
-                default: break
-                }
-            }
-        }
-        timeoutTask?.cancel()
-        let summary = summaryBox.withLock { $0.isEmpty ? nil : String($0.prefix(240)) }
-        if failedFlag.withLock({ $0 }) {
+        request.hasOrchestrationTools = liveSocketPath != nil
+        if let warning = folderWarning(for: request) { fputs("ohm exec: \(warning)\n", stderr) }
+        let described = MCPAgentRun(
+            title: title, providerID: matchedHarness.providerID, effortID: opts.effort.rawValue, request: request)
+        let transport = matchedHarness.makeTransport(
+            ohmBinaryPath: OhmCLIArgParser.currentExecutablePath(),
+            ohmMCPBaseArgs: bridgeArguments + ["--run", described.argument])
+        let result = await run.run(request, on: transport, timeoutSeconds: opts.timeoutSeconds)
+        if opts.asJSON { printJSONLine(result) }
+        if let message = result.message { fputs("\nohm exec: \(message)\n", stderr) }
+        let summary = result.text.isEmpty ? nil : String(result.text.prefix(240))
+        guard result.outcome == .completed else {
             _ = try? await registry.stop(id: sessionID, summary: summary)
             exit(1)
         }
@@ -2171,6 +2172,13 @@ struct OhmCLI {
 
     private static func printJSONOr(_ asJSON: Bool, _ object: [String: Any], text: () -> Void) {
         if asJSON { print(OhmJSON.prettyString(object)) } else { text() }
+    }
+
+    /// One object a line, for a reader that follows along.
+    private static func printJSONLine<T: Encodable>(_ value: T) {
+        guard let data = try? lineEncoder.encode(value) else { return }
+        print(String(decoding: data, as: UTF8.self))
+        fflush(stdout)
     }
 
     private static func printJSON<T: Encodable>(_ value: T) {

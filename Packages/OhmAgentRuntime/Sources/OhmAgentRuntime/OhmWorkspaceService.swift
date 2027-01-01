@@ -850,6 +850,36 @@ public actor OhmWorkspaceService {
         return URL(filePath: path, directoryHint: .isDirectory)
     }
 
+    /// The folder of skills at `raw`, wherever a link to it leads, unless it would open up the home folder or a secret.
+    /// Skills often live in hidden folders, which no chat works in.
+    public static func skillFolder(at raw: String) -> URL? {
+        guard let folder = existingDirectory(raw), let home = canonicalPath(NSHomeDirectory()),
+            !isInside(home, root: folder.path), !isInside(folder.path, root: home + "/Library"),
+            !sharedRoots.contains(folder.path), secretNames.isDisjoint(with: folder.pathComponents)
+        else { return nil }
+        return folder
+    }
+
+    /// Where Git keeps the history of `folder`: in it, in a folder above, or for a linked worktree in the repository it
+    /// belongs to. A file that says so may be anyone's, so what it leads to has to look like a repository.
+    static func gitDirectory(of folder: String) -> String? {
+        var place = URL(filePath: folder)
+        while place.path != "/" {
+            let git = place.appending(path: ".git").path
+            if isDirectory(git) { return git }
+            if let link = try? String(contentsOfFile: git, encoding: .utf8) {
+                let named = link.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "gitdir: ").last ?? ""
+                let shared = named.range(of: "/worktrees/").map { named[..<$0.lowerBound] } ?? named
+                guard let found = existingDirectory(String(shared))?.path, isDirectory(found + "/objects"),
+                    FileManager.default.fileExists(atPath: found + "/HEAD")
+                else { return nil }
+                return found
+            }
+            place.deleteLastPathComponent()
+        }
+        return nil
+    }
+
     public static func validatedWorkspaceDirectory(
         _ raw: String,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
