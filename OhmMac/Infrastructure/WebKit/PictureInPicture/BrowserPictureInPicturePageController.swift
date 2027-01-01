@@ -100,6 +100,7 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
         didSet { residencyProtectionMayHaveChanged() }
     }
     private var acceptsEvents = true
+    private var isHiding = false
     private var automaticRequest: AutomaticRequest?
     private var completion: (@MainActor (Bool) -> Void)? {
         didSet { residencyProtectionMayHaveChanged() }
@@ -113,7 +114,7 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
     var residencyProtectionChanged: (@MainActor () -> Void)?
 
     var isPictureInPictureActive: Bool { nativeIsActive || !activeDocuments.isEmpty }
-    var canRestoreSource: Bool { acceptsEvents && isPictureInPictureActive }
+    var canRestoreSource: Bool { acceptsEvents && !isHiding && isPictureInPictureActive }
     var protectsPageResidency: Bool { isPictureInPictureActive || completion != nil }
     func canAutomaticallyEnterPictureInPicture(includesMuted: Bool) -> Bool {
         candidates.values.contains { $0.floats(includesMuted: includesMuted) } && !isPictureInPictureActive
@@ -136,7 +137,10 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
     }
 
     func exitPictureInPicture() {
-        guard isPictureInPictureActive else { return }
+        guard isPictureInPictureActive, !isHiding else { return }
+        // WebKit can ask to reveal the tab as it returns a video inline.
+        isHiding = true
+        coordinator.hide(self)
         webView?.closeAllMediaPresentations(completionHandler: {})
     }
 
@@ -148,6 +152,7 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
     }
 
     private func residencyProtectionMayHaveChanged() {
+        if !isPictureInPictureActive { isHiding = false }
         guard protectsPageResidency != reportedResidencyProtection else { return }
         reportedResidencyProtection = protectsPageResidency
         residencyProtectionChanged?()

@@ -41,9 +41,12 @@ public sealed partial class BrowserContractsTests {
         app.Send(new FocusPictureInPictureSource(foreground));
         Assert.Equal(1, Exits(binding, foreground));
 
+        binding.Commands.Clear();
         app.Send(new FocusPictureInPictureSource(background, Explicit: true));
+        Assert.Equal(new ExitPictureInPicture(background), Assert.Single(binding.Commands));
+
         app.Send(new FocusPictureInPictureSource(foreground, Explicit: true));
-        Assert.Equal((0, 2), (Exits(binding, background), Exits(binding, foreground)));
+        Assert.Equal(1, Exits(binding, foreground));
     }
 
     [Fact]

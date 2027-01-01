@@ -877,6 +877,9 @@ final class BrowserPagePool:
         if checksDepartures { requestAutomaticPictureInPicture(forDeparturesBefore: presentedTabIDs) }
         for arrivingTabID in presentedTabIDs where !self.presentedTabIDs.contains(arrivingTabID) {
             if let page = tabRuntimes[arrivingTabID]?.page {
+                if let controller = page.pictureInPicture {
+                    BrowserAutomaticPictureInPictureCoordinator.shared.sourceDidAppear(controller)
+                }
                 reconcileLatePictureInPictureEntry(page, tabID: arrivingTabID)
             }
         }
@@ -929,8 +932,10 @@ final class BrowserPagePool:
 
     func returnPictureInPictureToVisibleSources() {
         for tabID in presentedTabIDs {
-            guard let page = presentedPage(for: tabID), page.pictureInPicture?.protectsPageResidency == true
-            else { continue }
+            guard let page = presentedPage(for: tabID), let controller = page.pictureInPicture else { continue }
+            // Restore automatic entry even if the player has already closed.
+            BrowserAutomaticPictureInPictureCoordinator.shared.sourceDidAppear(controller)
+            guard controller.protectsPageResidency else { continue }
             reconcileLatePictureInPictureEntry(page, tabID: tabID)
             page.corePage.returnPictureInPictureToSource()
         }

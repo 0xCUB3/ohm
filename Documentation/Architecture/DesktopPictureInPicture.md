@@ -20,6 +20,12 @@ video is not. Site Controls → Site Settings can block automatic entry
 for a site in the page's Space. Manual entry is available regardless of these
 settings.
 
+Choose **Window → Hide Picture in Picture**, use the command palette, or
+open the video tab's context menu to hide the player. The video keeps
+playing in its tab and the current tab stays selected. The default shortcut
+is Control-Command-P. When no player is open, the same shortcut enters
+Picture in Picture for the current page.
+
 The Mac shell receives the live video view from each engine through the native
 picture-in-picture presentation entry point. It preserves the engine's playback
 and presentation callbacks while hosting the view in its own AppKit panel.
@@ -101,6 +107,14 @@ card first, then the other cards whose live views the window hosts. The
 window's tab and Space must still match, and the Space must be unlocked.
 The three choices are stored in the core's app preferences, and every
 automatic request uses the same application-wide reservation.
+
+Hiding the player cancels any queued automatic entry for that source.
+WebKit ignores requests to reveal the tab during dismissal. Chromium
+receives an explicit `ExitPictureInPicture` even for a background page.
+The coordinator skips automatic entry until the source tab is shown again,
+its window regains focus with the source visible, the page navigates, or
+the person requests manual entry. Returning to the source clears this
+suppression even when return on focus is disabled.
 
 With return on focus enabled, coming back to the source page ends its PiP
 session and returns the video inline. The core applies this policy to both
@@ -237,9 +251,11 @@ and is not subject to the automatic classifier.
 
 ## Validation
 
-Retained tests cover the player's resize geometry. The core's tests cover
-ending PiP when a page comes back on screen, and the return control's routing
-to the owning window, Space and tab.
+Retained tests cover the player's resize geometry, playback and tab selection
+when hiding a background player, and automatic entry after the source regains
+focus. The core's tests cover explicit dismissal, ending PiP when a page comes
+back on screen, and the return control's routing to the owning window, Space
+and tab.
 
 Exercise the actual macOS PiP controls in an isolated app with a disposable video
 fixture on both engines. Check each automatic trigger independently, including

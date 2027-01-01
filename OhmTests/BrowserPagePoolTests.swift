@@ -614,6 +614,103 @@ final class BrowserPagePoolTests: XCTestCase {
             "Relocking one Space must not reach another Space's state.")
     }
 
+    // MARK: - Actions - Picture in Picture
+
+    func testHidingBackgroundPictureInPictureLeavesPlaybackAndSelectionAlone() async throws {
+        let video = makeTab("Video")
+        let reading = makeTab("Reading")
+        let space = makeSpace(tabs: [video, reading], selectedTabID: video.id)
+        let pool = BrowserPagePool(browser: hosting(space))
+        present(pool, tab: video.id, in: space.id)
+        let source = try XCTUnwrap(pool.activePage)
+        let webView = source.webView
+        // WebKit defers starting media until the page has a visible window.
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 320, height: 180), styleMask: .borderless,
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = webView
+        window.orderBack(nil)
+        defer { window.close() }
+        try await load(ColdLaunch.address(0, "video"), in: source)
+        _ = try await webView.callAsyncJavaScript(
+            """
+            const canvas = document.createElement('canvas');
+            const video = document.body.appendChild(document.createElement('video'));
+            window.pauses = 0;
+            video.onpause = () => window.pauses++;
+            video.srcObject = canvas.captureStream();
+            canvas.getContext('2d').fillRect(0, 0, 100, 100);
+            const timeout = new Promise((_, reject) => setTimeout(() => reject("Playback timed out"), 5000));
+            await Promise.race([video.play(), timeout]);
+            """, arguments: [:], in: nil, contentWorld: .page)
+        source.webView(webView, hasVideoInPictureInPictureDidChange: true)
+        // The engine reporter publishes media changes at the end of the run loop turn.
+        let floating = await waitUntil { source.live.media.contains(.pictureInPicture) }
+        XCTAssertTrue(floating)
+        present(pool, tab: reading.id, in: space.id)
+        window.contentView = pool.activePage?.webView
+        let actions = BrowserCommandActions(
+            browser: pool.browser, pages: pool, chrome: BrowserChromeState(), windows: nil,
+            spaceAccess: BrowserSpaceAccessController(core: pool.browser.core))
+        XCTAssertTrue(actions.canPerform(.togglePictureInPicture))
+        actions.perform(.togglePictureInPicture)
+        XCTAssertFalse(try XCTUnwrap(source.pictureInPicture).canRestoreSource)
+        // A WebKit return callback during dismissal must not activate the source tab.
+        source.webViewFullscreenMayReturnToInline(webView)
+        source.webView(webView, hasVideoInPictureInPictureDidChange: false)
+        let playing = try await webView.evaluateJavaScript("!document.querySelector('video').paused && pauses === 0")
+        XCTAssertEqual(playing as? Bool, true)
+        XCTAssertEqual(pool.browser.shownTab?.id, reading.id)
+        XCTAssertEqual(pool.activeTabID, reading.id)
+    }
+
+    func testRefocusingTheSourceWindowAllowsAutomaticPictureInPictureAgain() throws {
+        let video = makeTab("Video")
+        let space = makeSpace(tabs: [video], selectedTabID: video.id)
+        let pool = BrowserPagePool(browser: hosting(space))
+        present(pool, tab: video.id, in: space.id)
+        let controller = try XCTUnwrap(pool.presentedPage(for: video.id)?.pictureInPicture)
+        controller.nativePresentationDidChange(isActive: true)
+        controller.exitPictureInPicture()
+        controller.nativePresentationDidChange(isActive: false)
+        XCTAssertFalse(controller.protectsPageResidency)
+
+        // Stop at the site's permission check so the test never opens a system player.
+        var requests = 0
+        func leaveTab() {
+            controller.requestAutomaticEntry(for: .tabSwitch) {
+                requests += 1
+                return false
+            }
+        }
+        leaveTab()
+        XCTAssertEqual(requests, 0)
+        pool.returnPictureInPictureToVisibleSources()
+        leaveTab()
+        XCTAssertEqual(requests, 1)
+    }
+
+    func testHidingPictureInPictureDropsQueuedDeparturesUntilTheSourceReturns() {
+        let coordinator = BrowserAutomaticPictureInPictureCoordinator(
+            isEnabled: { _ in true }, floatsMutedVideo: { false }, isSystemOccupied: { false })
+        let player = FloatingPlayer()
+        coordinator.request(from: player, for: .tabSwitch) { true }
+        XCTAssertTrue(player.isPictureInPictureActive)
+        coordinator.returnToSource(player)
+        coordinator.request(from: player, for: .tabSwitch) { true }
+        coordinator.hide(player)
+        player.isPictureInPictureActive = false
+        coordinator.presentationEnded(for: player)
+        coordinator.request(from: player, for: .appSwitch) { true }
+        XCTAssertFalse(player.isPictureInPictureActive)
+        XCTAssertNil(coordinator.automaticClient)
+
+        coordinator.sourceDidAppear(player)
+        coordinator.request(from: player, for: .tabSwitch) { true }
+        XCTAssertTrue(player.isPictureInPictureActive)
+    }
+
     // MARK: - Mutators
 
     /// A pool as a relaunch leaves it: no resident pages, and an archive that
@@ -854,4 +951,18 @@ private final class PagePoolAuthenticationChallengeSenderStub: NSObject, URLAuth
     func cancel(_ challenge: URLAuthenticationChallenge) {}
     func performDefaultHandling(for challenge: URLAuthenticationChallenge) {}
     func rejectProtectionSpaceAndContinue(with challenge: URLAuthenticationChallenge) {}
+}
+
+@MainActor
+private final class FloatingPlayer: BrowserAutomaticPictureInPictureClient {
+    var isPictureInPictureActive = false
+
+    func canAutomaticallyEnterPictureInPicture(includesMuted: Bool) -> Bool { !isPictureInPictureActive }
+
+    func beginAutomaticPictureInPicture(includesMuted: Bool, completion: @escaping @MainActor (Bool) -> Void) {
+        isPictureInPictureActive = true
+        completion(true)
+    }
+
+    func cancelAutomaticPictureInPicture() {}
 }

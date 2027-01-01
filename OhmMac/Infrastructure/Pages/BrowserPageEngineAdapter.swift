@@ -94,13 +94,6 @@ protocol BrowserPagePictureInPictureController: BrowserAutomaticPictureInPicture
 }
 
 extension BrowserPagePictureInPictureController {
-    var commandTitle: String {
-        isPictureInPictureActive
-            ? String(localized: "Exit Picture in Picture") : String(localized: "Enter Picture in Picture")
-    }
-
-    var commandSymbol: String { isPictureInPictureActive ? "pip.exit" : "pip.enter" }
-
     var canTogglePictureInPicture: Bool {
         isPictureInPictureActive || canAutomaticallyEnterPictureInPicture(includesMuted: true)
     }

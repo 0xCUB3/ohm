@@ -68,8 +68,9 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             let groups: [[ShortcutCommand]]
             if menu == .page {
                 pageMenu = items
-                let editFind: Set<ShortcutCommand> = [.findInPage, .findNext, .findPrevious]
-                groups = menu.groups.map { $0.filter { !editFind.contains($0) } }.filter { !$0.isEmpty }
+                // Find lives in Edit and Picture in Picture in Window.
+                let relocated: Set<ShortcutCommand> = [.findInPage, .findNext, .findPrevious, .togglePictureInPicture]
+                groups = menu.groups.map { $0.filter { !relocated.contains($0) } }.filter { !$0.isEmpty }
             } else {
                 groups = menu.groups
             }
@@ -165,10 +166,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let window = submenu(String(localized: "Window"), in: bar)
         standard(String(localized: "Minimize"), #selector(NSWindow.performMiniaturize(_:)), key: "m", in: window)
         standard(String(localized: "Zoom"), #selector(NSWindow.performZoom(_:)), in: window)
-        window.addItem(
-            makeItem(
-                String(localized: "Enter Picture in Picture"), #selector(togglePictureInPicture(_:)),
-                symbol: "pip.enter"))
+        command(.togglePictureInPicture, in: window)
         window.addItem(.separator())
         window.addItem(
             makeItem(
@@ -209,13 +207,6 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             item.state = BrowserMacWindowController.alwaysShowsToolbar ? .on : .off
             return true
         }
-        if item.action == #selector(togglePictureInPicture(_:)) {
-            let controller = shell.pageActions?.pictureInPicture
-            item.title = controller?.commandTitle ?? String(localized: "Enter Picture in Picture")
-            item.image = NSImage(
-                systemSymbolName: controller?.commandSymbol ?? "pip.enter", accessibilityDescription: nil)
-            return controller?.canTogglePictureInPicture == true
-        }
         if item.action == #selector(moveTabToNewWindow(_:)) { return tabWindowMove?.isAvailable == true }
         if item.action == #selector(toggleDeviceSimulator(_:)) { return OhmAIFeatures.shared.isEnabled }
         if item.action == #selector(useSelectionForFind(_:)) {
@@ -246,10 +237,6 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     @objc private func toggleFullScreenToolbar(_ item: NSMenuItem) {
         BrowserMacWindowController.alwaysShowsToolbar.toggle()
-    }
-
-    @objc private func togglePictureInPicture(_ item: NSMenuItem) {
-        shell.pageActions?.togglePictureInPicture()
     }
 
     /// The move of the tab the key window shows to a window of its own.
