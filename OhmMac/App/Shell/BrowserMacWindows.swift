@@ -240,12 +240,14 @@ final class BrowserMacWindows {
         application.startPageWindowIDs = []
     }
 
-    func openNewWindow(moving item: BrowserTabDragItem, from source: UUID) {
+    /// - Parameter point: Where on the screen the tab was let go, which the window's top then lies under.
+    func openNewWindow(moving item: BrowserTabDragItem, from source: UUID, at point: NSPoint? = nil) {
         let request = BrowserMacWindowRequest.normal(sourceWindowID: source)
         let coordinator = application.windowCoordinator
         guard coordinator.model(for: request) != nil else { return }
         guard coordinator.move(item, from: source, to: request.id) else { return coordinator.closeWindow(request.id) }
         open(request, activation: .key)
+        if let point { controllers.first { $0.windowID == request.id }?.place(under: point) }
     }
 
     func openPrivateWindow() {

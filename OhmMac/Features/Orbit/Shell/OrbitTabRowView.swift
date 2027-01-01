@@ -328,6 +328,7 @@ private struct OrbitTabCellView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(OrbitTabPress(tab: tab) { OrbitTabActions.select(tab: tab, model: model) })
         .modifier(
             OrbitTabBehavior(tab: tab, space: space, model: model, isSelected: isActive, isInStrip: centered) { audio in
                 ZStack {
@@ -506,12 +507,12 @@ struct OrbitTabRowView: View {
                 isHovered = hovering
             }
         }
-        .orbitTabRowDrop([tab], in: space, model: model, layoutMode: layoutMode, width: rowWidth)
+        .orbitTabRowDrop([tab], in: space, model: model, layoutMode: layoutMode)
     }
 }
 
 /// What lies under a selected or hovered tab: a capsule in a strip, a row in the sidebar.
-private struct OrbitTabGround: View {
+struct OrbitTabGround: View {
     let layoutMode: OrbitTabRowView.LayoutMode
     var state = OrbitRowGround.State.selected
     @Environment(\.colorScheme) private var colorScheme
@@ -678,21 +679,25 @@ private struct OrbitTabRowDrop: ViewModifier {
 }
 
 extension View {
-    /// A strip clips its tabs, so its insertion line lies inside them.
+    /// A strip makes room for a dragged tab itself, so only the sidebar's rows take one.
+    @ViewBuilder
     func orbitTabRowDrop(
         _ members: [TabStateModel], in space: SpaceModel, model: BrowserRootModel,
-        layoutMode: OrbitTabRowView.LayoutMode, width: CGFloat?
+        layoutMode: OrbitTabRowView.LayoutMode
     ) -> some View {
-        modifier(
-            OrbitTabRowDrop(
-                members: members, space: space, model: model, axis: layoutMode.axis,
-                extent: layoutMode.axis == .horizontal ? width ?? 120 : layoutMode.rowHeight,
-                gap: layoutMode.axis == .horizontal ? 0 : 2, splits: true))
+        if layoutMode == .sidebar {
+            modifier(
+                OrbitTabRowDrop(
+                    members: members, space: space, model: model, axis: .vertical, extent: layoutMode.rowHeight,
+                    gap: 2, splits: true))
+        } else {
+            self
+        }
     }
 
     /// Pins only change places, as a split would open copies of them.
     func orbitPinDrop(
-        _ pin: TabStateModel, in space: SpaceModel, model: BrowserRootModel, width: CGFloat, gap: CGFloat = 0
+        _ pin: TabStateModel, in space: SpaceModel, model: BrowserRootModel, width: CGFloat, gap: CGFloat
     ) -> some View {
         modifier(
             OrbitTabRowDrop(
@@ -736,6 +741,7 @@ struct OrbitPinnedTab: View {
     let model: BrowserRootModel
     let selected: Bool
     var layoutMode = OrbitTabRowView.LayoutMode.topbar
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
     private var isCompact: Bool { layoutMode == .compact }
@@ -760,13 +766,16 @@ struct OrbitPinnedTab: View {
             }
             .contentShape(Rectangle())
         }
-        .frame(width: width).buttonStyle(.plain).onHover { hovered = $0 }
+        .frame(width: width).buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) { hovered = hovering }
+        }
+        .modifier(OrbitTabPress(tab: tab) { OrbitTabActions.select(tab: tab, model: model) })
         .modifier(
             OrbitTabBehavior(tab: tab, space: space, model: model, isSelected: selected, isInStrip: true) { audio in
                 if let audio { audio.badge().padding(.trailing, 3).padding(.bottom, 2).orbitPinCorner() }
             }
         )
-        .orbitPinDrop(tab, in: space, model: model, width: width)
     }
 }
 
@@ -805,7 +814,7 @@ struct OrbitInlineSplitTabRowView: View {
                     .overlay { shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.5) }
             }
         }
-        .orbitTabRowDrop(members, in: space, model: model, layoutMode: layoutMode, width: rowWidth)
+        .orbitTabRowDrop(members, in: space, model: model, layoutMode: layoutMode)
     }
 }
 
@@ -971,7 +980,7 @@ struct OrbitTabContextMenuContent: View {
         if let move = OrbitTabWindowMove(
             tab: tab, space: space, openTabs: openTabs, browser: model.browser, pages: model.pages, windows: windows)
         {
-            item("Move Tab to New Window", symbol: "macwindow.badge.plus", action: move.perform)
+            item("Move Tab to New Window", symbol: "macwindow.badge.plus") { move.perform() }
                 .disabled(!move.isAvailable)
         }
     }
@@ -1105,7 +1114,8 @@ struct OrbitTabWindowMove {
 
     // MARK: - Actions - Moving
 
-    func perform() {
+    /// - Parameter point: Where the tab was let go, if it was dragged out.
+    func perform(at point: NSPoint? = nil) {
         guard let neighbor else { return }
         if tab.id == browser.shownTab?.id {
             browser.selectTab(neighbor.id)
@@ -1113,7 +1123,7 @@ struct OrbitTabWindowMove {
         }
         windows.openNewWindow(
             moving: BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID),
-            from: browser.windowID)
+            from: browser.windowID, at: point)
     }
 }
 

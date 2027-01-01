@@ -144,6 +144,7 @@ struct OrbitCompactAddressField: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .modifier(OrbitTabPress(tab: tab == nil ? nil : label.tab) { model.chrome.openLocation(label.location) })
             .accessibilityLabel("Smart Search Field").accessibilityValue(label.text)
             buttons.padding(.trailing, Self.buttonInset)
         }

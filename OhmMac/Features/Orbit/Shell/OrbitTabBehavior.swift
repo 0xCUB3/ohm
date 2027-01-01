@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// What every tab does, however it is drawn: a row, a split's pane, a pin or the address pill. It drags, opens its
-/// menu, closes under a middle click, and says and offers the same to VoiceOver.
+/// What every tab does, however it is drawn: a row, a split's pane, a pin or the address pill. In the sidebar it drags,
+/// as `OrbitTabPress` does in a strip, and everywhere it opens its menu, closes under a middle click, and says and offers the same to VoiceOver.
 struct OrbitTabBehavior<Accessories: View, FieldItems: View>: ViewModifier {
     // MARK: - Variables
 
@@ -33,9 +33,10 @@ struct OrbitTabBehavior<Accessories: View, FieldItems: View>: ViewModifier {
                 if let audio { Button(audio.title, action: audio.action) }
                 Button("Close Tab", action: close)
             }
-            .draggable(
-                OrbitTabDragTracker.shared.beginDrag(
-                    BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+            .modifier(
+                OrbitSidebarTabDrag(
+                    item: isInStrip
+                        ? nil : BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
             )
             .overlay { accessories(audio) }
             .contextMenu {
@@ -82,5 +83,18 @@ extension OrbitTabBehavior where FieldItems == EmptyView {
         self.init(
             tab: tab, space: space, model: model, isSelected: isSelected, isInStrip: isInStrip,
             accessories: accessories, fieldItems: { EmptyView() })
+    }
+}
+
+/// Hands a tab of the sidebar to a drag of the system's. A strip's tab follows the pointer itself.
+private struct OrbitSidebarTabDrag: ViewModifier {
+    let item: BrowserTabDragItem?
+
+    func body(content: Content) -> some View {
+        if let item {
+            content.draggable(OrbitTabDragTracker.shared.beginDrag(item))
+        } else {
+            content
+        }
     }
 }

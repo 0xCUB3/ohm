@@ -48,6 +48,27 @@ extension BrowserStore {
                 to: placement, folderID: folderID, before: destinationTabID)
     }
 
+    /// Drops tabs lifted from the shown Space into one of its lists. A tab alone leaves its split, and a whole split moves
+    /// together.
+    @discardableResult
+    func placeTabs(_ ids: [UUID], at gap: SidebarListGap, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
+        showsSpace(matching: assignment) && family.send(placement(of: ids, at: gap, in: assignment.spaceID), from: self)
+    }
+
+    /// Whether `placeTabs` would move them, asked without changing anything.
+    func canPlaceTabs(_ ids: [UUID], at gap: SidebarListGap, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool
+    {
+        showsSpace(matching: assignment)
+            && family.canSend(placement(of: ids, at: gap, in: assignment.spaceID), from: self)
+    }
+
+    private func placement(of ids: [UUID], at gap: SidebarListGap, in spaceID: UUID) -> PlaceSidebarLift {
+        PlaceSidebarLift(
+            workspaceID: family.workspaceID, windowID: windowID, spaceID: spaceID,
+            selection: TabSelection(tabIDs: ids, folderIDs: [], memberTabIDs: ids),
+            destination: .sidebarListGap(gap))
+    }
+
     func canMoveTab(_ id: UUID, from sourceSpaceID: UUID, into destinationSpaceID: UUID) -> Bool {
         !isDeleting(sourceSpaceID) && !isDeleting(destinationSpaceID) && sourceSpaceID != destinationSpaceID
             && spaceModel(sourceSpaceID)?.shownTab(id) != nil && spaceModel(destinationSpaceID) != nil

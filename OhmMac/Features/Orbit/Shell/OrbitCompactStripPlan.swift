@@ -9,7 +9,9 @@ struct OrbitCompactStripPlan {
     static let pinStride: CGFloat = OrbitCompactTabLayout.height + OrbitTabStripLayout.spacing
     static let dividerWidth: CGFloat = 1.5
     static let dividerHeight: CGFloat = 24
-    private static let pinGap: CGFloat = 4
+    /// Between the pins' capsule and the tabs', with the divider in the middle on whole pixels.
+    private static let pinGap: CGFloat = 4.5
+    static let dividerInset: CGFloat = (pinGap - dividerWidth) / 2
     private static let selectedWidths: ClosedRange<CGFloat> = 128...280
     /// The least the tabs keep beside an open pin or agent's tab: one of them, inside the capsule.
     private static let tabsMinimum: CGFloat = OrbitCompactTabLayout.minimumWidth + 2 * OrbitCompactTabLayout.inset
