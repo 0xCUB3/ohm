@@ -63,6 +63,10 @@ struct BrowserMacCommand {
     static let toggleReaderMode = page(
         .toggleReaderMode, { $0.supportsPageCapability(.reader) && $0.shownPage?.readerModeState.canToggle == true },
         title: { ($0.shownPage?.readerModeState ?? .unavailable).actionTitle }, { $0.shownPage?.toggleReaderMode() })
+    static let togglePictureInPicture = page(
+        .togglePictureInPicture, { $0.pictureInPicture?.canTogglePictureInPicture == true },
+        title: { $0.pictureInPicture?.isPictureInPictureActive == true ? "Hide Picture in Picture" : nil },
+        { $0.togglePictureInPicture() })
     static let toggleContentBlocking = page(
         .toggleContentBlocking, { $0.supportsEngineCapability(.contentBlocking) && $0.siteContentBlocking != nil },
         title: { $0.contentBlockingActionTitle }, { $0.toggleContentBlocking() })
@@ -151,7 +155,8 @@ struct BrowserMacCommand {
         toggleSelectedTabPinned, toggleSelectedTabSaved, returnToSavedAddress, duplicateTab, reopenClosedTab,
         clearOtherTabs, clearAllTabs, archiveTab, previousTab, nextTab, mostRecentTab, mostRecentTabBackward,
         splitWithNextTab, focusNextSplitCard, focusPreviousSplitCard, removeTabFromSplit, separateSplitTabs,
-        moveSplitCardLeft, moveSplitCardRight, previousSpace, nextSpace, toggleReaderMode, toggleContentBlocking,
+        moveSplitCardLeft, moveSplitCardRight, previousSpace, nextSpace, toggleReaderMode,
+        togglePictureInPicture, toggleContentBlocking,
         blockElement, showBlockedElements, findInPage, findNext, findPrevious, zoomIn, zoomOut, actualSize,
         copyPageLink, copyPageLinkAsMarkdown, copyPageTitle, showPageQRCode, openPageInPrivateWindow, sharePage,
         exportPDF, saveWebArchive, printPage, capturePage, clearSiteCookies, clearSiteCache, toggleSidebar,

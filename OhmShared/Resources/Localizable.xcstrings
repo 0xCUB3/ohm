@@ -4465,6 +4465,7 @@
     "Enter a valid domain such as example.com.": {},
     "Enter a website such as example.com.": {},
     "Enter an https address.": {},
+    "Enter or Hide Picture in Picture": {},
     "Entered verification code from %@": {},
     "Error": {},
     "Error Domain": {
@@ -4532,7 +4533,6 @@
     "Exit Focus": {},
     "Exit Focus (Esc)": {},
     "Exit Full Screen": {},
-    "Exit Picture in Picture": {},
     "Exit Private Browsing": {},
     "Expand": {},
     "Expand Device Simulator": {},
@@ -5252,6 +5252,7 @@
       }
     },
     "Hide Passwords": {},
+    "Hide Picture in Picture": {},
     "Hide Reader": {
       "localizations": {
         "ar": {
@@ -12627,6 +12628,7 @@
         }
       }
     },
+    "pip float video exit": {},
     "previous match search again back": {},
     "privacy lock Touch ID password private history retention archive downloads records content blocking ads trackers site permissions camera microphone location notifications": {},
     "profile name identity icon color appearance theme search cleanup isolation reorder browsing archive independence folder intensity text color light dark automatic preview": {},

@@ -33330,6 +33330,7 @@ struct ShortcutCommand: Hashable, Sendable {
         case askAboutPage
         case toggleCommandBar
         case toggleReaderFocus
+        case togglePictureInPicture
     }
 
     let tag: Int
@@ -36648,6 +36649,37 @@ struct ShortcutCommand: Hashable, Sendable {
         spaceDirection: nil,
         runsWithoutWindow: false
     )
+    static let togglePictureInPicture = ShortcutCommand(
+        tag: 89,
+        kind: .togglePictureInPicture,
+        name: "togglePictureInPicture",
+        section: ShortcutSection.page,
+        title: LocalizedStringResource("Enter or Hide Picture in Picture"),
+        searchTerms: LocalizedStringResource("pip float video exit"),
+        menuTitle: LocalizedStringResource("Enter Picture in Picture"),
+        symbol: "pip",
+        requiredCapability: nil,
+        selects: nil,
+        number: nil,
+        defaultShortcuts: [
+            ShortcutDefault(
+                platform: DevicePlatform.desktop,
+                keys: KeyCombination(key: "p", isSpecialKey: false, modifiers: [.command, .control]),
+                yieldsToOverrides: true
+            )
+        ],
+        paletteRest: nil,
+        offersInPalette: true,
+        isOptionAlternate: false,
+        isReservedFromPages: false,
+        defaultPreference: ShortcutPreference.preferOhm,
+        actsOnPage: true,
+        managesPalette: false,
+        waitsInPaletteUntilAvailable: false,
+        recentTabDirection: nil,
+        spaceDirection: nil,
+        runsWithoutWindow: false
+    )
 
     static let all: [ShortcutCommand] = [
         newWindow,
@@ -36738,7 +36770,8 @@ struct ShortcutCommand: Hashable, Sendable {
         openAsk,
         askAboutPage,
         toggleCommandBar,
-        toggleReaderFocus
+        toggleReaderFocus,
+        togglePictureInPicture
     ]
 
     static func named(_ name: String?) -> ShortcutCommand? {
@@ -36968,7 +37001,7 @@ struct ShortcutMenu: Hashable, Sendable {
                 ShortcutCommand.blockElement,
                 ShortcutCommand.showBlockedElements
             ],
-            [ShortcutCommand.openNextExtension],
+            [ShortcutCommand.togglePictureInPicture, ShortcutCommand.openNextExtension],
             [ShortcutCommand.findInPage, ShortcutCommand.findNext, ShortcutCommand.findPrevious],
             [ShortcutCommand.zoomIn, ShortcutCommand.zoomOut, ShortcutCommand.actualSize],
             [

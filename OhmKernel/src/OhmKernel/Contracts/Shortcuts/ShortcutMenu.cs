@@ -46,7 +46,7 @@ public sealed class ShortcutMenu {
     public static readonly ShortcutMenu Page = new(name: "page", title: "Page", symbol: "globe", groups: [
         [ShortcutCommand.ToggleReaderMode, ShortcutCommand.ToggleContentBlocking, ShortcutCommand.BlockElement,
             ShortcutCommand.ShowBlockedElements],
-        [ShortcutCommand.OpenNextExtension],
+        [ShortcutCommand.TogglePictureInPicture, ShortcutCommand.OpenNextExtension],
         [ShortcutCommand.FindInPage, ShortcutCommand.FindNext, ShortcutCommand.FindPrevious],
         [ShortcutCommand.ZoomIn, ShortcutCommand.ZoomOut, ShortcutCommand.ActualSize],
         [ShortcutCommand.CopyPageLink, ShortcutCommand.CopyPageLinkAsMarkdown, ShortcutCommand.CopyPageTitle,

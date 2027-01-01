@@ -41,6 +41,7 @@ final class BrowserAutomaticPictureInPictureCoordinator {
     private let floatsMutedVideo: @MainActor () -> Bool
     private let isSystemOccupied: @MainActor () -> Bool
     private let clients = NSHashTable<AnyObject>.weakObjects()
+    private let hiddenClients = NSHashTable<AnyObject>.weakObjects()
     private(set) weak var automaticClient: (any BrowserAutomaticPictureInPictureClient)?
     private weak var reservedClient: (any BrowserAutomaticPictureInPictureClient)?
     private var reservation: UUID?
@@ -72,7 +73,7 @@ final class BrowserAutomaticPictureInPictureCoordinator {
         for trigger: Trigger,
         authorize: @escaping @MainActor () -> Bool
     ) {
-        guard isEnabled(trigger), authorize() else { return }
+        guard !hiddenClients.contains(client), isEnabled(trigger), authorize() else { return }
         let isActive = client.isPictureInPictureActive
         if returningClient === client, reservedClient === client || isActive {
             // A new departure can arrive before the previous entry or return
@@ -85,6 +86,7 @@ final class BrowserAutomaticPictureInPictureCoordinator {
     }
 
     func requestManualEntry(from client: any BrowserAutomaticPictureInPictureClient) {
+        sourceDidAppear(client)
         beginEntry(from: client, manual: true)
     }
 
@@ -117,6 +119,17 @@ final class BrowserAutomaticPictureInPictureCoordinator {
         }
     }
 
+    /// A hide supersedes any departure queued while the player was redocking.
+    /// Keep the source inline until its next visit, even with redocking off.
+    func hide(_ client: any BrowserAutomaticPictureInPictureClient) {
+        cancel(client)
+        hiddenClients.add(client)
+    }
+
+    func sourceDidAppear(_ client: any BrowserAutomaticPictureInPictureClient) {
+        hiddenClients.remove(client)
+    }
+
     func returnToSource(_ client: any BrowserAutomaticPictureInPictureClient) {
         if departure?.client === client { departure = nil }
         if reservedClient === client || client.isPictureInPictureActive {
@@ -135,6 +148,7 @@ final class BrowserAutomaticPictureInPictureCoordinator {
     }
 
     func cancel(_ client: any BrowserAutomaticPictureInPictureClient) {
+        hiddenClients.remove(client)
         if automaticClient === client { automaticClient = nil }
         if returningClient === client { returningClient = nil }
         if departure?.client === client { departure = nil }

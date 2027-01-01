@@ -89,12 +89,19 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         else {
             return nil
         }
+        // A floating player owns the toggle even while another tab has focus.
+        // Check the live snapshot before asking an engine about its player.
+        for page in pages.livePages where page.live.media.contains(.pictureInPicture) {
+            guard let source = browser.spaceModel(page.spaceID), !spaceAccess.isLocked(source),
+                let controller = page.pictureInPicture, controller.isPictureInPictureActive
+            else { continue }
+            return controller
+        }
         return shownPage?.pictureInPicture
     }
 
     func togglePictureInPicture() {
         guard let controller = pictureInPicture, controller.canTogglePictureInPicture else { return }
-        chrome.dismissCommandPalette()
         if controller.isPictureInPictureActive {
             controller.exitPictureInPicture()
         } else {

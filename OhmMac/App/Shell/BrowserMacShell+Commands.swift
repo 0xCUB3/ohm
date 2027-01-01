@@ -171,7 +171,8 @@ extension BrowserMacShell {
     }
 
     private static func isToggleCommand(_ command: ShortcutCommand) -> Bool {
-        [.toggleCommandBar, .toggleAskPanel, .openAsk, .toggleReaderFocus].contains(command)
+        [.toggleCommandBar, .toggleAskPanel, .openAsk, .toggleReaderFocus, .togglePictureInPicture]
+            .contains(command)
     }
 
     /// The actions `command` runs with now: the page in front's for a command

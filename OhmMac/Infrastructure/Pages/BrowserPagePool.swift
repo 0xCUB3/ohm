@@ -877,6 +877,9 @@ final class BrowserPagePool:
         if checksDepartures { requestAutomaticPictureInPicture(forDeparturesBefore: presentedTabIDs) }
         for arrivingTabID in presentedTabIDs where !self.presentedTabIDs.contains(arrivingTabID) {
             if let page = tabRuntimes[arrivingTabID]?.page {
+                if let controller = page.pictureInPicture {
+                    BrowserAutomaticPictureInPictureCoordinator.shared.sourceDidAppear(controller)
+                }
                 reconcileLatePictureInPictureEntry(page, tabID: arrivingTabID)
             }
         }

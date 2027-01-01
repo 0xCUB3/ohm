@@ -175,13 +175,6 @@ enum OrbitPaletteBrowserCommands {
             )
         }
 
-        if let controller = actions.pictureInPicture, controller.canTogglePictureInPicture {
-            appendUnique(
-                OrbitPaletteBrowserCommand(
-                    id: "cmd-picture-in-picture", title: controller.commandTitle, symbol: controller.commandSymbol,
-                    keywords: ["pip", "float video"], action: actions.togglePictureInPicture))
-        }
-
         if let assignment = model.browser.shownTabAssignment,
             let session = model.pages.mediaSession(matching: assignment)
         {

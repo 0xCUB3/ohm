@@ -154,6 +154,8 @@
         // MARK: - Actions - Picture in Picture
 
         func exitPictureInPicture() {
+            guard isPictureInPictureActive else { return }
+            coordinator.hide(self)
             source.returnPictureInPictureToSource(explicit: true)
         }
 

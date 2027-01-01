@@ -23,6 +23,14 @@ public sealed partial class ShortcutCommand {
             }
         });
 
+    // The Mac shell owns the floating player, including a background tab's.
+    public static readonly ShortcutCommand TogglePictureInPicture = new(Kinds.TogglePictureInPicture,
+        name: "togglePictureInPicture", ShortcutSection.Page, title: "Enter or Hide Picture in Picture", symbol: "pip",
+        shortcuts: [new(DevicePlatform.Desktop, Character("p", Command | Control), YieldsToOverrides: true)],
+        searchTerms: "pip float video exit", menuTitle: "Enter Picture in Picture", actsOnPage: true,
+        whenPageUsesKeys: ShortcutPreference.PreferOhm, supportedOn: platform => platform == DevicePlatform.Desktop,
+        perform: _ => { });
+
     public static readonly ShortcutCommand ToggleContentBlocking = new(Kinds.ToggleContentBlocking,
         name: "toggleContentBlocking", ShortcutSection.Page, title: "Toggle Content Blocking", symbol: "shield",
         searchTerms: "ads trackers privacy protection", requiredCapability: EngineCapability.ContentBlocking,
