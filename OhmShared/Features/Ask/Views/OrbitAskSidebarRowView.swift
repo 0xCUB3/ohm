@@ -220,9 +220,17 @@ struct OrbitAskSidebarRowContent: View {
                 if summary == nil {
                     OrbitProviderIcon(
                         providerID: snapshot.providerID, fallbackSymbol: snapshot.providerSymbol, size: 13,
-                        muted: snapshot.isSettled)
+                        muted: snapshot.isSettled, monochrome: true)
                 }
-                OrbitAskRowTime(snapshot: snapshot).opacity(hidesRelativeTime ? 0 : 1)
+                ZStack(alignment: .trailing) {
+                    if summary == nil {
+                        // Reserve two digits and the longest unit at the current detail font.
+                        Text(verbatim: "00mo").monospacedDigit().hidden()
+                    }
+                    OrbitAskRowTime(snapshot: snapshot)
+                }
+                .fixedSize()
+                .opacity(hidesRelativeTime ? 0 : 1)
             }
             let details = OrbitAskRowDetails(snapshot: snapshot, showHost: showHost, summary: summary)
             if details.hasContent {
@@ -283,7 +291,6 @@ struct OrbitAskRowTime: View {
         .monospacedDigit()
         .foregroundStyle(Color.primary.opacity(0.68))
         .lineLimit(1)
-        .fixedSize()
     }
 }
 

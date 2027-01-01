@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "agent-list-icon-alignment",
+      "category": "fixed",
+      "message": "The icons for the various providers in Agents are now monochrome and line up next to the timestamps.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

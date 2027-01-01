@@ -18,7 +18,8 @@ struct OrbitAgentLiveChatContent: View {
 
     var body: some View {
         HStack(spacing: spacing) {
-            OrbitProviderIcon(providerID: thread.providerID ?? thread.turns.last?.providerID, size: iconSize)
+            OrbitProviderIcon(
+                providerID: thread.providerID ?? thread.turns.last?.providerID, size: iconSize, monochrome: true)
             VStack(alignment: .leading, spacing: titleSpacing) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(verbatim: title)
@@ -58,7 +59,7 @@ struct OrbitAgentLiveSubagentContent: View {
 
     var body: some View {
         HStack(spacing: spacing) {
-            OrbitProviderIcon(providerID: item.providerID, fallbackSymbol: "person.2", size: iconSize)
+            OrbitProviderIcon(providerID: item.providerID, fallbackSymbol: "person.2", size: iconSize, monochrome: true)
             HStack(spacing: 0) {
                 Text(verbatim: OrbitAgentInsight.title(item.title)).foregroundStyle(.primary)
                 Text(verbatim: " · \(OrbitAgentInsight.summary(of: item, child: child, in: ask))")
