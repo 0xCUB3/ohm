@@ -27,8 +27,8 @@ struct VersoChatView: View {
             .scrollEdgeEffectHidden(true, for: [.top, .bottom])
             .clipped()
             .modifier(OrbitMobilePicturePresenter())
-            .modifier(VersoEdgeSwipe { model.go(.back) })
-            .accessibilityAction(.escape) { model.go(.back) }
+            .modifier(VersoEdgeSwipe(back: leave))
+            .accessibilityAction(.escape, leave)
             .task(id: [run, model.shownSpaceID, model.presentation.threadID]) {
                 if model.presentation.threadID != run { model.compose(to: run) }
                 composing = run
@@ -38,12 +38,20 @@ struct VersoChatView: View {
             .onDisappear { model.viewDrivenRun() }
     }
 
+    // MARK: - Actions
+
+    /// An open book shows a page's run without the stage being at it, which then goes back from it all the same.
+    private func leave() {
+        if model.stage != .chat(run) { model.go(.chat(run)) }
+        model.go(.back)
+    }
+
     // MARK: - Actions - Subviews
 
     private var topBar: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                Button("Back", systemImage: "chevron.backward") { model.go(.back) }
+                Button("Back", systemImage: "chevron.backward", action: leave)
                     .labelStyle(.iconOnly).font(.title3.weight(.semibold)).frame(width: 44, height: 44)
                     .contentShape(.circle).glassEffect(.regular.interactive(), in: .circle)
                 title.frame(maxWidth: .infinity)

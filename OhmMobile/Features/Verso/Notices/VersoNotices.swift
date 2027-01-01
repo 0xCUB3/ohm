@@ -69,7 +69,7 @@ struct VersoNotices: View {
 
     private func capsule(for lead: AskShellThreadSummary, among count: Int) -> some View {
         Button {
-            model.go(count == 1 ? .chat(lead.id) : .agents)
+            if count == 1 { model.open(run: lead.id) } else { model.go(.agents) }
         } label: {
             HStack(spacing: 7) {
                 OrbitAskStatusMark(state: lead.lifecycleState)
@@ -126,7 +126,7 @@ private struct VersoBanner: View {
         let host = request.run.hostDeviceID.map(ask.hostName)
         return VStack(alignment: .leading, spacing: 10) {
             Button {
-                model.go(.chat(request.run.id))
+                model.open(run: request.run.id)
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: OrbitAgentInsight.title(request.run.title)).fontWeight(.semibold).lineLimit(1)
@@ -158,7 +158,7 @@ private struct VersoBanner: View {
             Button("Not Now", action: request.notNow).buttonStyle(.bordered)
             Spacer()
             Button(approves ? "Approve" : "Review") {
-                guard approves else { return model.go(.chat(request.run.id)) }
+                guard approves else { return model.open(run: request.run.id) }
                 answered = (request.approval, request.run.id)
                 request.answer(allowed: true, in: ask)
             }

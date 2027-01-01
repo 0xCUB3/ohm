@@ -61,7 +61,7 @@ struct VersoApprovalLip: View {
                 case .asking, .failed:
                     Button("Not Now") { act(request.notNow) }.buttonStyle(.bordered).tint(.primary)
                     Button(approves ? "Approve" : "Review") {
-                        act { approves ? request.answer(allowed: true, in: ask) : model.go(.chat(run.id)) }
+                        act { approves ? request.answer(allowed: true, in: ask) : model.open(run: run.id) }
                     }
                     .buttonStyle(.borderedProminent).foregroundStyle(colorScheme == .dark ? .black : .white)
                 case .sending:

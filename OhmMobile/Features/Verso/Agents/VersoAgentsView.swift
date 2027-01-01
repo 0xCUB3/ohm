@@ -37,7 +37,7 @@ struct VersoAgentsView: View {
                         .sharedBackgroundVisibility(.hidden)
                 }
             }
-            .modifier(VersoEdgeSwipe { model.go(.back) })
+            .modifier(VersoEdgeSwipe(isOn: horizontalSizeClass != .regular) { model.go(.back) })
         }
         .modifier(OrbitMobilePicturePresenter())
         // Each page is offered to a new run again, even after it was taken out over another.

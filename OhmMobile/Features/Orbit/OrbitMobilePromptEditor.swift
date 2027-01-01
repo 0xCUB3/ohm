@@ -360,6 +360,7 @@ struct OrbitMobileKeyboardDismissPan: UIGestureRecognizerRepresentable {
 struct VersoEdgeSwipe: ViewModifier {
     // MARK: - Variables
 
+    var isOn = true
     let back: () -> Void
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -377,7 +378,7 @@ struct VersoEdgeSwipe: ViewModifier {
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
             .gesture(
                 OrbitMobileEdgePan(
-                    isLeftToRight: isLeftToRight, onMove: { offset = max(0, $0) }, onEnd: end))
+                    isOn: isOn, isLeftToRight: isLeftToRight, onMove: { offset = max(0, $0) }, onEnd: end))
     }
 
     // MARK: - Actions
@@ -399,6 +400,7 @@ struct VersoEdgeSwipe: ViewModifier {
 private struct OrbitMobileEdgePan: UIGestureRecognizerRepresentable {
     // MARK: - Variables
 
+    let isOn: Bool
     let isLeftToRight: Bool
     let onMove: (CGFloat) -> Void
     let onEnd: (CGFloat) -> Void
@@ -413,11 +415,13 @@ private struct OrbitMobileEdgePan: UIGestureRecognizerRepresentable {
         let recognizer = UIPanGestureRecognizer()
         recognizer.maximumNumberOfTouches = 1
         recognizer.delegate = context.coordinator
+        recognizer.isEnabled = isOn
         context.coordinator.isLeftToRight = isLeftToRight
         return recognizer
     }
 
     func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        recognizer.isEnabled = isOn
         context.coordinator.isLeftToRight = isLeftToRight
     }
 
