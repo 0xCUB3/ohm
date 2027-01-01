@@ -381,8 +381,10 @@ struct OrbitMacShellView: View {
                 }
                 agentBeads.onOpenInDrawer = { openAskInDrawer($0, focuses: true) }
                 agentBeads.onOpenInTab = openAskInTab
-                quickLookPreview.connect { selected, items in
-                    presentQuickLook(selected, in: items)
+                quickLookPreview.connect { selected, items, tag in
+                    presentQuickLook(selected, in: items, tag: tag)
+                } refresh: { items, tag in
+                    (windows?.window(for: model.windowID) as? BrowserMacWindow)?.quickLook.refresh(items, tag: tag)
                 }
                 model.chrome.previewDownload = { url in
                     if let url {

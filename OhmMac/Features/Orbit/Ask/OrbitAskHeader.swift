@@ -37,6 +37,8 @@ final class OrbitAskHeader {
     /// The repository of the conversation's folder.
     let git = OrbitAskGitModel()
     var showsThreadList = false
+    /// Counts the times the chat list opened, from the title or from the toolbar's overflow menu.
+    var threadListOpenings = 0
     var recentlySettled: Settled?
     @ObservationIgnored var content: Content?
 

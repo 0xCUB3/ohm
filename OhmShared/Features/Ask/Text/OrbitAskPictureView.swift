@@ -36,18 +36,30 @@ struct OrbitAskHostFiles: Equatable {
 /// Held as a stable reference so SwiftUI environment dependents do not invalidate on every shell update.
 @MainActor
 final class OrbitQuickLookPreview {
-    private var handler: ((URL, [URL]) -> Void)?
+    private var handler: ((URL, [URL], String?) -> Void)?
+    private var refreshHandler: (([URL], String) -> Void)?
 
     func connect(_ handler: @escaping (URL, [URL]) -> Void) {
-        self.handler = handler
+        connect(show: { selected, items, _ in handler(selected, items) }, refresh: { _, _ in })
+    }
+
+    func connect(show: @escaping (URL, [URL], String?) -> Void, refresh: @escaping ([URL], String) -> Void) {
+        (handler, refreshHandler) = (show, refresh)
     }
 
     func disconnect() {
-        handler = nil
+        (handler, refreshHandler) = (nil, nil)
     }
 
-    func callAsFunction(_ selected: URL, in items: [URL]) {
-        handler?(selected, items)
+    /// - Parameter tag: Whose files these are, for an owner that calls `refresh` when they change.
+    func callAsFunction(_ selected: URL, in items: [URL], tag: String? = nil) {
+        handler?(selected, items, tag)
+    }
+
+    /// Shows `items` in place of the files `tag` showed last, and closes when none are left. Does nothing while
+    /// another owner's files are shown.
+    func refresh(_ items: [URL], tag: String) {
+        refreshHandler?(items, tag)
     }
 }
 

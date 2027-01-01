@@ -132,6 +132,23 @@ extension View {
         }
     }
 
+    /// The same fade across the sides of a row that scrolls sideways.
+    func orbitScrollEdgeFade(leading: CGFloat, trailing: CGFloat) -> some View {
+        mask {
+            HStack(spacing: 0) {
+                if leading > 0 {
+                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: leading)
+                }
+                Color.black
+                if trailing > 0 {
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: trailing)
+                }
+            }
+        }
+    }
+
     /// Window-scoped Escape monitor that ignores IME composition, sheets, modals,
     /// non-key windows, and modified key presses.
     func orbitEscapeMonitor(
