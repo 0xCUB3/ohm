@@ -72,19 +72,22 @@ public sealed partial class BrowserContractsTests {
         Assert.True(restored.FloatsMutedVideo);
     }
 
-    /// Nobody who never chose has a link from another app stop opening as a tab.
+    /// Older sessions open external links in tabs and use the default engine for unruled links.
     [Fact]
-    public void LinksFromOtherAppsOpenInAMiniWindowOnlyOnceChosen() {
+    public void LinkOpeningPreferencesAreOptInAndSurviveRelaunch() {
         var session = SavedSession().Document["session"]!;
         session["appPreferences"] = new JsonObject { ["startupBehavior"] = "lastActiveTab" };
         byte[] saved;
         using (var device = new TestDevice(session)) {
             Assert.False(device.Authority.Current.AppPreferences!.OpensExternalLinksInMiniWindow);
+            Assert.False(device.Authority.Current.AppPreferences.KeepsLinksInSameEngine);
             device.Send(new SetAppPreferenceSwitch(device.Workspace, AppPreferenceSwitch.OpensExternalLinksInMiniWindow, true));
+            device.Send(new SetAppPreferenceSwitch(device.Workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, true));
             saved = device.Authority.Checkpoint().Read("core");
         }
         using var relaunched = new TestDevice(JsonNode.Parse(saved)!);
         Assert.True(relaunched.Authority.Current.AppPreferences!.OpensExternalLinksInMiniWindow);
+        Assert.True(relaunched.Authority.Current.AppPreferences.KeepsLinksInSameEngine);
     }
 
     [Fact]

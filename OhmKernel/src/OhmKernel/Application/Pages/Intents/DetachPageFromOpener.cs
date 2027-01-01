@@ -10,7 +10,22 @@ namespace OhmKernel.Contracts;
 public sealed record DetachPageFromOpener(Guid PageId) : PageIntent {
     #region Actions - Pages
 
-    internal override void Apply(Pages pages, PageTurn turn) => pages.Hosted(PageId)?.LeaveOpenersEngine();
+    internal override void Apply(Pages pages, PageTurn turn) {
+        if (pages.Hosted(PageId) is not { SignIn.Stage: SignInStage.None } page
+            || page.OpeningLink is Page.LinkOpening.None or Page.LinkOpening.Detached) return;
+        var opening = page.OpeningLink;
+        page.LeaveOpenersEngine();
+        if (opening == Page.LinkOpening.Expired) {
+            page.EndOpeningLink();
+            return;
+        }
+        bool committed = opening == Page.LinkOpening.Committed;
+        // WebKit tells us before the first navigation. A native engine can
+        // already be loading the link or have committed it by the time we know.
+        var address = committed ? page.DocumentAddress : page.Live.PendingUrl ?? page.Live.Url;
+        if (page.Phase == PagePhase.Live && address is not null) pages.Head(page, address, redirected: false, turn);
+        if (committed) page.EndOpeningLink();
+    }
 
     #endregion
 }

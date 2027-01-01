@@ -3157,7 +3157,8 @@ struct AppPreferences: Equatable, Sendable {
         floatsMutedVideo: false,
         hidesNowPlaying: false,
         closesWindowWithLastTab: true,
-        opensExternalLinksInMiniWindow: false
+        opensExternalLinksInMiniWindow: false,
+        keepsLinksInSameEngine: false
     )
 
     var startup: StartupBehavior
@@ -3185,6 +3186,7 @@ struct AppPreferences: Equatable, Sendable {
     var hidesNowPlaying: Bool
     var closesWindowWithLastTab: Bool
     var opensExternalLinksInMiniWindow: Bool
+    var keepsLinksInSameEngine: Bool
 }
 
 struct AppPreferencesChanged: CoreChange, Equatable, Sendable {
@@ -12807,6 +12809,7 @@ struct AppPreferenceSwitch: Hashable, Sendable {
     static let showsNowPlaying = AppPreferenceSwitch(tag: 22, name: "showsNowPlaying")
     static let closesWindowWithLastTab = AppPreferenceSwitch(tag: 23, name: "closesWindowWithLastTab")
     static let opensExternalLinksInMiniWindow = AppPreferenceSwitch(tag: 24, name: "opensExternalLinksInMiniWindow")
+    static let keepsLinksInSameEngine = AppPreferenceSwitch(tag: 25, name: "keepsLinksInSameEngine")
 
     static let all: [AppPreferenceSwitch] = [
         offersTranslation,
@@ -12833,7 +12836,8 @@ struct AppPreferenceSwitch: Hashable, Sendable {
         learnsPaletteChoices,
         showsNowPlaying,
         closesWindowWithLastTab,
-        opensExternalLinksInMiniWindow
+        opensExternalLinksInMiniWindow,
+        keepsLinksInSameEngine
     ]
 
     static func named(_ name: String?) -> AppPreferenceSwitch? {

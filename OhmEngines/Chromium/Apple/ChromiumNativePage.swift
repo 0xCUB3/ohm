@@ -83,7 +83,13 @@
             else { return false }
             return engine.stage(navigation.linkID, from: sourcePageID, into: pageID, expecting: url)
         }
-        var currentURL: URL?
+        /// An adopted tab can have no live renderer until its first commit.
+        private var needsOpenerCheck = false
+        var currentURL: URL? {
+            didSet {
+                if needsOpenerCheck, currentURL?.webScheme != nil { checkOpener() }
+            }
+        }
         /// The binding presents the page's loading and failures, so the page
         /// reads them from its presentations.
         var reportsNavigationState: Bool { true }
@@ -333,11 +339,36 @@
         func viewReady() {
             guard !created else { return }
             created = true
+            if let menuHost, menuHost.wasOpenedAsPopup, menuHost.corePage.state?.tabID != nil {
+                checkOpener()
+            }
             for script in contentScripts {
                 pages?.request(
                     AddContentScript(pageID: pageID, source: script.source, mainFrameOnly: script.mainFrameOnly))
             }
             attachIfPossible()
+        }
+
+        /// Chromium names the source of both a link and a script's window in
+        /// the offer. Only the isolated main frame can confirm that the tab
+        /// has no live opener. Retry a missing initial frame on the first commit.
+        private func checkOpener() {
+            needsOpenerCheck = false
+            Task { @MainActor [weak self] in
+                guard let self, !disposed else { return }
+                let beforeCommit = currentURL?.webScheme == nil
+                let detached = await evaluate("return window.opener === null", in: "main") as? Bool
+                guard !disposed else { return }
+                if detached == true {
+                    engine?.detachFromOpener(pageID)
+                } else if detached == nil && beforeCommit {
+                    if currentURL?.webScheme == nil {
+                        needsOpenerCheck = true
+                    } else {
+                        checkOpener()
+                    }
+                }
+            }
         }
 
         // MARK: Menus and drags
@@ -348,6 +379,13 @@
         func addMenuItems(to menu: NSMenu, link: URL?, selection: String?) {
             guard !disposed, let menuHost else { return }
             let newTab = link == nil ? nil : menu.items.first { !$0.isSeparatorItem }
+            // Chromium's own context-menu navigation skips its link throttle,
+            // so its offer can lose the source tab. Use Ohm's modified-link path.
+            if let newTab, let link, ExternalWebLink.accepts(link), menuHost.opensLinksInCurrentSpace {
+                newTab.target = surface
+                newTab.action = #selector(ChromiumNativePageView.openLinkInNewTab(_:))
+                newTab.representedObject = link
+            }
             BrowserPageContextMenu(
                 actions: menuHost.contextMenuActions(linkURL: link, selectionText: selection), host: menuHost,
                 view: surface
@@ -388,6 +426,14 @@
         private var engineView: NSView? {
             subviews.first { $0 !== devToolsView && $0 !== waitingView }
         }
+
+        @objc func openLinkInNewTab(_ item: NSMenuItem) {
+            guard let page, !page.disposed, let host = page.menuHost, host.opensLinksInCurrentSpace,
+                let link = item.representedObject as? URL
+            else { return }
+            host.openLinkInNewTab(URLRequest(url: link), selecting: false)
+        }
+
         func updateWaitingView() {
             guard window != nil, engineView == nil, let store = page?.engineStore, store.state != .ready else {
                 waitingView?.removeFromSuperview()

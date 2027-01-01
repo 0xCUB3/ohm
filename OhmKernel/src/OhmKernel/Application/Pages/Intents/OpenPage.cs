@@ -9,10 +9,11 @@ namespace OhmKernel.Contracts;
 /// it into a new tab, a Peek or a split. A new tab's page remembers the tab
 /// its opener's page belongs to, which going back from its first entry returns
 /// to. A page opens on the engine chosen for the site its tab shows
-/// (`ChooseSiteEngine`) when that engine is registered, and otherwise on its
-/// opener's engine, or the default engine without one. That engine is asked to
-/// create it, once a chosen one took the site's sign-in along from the engine
-/// that runs in the app (see `SignInCarries`). `OpenerTabId` names
+/// (`ChooseSiteEngine`) when that engine is registered, and otherwise on the
+/// default engine unless links keep their source's engine. Sign-in windows
+/// stay on the source's engine. Before creating the page, a chosen engine
+/// can take the site's sign-in along from the engine that runs in the app
+/// (see `SignInCarries`). `OpenerTabId` names
 /// the tab instead when it has no page, as for a link the person followed from
 /// a chat in Ask: the new tab goes back to it the same way, while it is in the
 /// Space, and no page chooses its engine. Refused when the workspace, Space or window
@@ -44,11 +45,14 @@ public sealed record OpenPage(Guid PageId, Guid WorkspaceId, Guid SpaceId, Guid?
         var opener = pages.Opener(OpenerPageId, WorkspaceId, space);
         var openerTabId = opener?.TabId ?? space.Tabs.FirstOrDefault(held => held.Id == OpenerTabId && held.Id != TabId)?.Id;
         var history = TabId is { } kept && opener is null ? pages.KeptHistory(WorkspaceId, space, kept) : null;
-        var engine = (history?.History.Engine is { } shown ? pages.Engines.Registered(shown) : null) ?? pages.Opening(space, tab, opener)
-            ?? throw new Rejected(new EngineNotRegistered());
+        var (opening, signIn) = pages.Opening(space, tab, opener);
+        var engine = (history?.History.Engine is { } shown ? pages.Engines.Registered(shown) : null)
+            ?? opening ?? throw new Rejected(new EngineNotRegistered());
         var page = new Page(PageId, engine, space.ProfileId, WorkspaceId, space.Id, TabId, WindowId, Transient,
-            openedByPage: opener is not null, openerTabId: TabId is null ? null : openerTabId ?? history?.OpenerTabId);
-        if (!page.IsHidden) page.LeaveOpenersEngine();
+            openedByPage: opener is not null, openerTabId: TabId is null ? null : openerTabId ?? history?.OpenerTabId,
+            signIn: signIn);
+        if (!page.IsHidden && page.SignIn.Stage == SignInStage.None && Transient?.PresentsOwnPopups != true)
+            page.LeaveOpenersEngine();
         page.QuickWindowFrameId = quickWindowFrameId;
         pages.Add(page);
         var restore = TabId is { } tabId ? pages.Restorable(WorkspaceId, space, tabId, engine.Kind) : null;

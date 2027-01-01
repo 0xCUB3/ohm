@@ -20,8 +20,8 @@ internal sealed record PageTurn(ChangeFeed Changes, Action<Engine, EngineCommand
 /// itself, and one its engine closes on its own authority, close what owns
 /// them as the core decides (see `CloseOwner`). A page opens on the engine
 /// chosen for the site its tab shows, when that engine is registered. For any
-/// other site, one a link opened runs on the engine of the page the link was
-/// in, and the rest on the default engine. A window or tab an engine opened by
+/// other site, a new tab uses the default engine unless the person chose to
+/// keep links on the source tab's engine. A window or tab an engine opened by
 /// itself, such as a script's popup, runs on its opener's engine, whatever the
 /// site's choice, and stays there unless a link without an opener opened it.
 /// A page moves to another engine when the person asks, when the person asks
@@ -235,20 +235,31 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// the page's history: going back or forward is not a new navigation. So
     /// does one within the site the person moved the page's engine on. A
     /// redirect moves the page once in a navigation, and never one that goes
-    /// back or forward.
-    internal void Head(Page page, string url, bool redirected, PageTurn turn) {
+    /// back or forward. True when the page moved.
+    internal bool Head(Page page, string url, bool redirected, PageTurn turn) {
         if (page.StaysWithOpener || page.History.Replays(url) || redirected && !page.FollowsRedirects
-            || Shown(page) is not { } space || Destined(page, space, url) is not { } chosen) return;
+            || Shown(page) is not { } space || Destined(page, space, url) is not { } chosen) return false;
         var crossed = redirected || page.Crossed;
         Rehost(page, chosen, url, RehostReason.SiteChoice, turn);
         if (crossed) page.Cross();
+        return true;
     }
 
-    /// The engine a new page in `space` opens on: the registered engine chosen
-    /// for the site `tab` shows; otherwise that of the page whose link opened
-    /// it, or the default engine. Null when no engine is the default.
-    internal Engine? Opening(SpaceState space, TabState? tab, Page? opener) =>
-        Chosen(space, tab) ?? opener?.Engine ?? engines.Default;
+    /// A transient page starts on its source's engine. A new tab follows its
+    /// site's choice first, except when it continues the source's sign-in.
+    internal (Engine? Engine, SignInWatch? SignIn) Opening(SpaceState space, TabState? tab, Page? opener) {
+        var chosen = Chosen(space, tab);
+        if (opener is null) return (chosen ?? engines.Default, null);
+        if (tab is null) return (opener.Engine, null);
+        if (opener.SignIn.ForLink(tab.Url, chosen) is { } signIn) return (opener.Engine, signIn);
+        return (chosen ?? LinkEngine(opener), null);
+    }
+
+    /// The fallback for a link with no site choice. Private windows follow
+    /// the same app preference as the persistent workspace.
+    private Engine? LinkEngine(Page source) =>
+        (device.PersistentPreferences() ?? device.Attached(source.WorkspaceId)?.Current.AppPreferences ?? AppPreferences.Default)
+            .KeepsLinksInSameEngine ? source.Engine : engines.Default;
 
     /// Starts taking the sign-in along to `page`, which just opened on the
     /// engine chosen for the site `tab` shows, from the one that runs in the
@@ -285,16 +296,25 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// The registered engine chosen in `space` for the site `url` belongs to,
     /// or null when none is. The person's choice comes first; a protected
     /// video service otherwise opens in an engine that plays its media.
-    internal Engine? Chosen(SpaceState space, string url) {
-        if (new WebAddress(url).Origin is not { } origin) return null;
+    internal Engine? Chosen(SpaceState space, string url) =>
+        new WebAddress(url).Origin is { } origin ? Chosen(space, origin) : null;
+
+    private Engine? Chosen(SpaceState space, SiteOrigin origin) {
         if (device.ChosenEngine(space.Id, origin) is { } kind) return engines.Registered(kind);
         return ProtectedMediaService.Serving(origin) is not null ? engines.PlayingProtectedMedia(except: null) : null;
     }
 
-    /// The registered engine `page` should move to for `url`: the one chosen
-    /// for its site, unless the page is there already or keeps its own.
-    internal Engine? Destined(Page page, SpaceState space, string url) =>
-        !page.KeepsEngine(url) && Chosen(space, url) is { } chosen && !ReferenceEquals(chosen, page.Engine) ? chosen : null;
+    /// A link can already be loading on its source's engine when the adapter
+    /// learns it has no opener. Apply the same fallback as a new tab, including
+    /// on its opening redirects. Later navigations follow site rules alone.
+    internal Engine? Destined(Page page, SpaceState space, string url) {
+        if (page.KeepsEngine(url) || new WebAddress(url).Origin is not { } origin) return null;
+        if (page.StaysWithOpener && (page.SignIn.Stage != SignInStage.None || page.Transient?.PresentsOwnPopups == true)) return null;
+        var chosen = Chosen(space, origin);
+        if (chosen is null && page.OpeningLink == Page.LinkOpening.Detached && page.SignIn.Stage == SignInStage.None)
+            chosen = LinkEngine(page);
+        return ReferenceEquals(chosen, page.Engine) ? null : chosen;
+    }
 
     /// The registered engine `origin`'s pages open on in `spaceId` when nobody
     /// chose one for it there.

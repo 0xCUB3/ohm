@@ -119,6 +119,11 @@
 
         // MARK: - Actions - Links
 
+        /// The adopted tab confirmed that it has no live window.opener.
+        func detachFromOpener(_ pageID: UUID) {
+            _ = try? core?.send(DetachPageFromOpener(pageID: pageID))
+        }
+
         /// The app's own load of `url` in `pageID`, which the core resolves by
         /// the page's Space and asks the binding to run.
         func navigate(_ pageID: UUID, to url: URL) {

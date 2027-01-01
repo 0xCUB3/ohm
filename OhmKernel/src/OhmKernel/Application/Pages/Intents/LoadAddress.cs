@@ -13,7 +13,8 @@ public sealed record LoadAddress(Guid PageId, string Url) : PageIntent {
 
     internal override void Apply(Pages pages, PageTurn turn) =>
         Navigate.Load(pages, turn, PageId, (provider, showsInternalPages) =>
-            AddressResolution.Held(Url, showsInternalPages) ?? AddressResolution.Loading(Url, provider, showsInternalPages));
+            AddressResolution.Held(Url, showsInternalPages) ?? AddressResolution.Loading(Url, provider, showsInternalPages),
+            loadsStoredAddress: true);
 
     #endregion
 }

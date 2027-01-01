@@ -9,6 +9,12 @@ namespace OhmKernel.Application;
 /// between Spaces of that profile. It may move to another engine, which
 /// creates it anew in that profile.
 internal sealed class Page {
+    #region Types
+
+    internal enum LinkOpening { None, Offered, Committed, Expired, Detached }
+
+    #endregion
+
     #region Static Variables
 
     /// How long after its document is recorded the page's visit still takes
@@ -73,6 +79,11 @@ internal sealed class Page {
     /// the person asks for an address in it. A page that opened from a link
     /// has no such tie and follows each site's choice.
     public bool StaysWithOpener { get; private set; }
+
+    /// An offered tab can confirm that it has no opener before or just after
+    /// its first document commits. Only a detached link uses the default
+    /// engine as a fallback, and only through its opening redirects.
+    internal LinkOpening OpeningLink { get; private set; }
 
     /// The tab that opened this page's tab, while that tab is an open tab: a
     /// link followed into a new tab or split, from a page or from a chat in
@@ -316,7 +327,8 @@ internal sealed class Page {
     #region Constructors
 
     public Page(Guid id, Engine engine, Guid profileId, Guid workspaceId, Guid spaceId, Guid? tabId, Guid windowId,
-        TransientPresentation? transient, bool openedByPage = false, Guid? openerTabId = null, SignInWatch? signIn = null) {
+        TransientPresentation? transient, bool openedByPage = false, Guid? openerTabId = null, SignInWatch? signIn = null,
+        bool offeredLink = false) {
         Id = id;
         Engine = engine;
         ProfileId = profileId;
@@ -327,6 +339,7 @@ internal sealed class Page {
         Transient = transient;
         OpenedByPage = StaysWithOpener = openedByPage;
         OpenerTabId = openerTabId;
+        if (offeredLink) OpeningLink = LinkOpening.Offered;
         SignIn = signIn is { Stage: not SignInStage.None } ? signIn : new(id);
     }
 
@@ -356,13 +369,22 @@ internal sealed class Page {
     }
 
     /// A link opened the page, so nothing ties it to its opener's engine.
-    public void LeaveOpenersEngine() => StaysWithOpener = false;
+    public void LeaveOpenersEngine() {
+        StaysWithOpener = false;
+        if (OpenedByPage && TabId is not null) OpeningLink = LinkOpening.Detached;
+    }
+
+    /// An outstanding opener check can still free the tab to follow later
+    /// website rules, but it can no longer move the current navigation.
+    public void EndOpeningLink() => OpeningLink = StaysWithOpener && OpeningLink != LinkOpening.None
+        ? LinkOpening.Expired : LinkOpening.None;
 
     /// The page moves to `engine` for `reason`, and `engine` opens it anew and
     /// loads `address` once it has created it. Nothing the old engine showed
     /// stays but the page's history, and the page shows itself heading to
     /// `address` at once.
     public void Rehost(Engine engine, string? address, RehostReason reason) {
+        if (reason.KeepsSite) EndOpeningLink();
         movedFor.Add(reason);
         History.Leave(engine.Kind, address);
         Arrive(engine, address, load: address, entry: null);
@@ -371,6 +393,7 @@ internal sealed class Page {
     /// A navigation to another document started at `url`. One that starts on
     /// the engine a redirect moved the page to goes on with that redirect.
     public void Start(string url) {
+        if (OpeningLink == LinkOpening.Committed) EndOpeningLink();
         if (course == RedirectCourse.Asked ? History.Replays(url) : History.Retraces(url)) course = RedirectCourse.Retracing;
         else if (course != RedirectCourse.Crossed) course = RedirectCourse.Open;
     }
@@ -506,6 +529,11 @@ internal sealed class Page {
     /// part of the page it names, and the document keeps its icon.
     public void Commit(string url, bool sameDocument) {
         if (!sameDocument) {
+            if (OpeningLink != LinkOpening.None && url != AddressResolution.AboutBlank
+                && !url.StartsWith(AddressResolution.AboutBlank + "#", StringComparison.Ordinal)) {
+                if (OpeningLink == LinkOpening.Offered) OpeningLink = LinkOpening.Committed;
+                else EndOpeningLink();
+            }
             // Reaching another page renews the crash budget. Finishing a load does
             // not, or a page that stops after every reload would reload forever.
             if (DocumentAddress is { } previous && !new WebAddress(previous).IsSamePage(new WebAddress(url))) crashes = 0;

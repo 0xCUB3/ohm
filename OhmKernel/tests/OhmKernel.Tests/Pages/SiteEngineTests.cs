@@ -99,7 +99,8 @@ public sealed partial class BrowserContractsTests {
         app.Report(webKit, new NavigationStarted(blank, signIn, SameDocument: false));
         Assert.Equal(EngineKind.Chromium, Hosting(blank));
 
-        // So does a link followed into a new tab, which a site with no choice leaves on the engine it was followed in.
+        // Opting into the source's engine still respects a destination's own choice.
+        app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, true));
         Guid Follow(string url) {
             var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
             app.Send(new OpenTab(workspace, window, space, tab, new TabContent(url, View: null, Title: null), TabPlacement.Current,
@@ -130,6 +131,199 @@ public sealed partial class BrowserContractsTests {
         app.Send(new ReleasePage(peek, KeepsState: false));
         app.Send(new OpenPage(orphaned, workspace, space, null, window, TransientPresentation.Peek, OpenerPageId: peek));
         Assert.All(new[] { typed, orphaned }, page => Assert.Equal(EngineKind.Chromium, CreatedOn(page, chromiumBinding, webKitBinding)));
+    }
+
+    [Fact]
+    public void NewTabLinksFollowTheDestinationRuleThenTheChosenDefaultUnlessTheyInherit() {
+        var (app, chromium, chromiumBinding, webKit, webKitBinding, _, workspace, window, space, _) = ChromiumPage();
+        using var disposal = app;
+        const string discord = "https://discord.com/", video = "https://youtube.com/", reddit = "https://reddit.com/";
+        var (source, opener) = LiveTab(app, chromium, workspace, window, space, discord);
+        app.Report(chromium, new NavigationCommitted(opener, discord, SameDocument: false));
+        foreach (var site in new[] { discord, video })
+            app.Send(new ChooseSiteEngine(space, new WebAddress(site).Origin!, EngineKind.Chromium));
+        app.Send(new SelectDefaultEngine(EngineKind.WebKit));
+
+        Guid Follow(string url) {
+            var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+            app.Send(new OpenTab(workspace, window, space, tab, new TabContent(url, View: null, Title: null), TabPlacement.Current,
+                AfterTabId: source, Shows: false));
+            app.Send(new OpenPage(page, workspace, space, tab, window, OpenerPageId: opener));
+            Assert.Equal(source, app.Pages.Hosted(page)!.OpenerTabId);
+            return page;
+        }
+
+        Assert.Equal(EngineKind.WebKit, CreatedOn(Follow(reddit), chromiumBinding, webKitBinding));
+        Assert.Equal(EngineKind.Chromium, CreatedOn(Follow(discord + "channels/123"), chromiumBinding, webKitBinding));
+        var ruled = Follow(video);
+        // A different site chosen for Chromium checks for a WebKit sign-in before creation.
+        Assert.IsType<ReadSiteCookies>(webKitBinding.Commands[^1]);
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+        Assert.Equal(EngineKind.Chromium, CreatedOn(ruled, chromiumBinding, webKitBinding));
+        app.Report(chromium, new PageCreated(ruled));
+        app.Report(chromium, new NavigationStarted(ruled, video, SameDocument: false));
+        app.Report(chromium, new PageStateChanged(ruled, PageSnapshot.Blank with { PendingUrl = reddit }));
+        Assert.Same(webKit, app.Pages.Hosted(ruled)!.Engine);
+
+        app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, true));
+        Assert.Equal(EngineKind.Chromium, CreatedOn(Follow(reddit), chromiumBinding, webKitBinding));
+        app.Send(new ChooseSiteEngine(space, new WebAddress(reddit).Origin!, EngineKind.WebKit));
+        Assert.Equal(EngineKind.WebKit, CreatedOn(Follow(reddit), chromiumBinding, webKitBinding));
+
+        // Typing a new address before the link commits replaces the opening navigation.
+        app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, false));
+        var replaced = Follow(video);
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+        app.Report(chromium, new PageCreated(replaced));
+        const string typed = "https://typed.example/";
+        app.Send(new Navigate(replaced, typed));
+        Assert.Equal(new LoadPage(replaced, typed), chromiumBinding.Commands[^1]);
+
+        // A sign-in keeps its source, while an unrelated destination still follows its own rule.
+        app.Send(new PressSignIn(opener, new CredentialOrigin("https", "discord.com", 443),
+            new SignInSight(Asks: true, OffersWayOut: false, Account: null), "Sign in"));
+        Assert.Equal(EngineKind.WebKit, CreatedOn(Follow(reddit), chromiumBinding, webKitBinding));
+        const string provider = "https://login.example/authorize?client_id=discord&response_type=code";
+        app.Send(new ChooseSiteEngine(space, new WebAddress(provider).Origin!, EngineKind.WebKit));
+        var signingIn = Follow(provider);
+        Assert.Equal(EngineKind.Chromium, CreatedOn(signingIn, chromiumBinding, webKitBinding));
+        app.Report(chromium, new PageCreated(signingIn));
+        app.Send(new LoadAddress(signingIn, provider));
+        Assert.Equal(new LoadPage(signingIn, provider), chromiumBinding.Commands[^1]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALinkUsesTheDefaultOnlyUntilItsFirstDocumentCommits(bool reloadInChromium) {
+        var (app, chromium, chromiumBinding, webKit, webKitBinding, opener, workspace, window, space, source) = ChromiumPage();
+        using var disposal = app;
+        app.Send(new SelectDefaultEngine(EngineKind.WebKit));
+        const string first = "https://first.example/", next = "https://next.example/", typed = "https://typed.example/";
+        var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new OpenTab(workspace, window, space, tab, new TabContent(first, null, null), TabPlacement.Current, source, Shows: true));
+        app.Send(new OpenPage(page, workspace, space, tab, window, OpenerPageId: opener));
+        app.Report(webKit, new PageCreated(page));
+        app.Report(webKit, new NavigationCommitted(page, first, SameDocument: false));
+        app.Report(webKit, new PageStateChanged(page, PageSnapshot.Blank with { Url = first }));
+
+        if (reloadInChromium) {
+            app.Send(new RehostPage(page, EngineKind.Chromium));
+            app.Report(webKit, new BeforeUnloadAnswered(page, Proceeds: true));
+            CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+            app.Report(chromium, new PageCreated(page));
+            app.Report(chromium, new NavigationCommitted(page, first, SameDocument: false));
+        } else {
+            app.Send(new SelectDefaultEngine(EngineKind.Chromium));
+        }
+
+        var current = reloadInChromium ? chromium : webKit;
+        var binding = reloadInChromium ? chromiumBinding : webKitBinding;
+        app.Report(current, new NavigationStarted(page, next, SameDocument: false));
+        Assert.Same(current, app.Pages.Hosted(page)!.Engine);
+        app.Report(current, new NavigationCommitted(page, next, SameDocument: false));
+        app.Send(new Navigate(page, typed));
+        Assert.Equal(new LoadPage(page, typed), binding.Commands[^1]);
+    }
+
+    [Fact]
+    public void AnAgentsDetachedLinkStillFollowsTheDestinationRule() {
+        var (app, chromium, _, webKit, _, _, workspace, window, space, _) = ChromiumPage();
+        using var disposal = app;
+        app.Send(new SelectDefaultEngine(EngineKind.WebKit));
+        var (tab, opener) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new OpenAgentTab(workspace, space, tab, Guid.NewGuid(), "https://agent.example/"));
+        app.Send(new OpenPage(opener, workspace, space, tab, window));
+        app.Report(webKit, new PageCreated(opener));
+        const string destination = "https://ruled.example/";
+        app.Send(new ChooseSiteEngine(space, new WebAddress(destination).Origin!, EngineKind.Chromium));
+        app.Report(webKit, new PageOffered(Guid.NewGuid(), app.Pages.Hosted(opener)!.ProfileId, opener, null, null, destination, true));
+        var link = Assert.Single(app.Drain().OfType<OfferedPageAdopted>()).PageId;
+        app.Report(webKit, new PageCreated(link));
+        app.Send(new DetachPageFromOpener(link));
+        app.Report(webKit, new NavigationStarted(link, destination, SameDocument: false));
+        Assert.Same(chromium, app.Pages.Hosted(link)!.Engine);
+    }
+
+    [Fact]
+    public void OnlyAnOfferedTabWithoutALiveOpenerOrSignInMovesToTheDefaultEngine() {
+        var (app, chromium, chromiumBinding, webKit, webKitBinding, opener, workspace, _, space, source) = ChromiumPage();
+        using var disposal = app;
+        app.Send(new SelectDefaultEngine(EngineKind.WebKit));
+        var profile = app.Pages.Hosted(opener)!.ProfileId;
+        const string destination = "https://reddit.com/";
+        Guid Offer(bool window = false, string url = destination) {
+            app.Report(chromium, new PageOffered(Guid.NewGuid(), profile, opener, WindowId: null, window ? space : null,
+                url, Foreground: true));
+            var changes = app.Drain();
+            var page = window ? Assert.Single(changes.OfType<OfferedWindowAdopted>()).PageId
+                : Assert.Single(changes.OfType<OfferedPageAdopted>()).PageId;
+            app.Report(chromium, new PageCreated(page));
+            return page;
+        }
+
+        // Chromium can already have committed the link when the isolated frame answers.
+        var link = Offer();
+        app.Report(chromium, new NavigationCommitted(link, destination, SameDocument: false));
+        Assert.Same(chromium, app.Pages.Hosted(link)!.Engine);
+        app.Send(new DetachPageFromOpener(link));
+        Assert.Same(webKit, app.Pages.Hosted(link)!.Engine);
+        Assert.Equal(source, app.Pages.Hosted(link)!.OpenerTabId);
+        CarryNothing(app, (chromium, chromiumBinding), (webKit, webKitBinding));
+        app.Report(webKit, new PageCreated(link));
+        Assert.Equal(new LoadPage(link, destination), Assert.Single(webKitBinding.Commands.OfType<LoadPage>()));
+
+        // After a late detach the replacement load no longer consults the default.
+        app.Send(new SelectDefaultEngine(EngineKind.Chromium));
+        app.Report(webKit, new NavigationStarted(link, destination, SameDocument: false));
+        Assert.Same(webKit, app.Pages.Hosted(link)!.Engine);
+        app.Send(new SelectDefaultEngine(EngineKind.WebKit));
+
+        // A held navigation may have started before adoption, with no start event for the new page.
+        var early = Offer();
+        app.Report(chromium, new NavigationCommitted(early, "about:blank", SameDocument: false));
+        app.Send(new DetachPageFromOpener(early));
+        app.Report(chromium, new NavigationCommitted(early, destination, SameDocument: false));
+        Assert.Same(webKit, app.Pages.Hosted(early)!.Engine);
+
+        // A delayed answer cannot send the second navigation to a different engine.
+        var later = Offer();
+        app.Report(chromium, new NavigationCommitted(later, destination, SameDocument: false));
+        app.Report(chromium, new NavigationStarted(later, "https://later.example/", SameDocument: false));
+        app.Send(new DetachPageFromOpener(later));
+        Assert.Same(chromium, app.Pages.Hosted(later)!.Engine);
+
+        app.Report(chromium, new NavigationCommitted(later, "https://later.example/", SameDocument: false));
+        Assert.Same(chromium, app.Pages.Hosted(later)!.Engine);
+
+        void Stays(Guid page, string url = destination) {
+            app.Send(new DetachPageFromOpener(page));
+            app.Report(chromium, new NavigationStarted(page, url, SameDocument: false));
+            Assert.Same(chromium, app.Pages.Hosted(page)!.Engine);
+        }
+        app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, true));
+        Stays(Offer());
+        app.Send(new SetAppPreferenceSwitch(workspace, AppPreferenceSwitch.KeepsLinksInSameEngine, false));
+        app.Send(new ChooseSiteEngine(space, new WebAddress(destination).Origin!, EngineKind.WebKit));
+        // The late answer still releases the tab for future website rules.
+        app.Report(chromium, new NavigationStarted(later, destination, SameDocument: false));
+        Assert.Same(webKit, app.Pages.Hosted(later)!.Engine);
+        Stays(Offer(window: true));
+        var origin = new WebAddress(TabUrl(app, workspace, space, source)).Origin!;
+        app.Send(new PressSignIn(opener, new CredentialOrigin(origin.Scheme, origin.Host, origin.Port),
+            new SignInSight(Asks: true, OffersWayOut: false, Account: null), "Sign in"));
+        Assert.Equal(SignInStage.Asked, app.Pages.Hosted(opener)!.SignIn.Stage);
+        const string provider = "https://login.example/authorize?client_id=discord&response_type=code";
+        app.Send(new ChooseSiteEngine(space, new WebAddress(provider).Origin!, EngineKind.WebKit));
+        var signingIn = Offer(url: provider);
+        Assert.Same(app.Pages.Hosted(opener)!.SignIn, app.Pages.Hosted(signingIn)!.SignIn);
+        Stays(signingIn, provider);
+
+        var unrelated = Offer();
+        Assert.Equal(SignInStage.None, app.Pages.Hosted(unrelated)!.SignIn.Stage);
+        app.Send(new DetachPageFromOpener(unrelated));
+        app.Report(chromium, new NavigationStarted(unrelated, destination, SameDocument: false));
+        Assert.Same(webKit, app.Pages.Hosted(unrelated)!.Engine);
     }
 
     /// A server's redirect reaches a site as a link to it does: youtube.com

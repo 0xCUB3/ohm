@@ -165,6 +165,7 @@ internal static partial class StoredSessionCodec {
         public const string ShowsRecentTabs = "showsRecentTabs";
         public const string HidesNowPlaying = "hidesNowPlaying";
         public const string ClosesWindowWithLastTab = "closesWindowWithLastTab";
+        public const string KeepsLinksInSameEngine = "keepsLinksInSameEngine";
         public const string OpensExternalLinksInMiniWindow = "opensExternalLinksInMiniWindow";
         public const string ShowsTexture = "showsTexture";
         public const string ShowsTopHit = "showsTopHit";

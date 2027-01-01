@@ -9,6 +9,10 @@ public sealed record NavigationCommitted(Guid PageId, string Url, bool SameDocum
     #region Actions - Pages
 
     internal override void Apply(Pages pages, Page page, PageTurn turn) {
+        // An offered link can start before the engine has a page to report
+        // the start on. Its first commit may be our first look at the address.
+        if (!SameDocument && page.OpeningLink == Page.LinkOpening.Detached && !page.Crossed
+            && pages.Head(page, Url, redirected: false, turn)) return;
         var replays = page.History.Replays(Url);
         pages.Update(page, turn.Changes, () => page.Commit(Url, SameDocument));
         pages.Watch(page, turn.Changes, watch => watch.Head(page, Url, commits: true, replays, pages.Clock.Now));

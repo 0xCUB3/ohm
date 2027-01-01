@@ -132,12 +132,17 @@ public sealed class AppPreferenceSwitch {
         isOn: preferences => preferences.OpensExternalLinksInMiniWindow,
         setting: (preferences, on) => preferences with { OpensExternalLinksInMiniWindow = on });
 
+    /// A link opening a new tab keeps the source tab's engine unless its site has a rule.
+    public static readonly AppPreferenceSwitch KeepsLinksInSameEngine = new(name: "keepsLinksInSameEngine",
+        isOn: preferences => preferences.KeepsLinksInSameEngine,
+        setting: (preferences, on) => preferences with { KeepsLinksInSameEngine = on });
+
     public static IReadOnlyList<AppPreferenceSwitch> All { get; } = [
         OffersTranslation, AutomaticallyTranslates, ChecksSpelling, AutomaticallyEntersPictureInPicture, FloatsVideoOnAppSwitch,
         FloatsVideoOnDesktopSwitch, FloatsMutedVideo, RedocksVideoOnFocus, AutomaticallyShowsDeveloperToolbar, ConfirmsQuit,
         NewTabsJoinFolder, UnloadedSavedTabsStay, SavedTabFaviconReturnsToSavedUrl, SplitFocusFollowsMouse, ShowsRecentTabs,
         SearchesSitesWithTab, ShowsPaletteTopHit, PrefersOpenTabs, ShowsPaletteReasons, PrefersSitesOverSearch, CompletesInline,
-        LearnsPaletteChoices, ShowsNowPlaying, ClosesWindowWithLastTab, OpensExternalLinksInMiniWindow
+        LearnsPaletteChoices, ShowsNowPlaying, ClosesWindowWithLastTab, OpensExternalLinksInMiniWindow, KeepsLinksInSameEngine
     ];
 
     #endregion

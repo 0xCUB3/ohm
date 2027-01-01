@@ -247,8 +247,9 @@ Ohm can run more than one engine at a time.
   page keeps its tab, and the UI re-hosts the view because `page.engine`
   changed.
 - A window with an opener, such as a sign-in popup, stays on its opener's
-  engine. A link a person follows into a new tab, a Peek or a split follows the
-  engine chosen for its site, and opens on its opener's engine when none is.
+  engine. A link opened in a new tab or split uses the engine chosen for its
+  site. Without a choice it uses the default engine unless the person enabled
+  `KeepsLinksInSameEngine`. A Peek starts on its source's engine.
 
 ### Recording navigations
 

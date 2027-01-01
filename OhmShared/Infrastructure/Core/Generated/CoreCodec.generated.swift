@@ -7,7 +7,7 @@ import Foundation
 enum CoreCodec {
     /// SHA-256 of the canonical contract schema. The core refuses any other.
     static let fingerprint: [UInt8] = [
-        0xc2, 0x35, 0x69, 0x68, 0x89, 0x95, 0xaa, 0x26, 0xc6, 0xfb, 0x61, 0xef, 0x0a, 0x99, 0xae, 0xc8, 0x43, 0xfd, 0xee, 0xb5, 0xb0, 0x02, 0x21, 0xdd, 0xcc, 0x7b, 0xfa, 0xdf, 0x69, 0x6d, 0xff, 0x80
+        0xf3, 0xe4, 0x73, 0x2f, 0xca, 0x22, 0x1d, 0xdd, 0x5c, 0x54, 0x4e, 0xfa, 0xce, 0x0a, 0xef, 0xe1, 0xff, 0xd8, 0xf6, 0x5f, 0xf5, 0x72, 0x1f, 0xec, 0xb9, 0xdb, 0x4e, 0xfe, 0xde, 0x36, 0x3d, 0x80
     ]
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
     static let engineFingerprint: [UInt8] = [
@@ -3180,7 +3180,8 @@ extension AppPreferences {
         let hidesNowPlaying = try reader.readBool()
         let closesWindowWithLastTab = try reader.readBool()
         let opensExternalLinksInMiniWindow = try reader.readBool()
-        self.init(startup: startup, offersTranslation: offersTranslation, automaticallyTranslates: automaticallyTranslates, translationRules: translationRules, checksSpelling: checksSpelling, automaticallyEntersPictureInPicture: automaticallyEntersPictureInPicture, pinnedTabClose: pinnedTabClose, savedTabClose: savedTabClose, savedTabFaviconReturnsToSavedURL: savedTabFaviconReturnsToSavedURL, unloadedSavedTabsStay: unloadedSavedTabsStay, splitFocusFollowsMouse: splitFocusFollowsMouse, automaticallyShowsDeveloperToolbar: automaticallyShowsDeveloperToolbar, showsRecentTabs: showsRecentTabs, newTabPosition: newTabPosition, newTabsJoinFolder: newTabsJoinFolder, confirmsQuit: confirmsQuit, palette: palette, floatsVideoOnAppSwitch: floatsVideoOnAppSwitch, floatsVideoOnDesktopSwitch: floatsVideoOnDesktopSwitch, redocksVideoOnFocus: redocksVideoOnFocus, offersTabTidying: offersTabTidying, floatsMutedVideo: floatsMutedVideo, hidesNowPlaying: hidesNowPlaying, closesWindowWithLastTab: closesWindowWithLastTab, opensExternalLinksInMiniWindow: opensExternalLinksInMiniWindow)
+        let keepsLinksInSameEngine = try reader.readBool()
+        self.init(startup: startup, offersTranslation: offersTranslation, automaticallyTranslates: automaticallyTranslates, translationRules: translationRules, checksSpelling: checksSpelling, automaticallyEntersPictureInPicture: automaticallyEntersPictureInPicture, pinnedTabClose: pinnedTabClose, savedTabClose: savedTabClose, savedTabFaviconReturnsToSavedURL: savedTabFaviconReturnsToSavedURL, unloadedSavedTabsStay: unloadedSavedTabsStay, splitFocusFollowsMouse: splitFocusFollowsMouse, automaticallyShowsDeveloperToolbar: automaticallyShowsDeveloperToolbar, showsRecentTabs: showsRecentTabs, newTabPosition: newTabPosition, newTabsJoinFolder: newTabsJoinFolder, confirmsQuit: confirmsQuit, palette: palette, floatsVideoOnAppSwitch: floatsVideoOnAppSwitch, floatsVideoOnDesktopSwitch: floatsVideoOnDesktopSwitch, redocksVideoOnFocus: redocksVideoOnFocus, offersTabTidying: offersTabTidying, floatsMutedVideo: floatsMutedVideo, hidesNowPlaying: hidesNowPlaying, closesWindowWithLastTab: closesWindowWithLastTab, opensExternalLinksInMiniWindow: opensExternalLinksInMiniWindow, keepsLinksInSameEngine: keepsLinksInSameEngine)
     }
 
     func encode(into writer: inout WireWriter) {
@@ -3212,6 +3213,7 @@ extension AppPreferences {
         writer.writeBool(hidesNowPlaying)
         writer.writeBool(closesWindowWithLastTab)
         writer.writeBool(opensExternalLinksInMiniWindow)
+        writer.writeBool(keepsLinksInSameEngine)
     }
 }
 

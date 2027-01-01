@@ -29,10 +29,17 @@ of its card. Ohm does not rewrite sites or infer missing input intent.
 A window a page opens for itself stays on its opener's engine, whatever the
 site's engine choice. The engine loads the page it made for a new window, so
 opener identity, writable blank windows, request bodies and the source profile
-survive. A link a person follows into a new tab, a Peek or a split opens on the
-engine chosen for its site, and on the engine of the page it was in when none
-is. A plain `target=_blank` link does too on WebKit, since it gives the new page
-no opener; `rel=opener` and a named target keep one.
+survive. A link opened in a new tab or split uses the destination site's
+engine choice, then the default engine. **Open links in new tabs using the
+same engine** in Advanced settings changes that fallback to the source tab's
+engine. This fallback applies through the opening redirects and ends when the
+first document other than `about:blank` commits. Typing an address or manually
+switching engines also ends it. Later navigations keep the tab's current
+engine unless a website rule applies. A Peek starts on its source's engine.
+
+A plain `target=_blank` link follows the same rule once the engine confirms
+the tab has no live opener. Quick Windows, tabs with a live `window.opener`
+and pages continuing a sign-in stay on the source's engine.
 
 ## Loading and residency
 

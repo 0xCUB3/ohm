@@ -579,13 +579,14 @@ engine.
 - **Windows keep their opener's engine; links follow the site.** A page an
   engine opened by itself (`PageOffered`), such as a script's window, a form's
   or a popup, runs on its opener's engine, whatever the site's choice, because
-  `window.opener` never crosses engines. A link the person follows into a new
-  tab, a Peek or a split has no such tie: `OpenPage` names its opener
-  (`OpenerPageId`), and the page opens on the engine chosen for its site, or
-  on its opener's when none is. A plain `target=_blank` link gives its page no
-  opener either, which WebKit's binding tells the core once the page is adopted
-  (`DetachPageFromOpener`); Chromium's cannot say so yet, and its page stays. A
-  link followed from a chat names the Ask tab instead (`OpenerTabId`), which
+  `window.opener` never crosses engines. For a new tab or split, `OpenPage`
+  names the source (`OpenerPageId`). The destination site's choice wins, then
+  the default engine unless `KeepsLinksInSameEngine` is on. A Peek starts on
+  its source's engine. For a plain `target=_blank` link, WebKit reports the
+  missing opener at adoption. Chromium's Swift adapter checks `window.opener`
+  in the isolated main frame. Both send `DetachPageFromOpener`, which leaves
+  Quick Windows and active sign-ins on their source's engine.
+  A link followed from a chat names the Ask tab instead (`OpenerTabId`), which
   has no engine; going back past the new tab's first page returns to it. The
   default engine applies to pages the person opens: typed addresses, bookmarks
   and links from other apps.
