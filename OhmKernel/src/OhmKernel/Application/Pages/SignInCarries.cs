@@ -45,7 +45,7 @@ internal sealed class SignInCarries(Device device, DataDeletions deletions, IIdS
     public bool Begin(Page page, Engine left, Engine entered, string? url, string? document, Action<Engine, EngineCommand> issue) {
         // A retired engine drops the reading, and the page would wait for its answer forever.
         if (left.IsRetired || SignInSite.Of(url) is not { } site || !MayCarry(page)) return false;
-        var carry = new Carry(page, left, entered, site, leavesSite: SignInSite.Of(document)?.Host == site.Host);
+        var carry = new Carry(page, left, entered, site, leavesSite: site.Holds(document));
         foreach (var engine in new[] { left, entered }) {
             var reading = ids.Next();
             waiting[reading] = carry;
@@ -118,16 +118,23 @@ internal sealed class SignInCarries(Device device, DataDeletions deletions, IIdS
         [.. new[] { false, true }.SelectMany(elsewhere => {
             SiteCookie[] left = [.. kept.Where(cookie => site.SignsInElsewhere(cookie) == elsewhere && !(cookie.Expires <= now))];
             SiteCookie[] entered = [.. held.Where(cookie => site.SignsInElsewhere(cookie) == elsewhere && !(cookie.Expires <= now))];
-            return Replaces(left, entered, site, leavesSite && !elsewhere) ? left.Select(cookie => cookie.Over(entered)).Except(entered) : [];
+            return Replaces(left, entered, site, leavesSite && !elsewhere, now) ? left.Select(cookie => cookie.Over(entered)).Except(entered) : [];
         })];
 
     /// Whether the cookies of the engine a page leaves replace those of the one
-    /// it enters. The only engine signed in wins (`SignInSite.SignsInOnlyWith`).
+    /// it enters. The only engine signed in wins (`SignInSite.SignIns`).
     /// Otherwise the engine the person was using the site in has the newer
     /// session: the one the page leaves when it showed the site there, and the
-    /// one it enters, if it knows the site at all, when not.
-    private static bool Replaces(SiteCookie[] left, SiteCookie[] entered, SignInSite site, bool leavesSite) =>
-        leavesSite ? !site.SignsInOnlyWith(entered, left) : entered.Length == 0 || site.SignsInOnlyWith(left, entered);
+    /// one it enters, if it knows the site at all, when not. That one gives way
+    /// too when all it has to show for a sign-in is what a visit leaves. What
+    /// it keeps for other hosts of the site signs nobody in to this one.
+    private static bool Replaces(SiteCookie[] left, SiteCookie[] entered, SignInSite site, bool leavesSite, DateTimeOffset now) {
+        var leftSignIns = site.SignIns(left, entered);
+        SiteCookie[] enteredSignIns = [.. site.SignIns(entered, left).Where(site.Carries)];
+        if (leavesSite) return leftSignIns.Count > 0 || enteredSignIns.Length == 0;
+        return entered.Length == 0
+            || leftSignIns.Count > 0 && (enteredSignIns.Length == 0 || site.Outlasts(leftSignIns, enteredSignIns, now));
+    }
 
     #endregion
 }

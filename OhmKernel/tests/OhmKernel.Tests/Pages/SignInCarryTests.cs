@@ -213,6 +213,61 @@ public sealed partial class BrowserContractsTests {
         }
     }
 
+    /// Visiting a site signed out leaves cookies only its server reads, which
+    /// must not pass for a sign-in and keep the real one away.
+    [Fact]
+    public void CookiesASignedOutVisitLeavesDoNotKeepTheSignInAway() {
+        var month = DateTimeOffset.UtcNow.AddDays(30);
+        var soon = DateTimeOffset.UtcNow.AddMinutes(30);
+        static MovingPage Heading(string to) => new(document: "https://news.example/", to: to);
+
+        // X names its session, and a visitor gets cookies there WebKit may no longer keep.
+        SiteCookie OfX(string name, DateTimeOffset? expires = null, string domain = "x.com") => Cookie(name, domain: domain, expires: expires);
+        using (var moving = Heading("https://x.com/home")) {
+            moving.Answer([OfX("auth_token", month), OfX("kdt", month)],
+                [OfX("__cf_bm", soon), OfX("att", soon), OfX("_twitter_sess"), OfX("guest_id", month)]);
+            Assert.Equal([OfX("auth_token", month), OfX("kdt", month)], moving.Writing!.Cookies);
+        }
+        using (var moving = Heading("https://x.com/home")) {
+            moving.Answer([OfX("auth_token", month), OfX("kdt", month)], [OfX("auth_token", month) with { Value = "other" }]);
+            Assert.Null(moving.Writing);
+        }
+        // Its old address redirects to it on the engine the page is on by then.
+        using (var moving = Heading("https://twitter.com/home")) {
+            Assert.Equal(["x.com"], moving.Reading(moving.WebKitBinding).SignInHosts);
+            moving.Answer([OfX("auth_token", month)], [OfX("guest_id", month, "twitter.com"), OfX("guest_id", month)]);
+            Assert.Equal([OfX("auth_token", month)], moving.Writing!.Cookies);
+        }
+
+        // Any other site: what its visitor's engine alone keeps is a bot check's, a third party's,
+        // another subdomain's, or gone within a day.
+        foreach (var visit in new[] { Cookie("cf_clearance", expires: month), Cookie("__cf_bm", expires: soon),
+            Cookie("widget", domain: "chat.test", expires: month) with { Partition = "https://example.com" },
+            Cookie("shop", domain: "shop.example.com", expires: month), Cookie("guest", expires: soon), Cookie("visitor_session") }) {
+            using var moving = Heading(SignedInSite);
+            moving.Answer([Cookie("session", expires: month)], [visit]);
+            Assert.Equal([Cookie("session", expires: month)], moving.Writing!.Cookies);
+        }
+        // A bot check beside an unnamed session does not prove the engine a page moves to is the one signed in.
+        using (var moving = new MovingPage()) {
+            moving.Answer([Cookie("session", "member")], [Cookie("session", "visitor"), Cookie("__cf_bm", expires: soon)]);
+            Assert.Equal([Cookie("session", "member")], moving.Writing!.Cookies);
+        }
+        // Each engine keeps a lasting sign-in of its own, so the one the page heads to stands.
+        using (var moving = Heading(SignedInSite)) {
+            moving.Answer([Cookie("session", expires: month)], [Cookie("member", expires: month)]);
+            Assert.Null(moving.Writing);
+        }
+    }
+
+    /// A page that leaves `example.com` for `www.example.com` leaves the same site.
+    [Fact]
+    public void APageKeepsItsSessionBetweenTwoHostsOfOneSite() {
+        using var moving = new MovingPage(document: "https://example.com/", to: SignedInSite);
+        moving.Answer([Cookie("session", "used")], [Cookie("session", "stale")]);
+        Assert.Equal([Cookie("session", "used")], moving.Writing!.Cookies);
+    }
+
     /// A tab opened on the engine its site is chosen for is signed in as one
     /// that moved there is, whether the person opened it or followed a link.
     [Fact]
@@ -252,6 +307,37 @@ public sealed partial class BrowserContractsTests {
             CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
             Assert.DoesNotContain(chromiumBinding.Commands, command => command is CreatePage create && create.PageId == closed);
         }
+    }
+
+    /// The sign-in comes from the engine that runs in the app even where the
+    /// chosen engine would have opened the tab anyway: as the default, or as
+    /// that of the page whose link opened it, unless that page shows the site.
+    [Fact]
+    public void ANewTabOnItsSitesEngineTakesTheSignInWhicheverEngineOpenedIt() {
+        var (app, chromium, chromiumBinding, webKit, webKitBinding, opener, workspace, window, space, _) = ChromiumPage();
+        using var disposal = app;
+        app.Send(new ChooseSiteEngine(space, new WebAddress(SignedInSite).Origin!, EngineKind.Chromium));
+        void Open(Guid? from) {
+            var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+            app.Send(new OpenTab(workspace, window, space, tab, new TabContent(SignedInSite, View: null, Title: null), TabPlacement.Current,
+                AfterTabId: null, Shows: true));
+            app.Send(new OpenPage(page, workspace, space, tab, window, OpenerPageId: from));
+        }
+        app.Report(chromium, new NavigationCommitted(opener, "https://news.example/", SameDocument: false));
+        foreach (var from in new Guid?[] { null, opener }) {
+            webKitBinding.Commands.Clear();
+            chromiumBinding.Commands.Clear();
+            Open(from);
+            Assert.IsType<ReadSiteCookies>(Assert.Single(webKitBinding.Commands));
+            Assert.IsType<ReadSiteCookies>(Assert.Single(chromiumBinding.Commands));
+            CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+            Assert.IsType<CreatePage>(chromiumBinding.Commands[^1]);
+        }
+        app.Report(chromium, new NavigationCommitted(opener, SignedInSite, SameDocument: false));
+        webKitBinding.Commands.Clear();
+        Open(opener);
+        Assert.IsType<CreatePage>(chromiumBinding.Commands[^1]);
+        Assert.Empty(webKitBinding.Commands);
     }
 
     /// An engine that is gone answers no reading, so a link followed from a page

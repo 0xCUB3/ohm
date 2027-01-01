@@ -655,17 +655,22 @@ engine.
   YouTube does at accounts.google.com, also takes the cookies a request to that
   host carries (`SignInSite`). Nothing else leaves an engine, and nothing is
   removed from either.
-  - *Opening on the chosen engine:* a new page that opens on its site's engine
-    rather than the one it would have used takes the sign-in along too, when
-    that other engine runs in the app and the chosen one creates its pages in
-    its own time, as Chromium does beside WebKit. A tab that comes back with
-    its history does not.
+  - *Opening on the chosen engine:* a new page that opens on the engine chosen
+    for its site takes the sign-in along too, from the engine that runs in the
+    app, when the chosen one creates its pages in its own time, as Chromium does
+    beside WebKit. It does so whichever engine is the default or held the link,
+    but not for a link from a page that shows the site on the chosen engine
+    already. A tab that comes back with its history does not.
   - *When both keep some:* the engine with an HttpOnly cookie the other lacks,
     and lacking none of the other's, is the one signed in, and its cookies stand.
-    YouTube gives every visitor HttpOnly cookies, so only its and Google's
-    session cookies decide there (`SignInSite`).
+    Cookies are compared by name. Those of bot checks and load balancers, of
+    third parties and, in the engine the page enters, of other hosts of the site
+    show no sign-in. Google, YouTube and X give every visitor HttpOnly cookies,
+    so only their known session cookies decide there (`SignInSite`).
     Between equals the engine the person was using the site in wins: the one the
     page leaves when it showed the site there, the one it enters otherwise. The
+    one it enters also gives way when each has a cookie the other lacks, and only
+    the other's lasts longer than a day, as a visitor's seldom does. The
     site and its sign-in hosts are decided apart, so moving a YouTube page never
     replaces another Google account.
   - *Never:* for a private page, a profile a locked Space holds, a Space being

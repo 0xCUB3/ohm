@@ -76,6 +76,7 @@ public sealed partial class BrowserContractsTests {
 
         app.Send(new ChooseSiteEngine(space, new WebAddress(netflix).Origin!, EngineKind.Chromium));
         var (_, chosen) = LiveTab(app, chromium, workspace, window, space, netflix);
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
         Assert.Equal(EngineKind.Chromium, CreatedOn(chosen, chromiumBinding, webKitBinding));
     }
 

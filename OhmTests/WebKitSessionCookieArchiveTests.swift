@@ -119,6 +119,38 @@ final class WebKitSessionCookieArchiveTests: XCTestCase {
         XCTAssertEqual(archive.load(for: profileID).map(\.name), ["wide"])
     }
 
+    /// A page can move to another engine before WebKit has its session cookies
+    /// back, or before it opened the profile at all, and its sign-in may be one.
+    func testASignInReadAfterARelaunchHoldsItsSessionCookies() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-session-cookie-sign-in-\(UUID().uuidString)", isDirectory: true)
+        let profileID = UUID()
+        removeStoreAfterTest(for: profileID)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let archive = WebKitSessionCookieArchive(directory: directory)
+        let session = SiteCookie(
+            name: "session", value: "1", domain: "example.com", hostOnly: false, path: "/",
+            expires: nil, secure: true, httpOnly: true, sameSite: .lax, partition: nil)
+        archive.save([session], for: profileID)
+        func carried(by binding: WebKitEngineBinding) async throws -> [SiteCookie] {
+            let signedIn = await binding.signedInStore(for: profileID)()
+            return await BrowserWebsiteDataStore.siteCookies(
+                of: "www.example.com", signingInAt: [], in: try XCTUnwrap(signedIn))
+        }
+
+        let opened = WebKitEngineBinding(keepsProfilesInMemory: false, sessionCookies: archive)
+        _ = opened.store(for: profileID)
+        XCTAssertNotNil(opened.pendingSessionRestores[profileID])
+        let whileRestoring = try await carried(by: opened)
+        XCTAssertEqual(whileRestoring, [session])
+
+        let unopened = WebKitEngineBinding(keepsProfilesInMemory: false, sessionCookies: archive)
+        let store = try XCTUnwrap(opened.persistentStores[profileID])
+        for cookie in await store.httpCookieStore.allCookies() { await store.httpCookieStore.deleteCookie(cookie) }
+        let fromDisk = try await carried(by: unopened)
+        XCTAssertEqual(fromDisk, [session])
+    }
+
     /// A site rotates one cookie and expires another, then WebKit's networking
     /// process dies long before its own delayed write. The next rotation runs
     /// in the process WebKit starts in its place.

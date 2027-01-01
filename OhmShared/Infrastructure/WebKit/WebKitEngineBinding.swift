@@ -353,6 +353,24 @@ final class WebKitEngineBinding: EngineBinding {
         }
     }
 
+    /// The store a regular profile has, once it holds the session cookies the
+    /// last run kept. The store its pages use may still be taking them back,
+    /// and one only on disk never does.
+    func signedInStore(for profileID: UUID) -> () async -> WKWebsiteDataStore? {
+        let existing = existingStore(for: profileID, ephemeral: false)
+        let isOpen = (memoryStores[profileID] ?? persistentStores[profileID]) != nil
+        let restore = pendingSessionRestores[profileID]
+        return { [sessionCookies] in
+            guard let store = await existing() else { return nil }
+            if isOpen {
+                await restore?.value
+            } else {
+                await BrowserWebsiteDataStore.restoreSessionCookies(sessionCookies.load(for: profileID), into: store)
+            }
+            return store
+        }
+    }
+
     static func storeOnDisk(for profileID: UUID) async -> WKWebsiteDataStore? {
         let identifier = BrowserLaunchEnvironment.current.websiteDataStoreIdentifier(forProfileID: profileID)
         guard await WKWebsiteDataStore.allDataStoreIdentifiers.contains(identifier) else { return nil }
