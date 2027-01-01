@@ -23,10 +23,12 @@ struct VersoNotices: View {
         return model.selectedPage?.isInElementFullscreen != true
     }
     private var request: VersoRequest? {
-        guard speaks, !isOnPage, let ask = model.askStore else { return nil }
+        // The list of agents asks the same, with the same buttons.
+        let agents = model.isWide ? model.agentsLeaf : model.stage
+        guard speaks, !isOnPage, agents != .agents, let ask = model.askStore else { return nil }
         let sent = answered.flatMap { VersoRequest($0.approval, of: $0.runID, in: ask) }.map { [$0] } ?? []
         return (sent + VersoRequest.waiting(in: ask)).first {
-            model.stage != .chat($0.run.id) && !$0.isAside && !passed.contains($0.id)
+            agents != .chat($0.run.id) && !$0.isAside && !passed.contains($0.id)
         }
     }
     /// The runs at work or with a question only their chat takes. An iPad and a phone on its side have a bar up there.

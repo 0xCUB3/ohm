@@ -130,7 +130,7 @@ struct OrbitIPadSplitStage: View {
     var body: some View {
         GeometryReader { proxy in
             let totalWidth = max(1, proxy.size.width - OrbitMobileTokens.ipadSplitGap)
-            let minPane: CGFloat = 200
+            let minPane = min(200, totalWidth / 2)
             let range =
                 totalWidth > minPane * 2
                 ? max(0.28, minPane / totalWidth)...min(0.72, (totalWidth - minPane) / totalWidth) : 0.5...0.5

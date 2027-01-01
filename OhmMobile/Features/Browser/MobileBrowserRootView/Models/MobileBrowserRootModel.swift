@@ -88,6 +88,14 @@ extension MobileBrowserRootModel {
         }
     }
 
+    /// What the right leaf of an open book shows: the run or the list the person turned to, or else the page's run.
+    var agentsLeaf: VersoStage {
+        switch stage {
+        case .agents, .chat: stage
+        case .web, .tabs, .drive: pageRunID.map(VersoStage.chat) ?? .agents
+        }
+    }
+
     /// Whether the window turned from the page to its agents.
     var isAtAgents: Bool {
         switch stage {
@@ -303,10 +311,6 @@ extension MobileBrowserRootModel {
     func step(by count: Int) {
         guard let index = places.firstIndex(of: place), places.indices.contains(index + count) else { return }
         go(to: places[index + count])
-    }
-
-    func togglePrivateTabs() {
-        go(to: browser.isPrivateBrowsing ? .space(window.spaces.selectedSpaceID) : .privateBrowsing)
     }
 }
 

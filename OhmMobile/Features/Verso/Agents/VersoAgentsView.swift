@@ -78,10 +78,9 @@ struct VersoAgentsView: View {
         .listStyle(.plain).scrollDismissesKeyboard(.interactively)
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: feed.ids)
         .overlay {
-            if feed.ids.allSatisfy(\.isEmpty), !feed.hasOlder {
-                ContentUnavailableView(
-                    AgentTerminology.shared.clankerMode ? "No Clankers" : "No Agents", systemImage: "sparkles")
-            }
+            let title: LocalizedStringKey = AgentTerminology.shared.clankerMode ? "No Clankers" : "No Agents"
+            let isEmpty = feed.ids.allSatisfy(\.isEmpty) && !feed.hasOlder
+            if isEmpty { ContentUnavailableView(title, systemImage: "sparkles") }
         }
     }
 }

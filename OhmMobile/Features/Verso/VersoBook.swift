@@ -34,14 +34,6 @@ struct VersoBook: View {
     }
     private var shownShare: Double { clamped(held ?? share) }
 
-    /// What the right leaf shows: the run or the list the person turned to, and under a page the run about it.
-    private var leaf: VersoStage {
-        switch model.stage {
-        case .agents, .chat: model.stage
-        case .web, .tabs, .drive: model.pageRunID.map(VersoStage.chat) ?? .agents
-        }
-    }
-
     // MARK: - Body
 
     var body: some View {
@@ -67,14 +59,13 @@ struct VersoBook: View {
 
     private var rightLeaf: some View {
         Group {
-            if case .chat(let run) = leaf {
+            if case .chat(let run) = model.agentsLeaf {
                 VersoChatView(model: model, run: run, showsPageButton: false)
             } else {
                 VersoAgentsView(model: model)
             }
         }
         .background(OrbitMobileAskConversation.ground.ignoresSafeArea())
-        .clipped()
     }
 
     // MARK: - Actions - Spine

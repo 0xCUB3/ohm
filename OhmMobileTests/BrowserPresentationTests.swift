@@ -84,7 +84,8 @@ final class BrowserPresentationTests: XCTestCase {
 
         let id = UUID()
         let effects = window.send(.send(id: id, text: "summarize ", isReady: true, steers: false))
-        guard case .ask(let prompt) = try XCTUnwrap(effects.first) else { return XCTFail("Send hands over the prompt.") }
+        guard case .ask(let prompt) = try XCTUnwrap(effects.first)
+        else { return XCTFail("Send hands over the prompt.") }
         XCTAssertEqual(prompt.text, "summarize")
         XCTAssertEqual(prompt.spaceID, work)
         XCTAssertEqual(window.send(.send(id: UUID(), text: "summarize", isReady: true, steers: false)), [])
