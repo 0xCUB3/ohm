@@ -94,6 +94,7 @@ private struct VersoRequestRow: View {
     let request: VersoRequest
     let ask: AskSessionStore
     @Binding var answered: [VersoRequest]
+    @AppStorage(AskChatRowStyle.storageKey) private var chatRowStyle = AskChatRowStyle.standard
 
     private var run: BrowserAskThread { request.run }
     /// The exact command, address or values, all of them.
@@ -111,7 +112,8 @@ private struct VersoRequestRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         OrbitProviderIcon(
-                            providerID: run.providerID ?? run.turns.last?.providerID, size: 16, monochrome: true)
+                            providerID: run.providerID ?? run.turns.last?.providerID, size: 16,
+                            monochrome: chatRowStyle.usesMonochromeIcons)
                         Text(verbatim: OrbitAgentInsight.title(run.title))
                         Spacer(minLength: 4)
                         Text(verbatim: ask.place(of: run) ?? "")
