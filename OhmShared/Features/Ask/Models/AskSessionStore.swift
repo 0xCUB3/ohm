@@ -56,7 +56,8 @@ enum AskTurnsLoad {
 
 /// What a chat's next prompt carries, the same in every field that shows the chat. Only its words and files are saved.
 struct AskComposer: Equatable {
-    /// Where a chat that isn't saved yet starts, and what answers there. Nil leaves it to what Ask would choose.
+    /// Where a chat that isn't saved yet starts, and what the person had answer one nothing was said in. Nil leaves it to
+    /// what Ask would choose.
     struct Destination: Equatable {
         /// One without a path is the person's choice of no folder.
         var folder: AskFolder?
@@ -66,8 +67,8 @@ struct AskComposer: Equatable {
     }
 
     var destination = Destination()
-    /// The Mac Ask found for what was written, which goes on running it however busy that Mac gets.
-    var heldMac: UUID?
+    /// The device Ask found for what was written, which goes on running it whatever other Macs there are.
+    var heldHost = BrowserConversation.Host.usual
     var draft = ""
     var page: BrowserAskPageContext?
     var tabs: [UUID] = []
@@ -1321,8 +1322,8 @@ final class AskSessionStore {
             clearedWorkspaces.insert(threadID)
         }
         if composer != nil {
-            composer?.destination = .init()
-            composer?.heldMac = nil
+            composer?.destination.folder = nil
+            composer?.heldHost = .usual
             composers[threadID] = composer
             persistDrafts(for: [spaceID, threadID])
         }
@@ -2054,11 +2055,13 @@ final class AskSessionStore {
     /// Has chat `id`, or the new one of Space `id`, answered by this model.
     func setModel(providerID: String?, modelID: String?, effortID: String?, for id: UUID?) {
         let targetHostID = (id.flatMap(threadMetadata) ?? unsavedChat(in: id)).hostDeviceID
-        if let id, threadMetadata(id) != nil {
-            update(id, content: false) {
+        let chat = id.flatMap(threadMetadata)
+        if let chat {
+            update(chat.id, content: false) {
                 ($0.providerID, $0.modelID, $0.effortID) = (providerID, modelID, effortID)
             }
-        } else {
+        }
+        if chat?.hasTurns != true {
             let folder = composers[id]?.destination.folder
             composers[id, default: .init()].destination = .init(
                 folder: folder, providerID: providerID, modelID: modelID, effortID: effortID)

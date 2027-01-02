@@ -157,6 +157,7 @@ struct OrbitMobileAskTabs: View {
 
 struct VersoAttachmentChip<Icon: View>: View {
     let title: String
+    var dial: TrustDialMode?
     @ViewBuilder let icon: () -> Icon
     let onRemove: () -> Void
     /// Takes what is only offered so far, which a dashed edge shows.
@@ -193,8 +194,9 @@ struct VersoAttachmentChip<Icon: View>: View {
     private var label: some View {
         HStack(spacing: 6) {
             icon()
-            Text(verbatim: title).lineLimit(1).truncationMode(.middle)
+            Text(verbatim: title).lineLimit(1).truncationMode(onTake == nil ? .middle : .tail)
                 .frame(maxWidth: 160).fixedSize(horizontal: true, vertical: false)
+            if let dial { OrbitAskDialMark(dial: dial).foregroundStyle(.secondary) }
         }
     }
 }

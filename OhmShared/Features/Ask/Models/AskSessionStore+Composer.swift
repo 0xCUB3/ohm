@@ -24,8 +24,11 @@ extension AskSessionStore {
     func newChatHostID(_ hostDeviceID: UUID?, from composer: AskComposer?) -> UUID? {
         if let hostDeviceID { return hostDeviceID }
         if let folder = composer?.destination.folder { return folder.hostID }
-        if let held = composer?.heldMac { return held }
-        return runsLocally ? nil : deviceLink.pairedMacs.first?.id
+        return switch composer?.heldHost ?? .usual {
+        case .usual: runsLocally ? nil : deviceLink.pairedMacs.first?.id
+        case .thisDevice: nil
+        case .mac(let id): id
+        }
     }
 
     /// Whether `chat` isn't saved yet and was to start on a device that no longer can. It never starts on another one

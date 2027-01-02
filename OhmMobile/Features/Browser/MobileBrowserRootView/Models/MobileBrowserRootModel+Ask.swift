@@ -77,7 +77,9 @@ extension MobileBrowserRootModel {
     }
     /// The device the Space's new chat runs on, as the person said in any window, which counts first, or in this one.
     private var chosenHost: BrowserConversation.Host {
-        if let folder = composerDestination?.folder { return folder.hostID.map { .mac($0) } ?? .thisDevice }
+        let composer = shownChatID == nil ? askStore?.composers[browser.shownSpace?.id] : nil
+        if let folder = composer?.destination.folder { return folder.hostID.map { .mac($0) } ?? .thisDevice }
+        if let held = composer?.heldHost, held != .usual { return held }
         return presentation.conversation?.host ?? .usual
     }
     /// The Mac it runs on, even one that is no longer linked, or nil for this device.
@@ -85,9 +87,7 @@ extension MobileBrowserRootModel {
         switch chosenHost {
         case .thisDevice: nil
         case .mac(let id): id
-        case .usual:
-            askStore?.composers[browser.shownSpace?.id]?.heldMac
-                ?? askStore?.macForNewChat(in: browser.shownSpace?.id)?.id
+        case .usual: askStore?.macForNewChat(in: browser.shownSpace?.id)?.id
         }
     }
     var askOrigin: AskOrigin? {
@@ -104,7 +104,7 @@ extension MobileBrowserRootModel {
         set {
             guard let askDraftKey else { return }
             askStore?.setDraft(newValue, for: askDraftKey)
-            holdMac()
+            holdHost()
         }
     }
     var quotes: [ChatQuote] { askStore?.quotes(for: shownChatID) ?? [] }
@@ -219,7 +219,7 @@ extension MobileBrowserRootModel {
         guard let id else {
             askStore.showNew(in: shownSpaceID)
             send(.goTo(.new, about: shownWebTabID))
-            return holdMac()
+            return holdHost()
         }
         guard canShow(run: id) else { return }
         askStore.show(id)
@@ -359,10 +359,6 @@ extension MobileBrowserRootModel {
         let chat = askChat
         return AskFolder(hostID: chat?.hostDeviceID, path: chat?.workspacePath)
     }
-    /// Where the Space's new chat starts, as far as the person chose. Nil while a chat shows.
-    private var composerDestination: AskComposer.Destination? {
-        shownChatID == nil ? askStore?.composers[browser.shownSpace?.id]?.destination : nil
-    }
     func chooseFolder(_ folder: AskFolder) {
         guard let askStore, let askDraftKey else { return }
         guard let mac = folder.hostID else {
@@ -370,7 +366,7 @@ extension MobileBrowserRootModel {
             send(.chooseHost(.thisDevice))
             ensureLocalProvidersLoaded()
             guard let chat = shownChat else { return askStore.setFolder(AskFolder(), for: askDraftKey) }
-            if !chat.isRunning, !chat.hasTurns, chat.hostDeviceID != nil { askStore.setHost(nil, for: chat.id) }
+            if !chat.hasTurns, chat.hostDeviceID != nil { askStore.setFolder(AskFolder(), for: chat.id) }
             return
         }
         if presentation.conversation?.host == .thisDevice { send(.chooseHost(.usual)) }
@@ -380,20 +376,19 @@ extension MobileBrowserRootModel {
             if isReachable { send(.chooseHost(.mac(mac))) }
             return askStore.setFolder(folder, for: askDraftKey)
         }
-        if isReachable, mac != chat.hostDeviceID, !chat.isRunning, !chat.hasTurns {
-            askStore.setHost(mac, for: chat.id)
-        }
-        guard chat.hasTurns || askMac?.id == mac else { return }
+        guard chat.hasTurns || isReachable || askMac?.id == mac else { return }
         askStore.setFolder(folder, for: chat.id)
     }
-    /// Keeps the new chat on the Mac it has now while there are words or a model for it. Which Mac has the least to do may
-    /// change at any time.
-    private func holdMac(forModel: Bool = false) {
+    /// Keeps the new chat where it is now while there are words or a model for it. Which Mac has the least to do may change
+    /// at any time, and so may which Macs there are. Words written before anything could answer them wait for what can.
+    private func holdHost(forModel: Bool = false) {
         guard let askStore, let key = askDraftKey, presentation.threadID == nil else { return }
         let composer = askStore.composers[key]
+        let hostID = newChatHostID
         let holds = forModel || !trimmedDraft.isEmpty || composer?.destination.providerID != nil
-        let mac = holds ? newChatHostID : nil
-        if composer?.heldMac != mac { askStore.composers[key, default: .init()].heldMac = mac }
+        let found = hostID.map { BrowserConversation.Host.mac($0) } ?? (canAskLocally ? .thisDevice : .usual)
+        let held = holds ? found : .usual
+        if composer?.heldHost ?? .usual != held { askStore.composers[key, default: .init()].heldHost = held }
     }
     /// The folder the new chat seems to be about, until the person says where it goes.
     var folderSuggestion: AskFolderSuggestion? {
@@ -410,7 +405,7 @@ extension MobileBrowserRootModel {
             askStore.provider(providerID, for: askMac?.id)?.isReady == true
         else { return }
         // The model is one of this Mac's, so the new chat stays there.
-        holdMac(forModel: true)
+        holdHost(forModel: true)
         askStore.setModel(providerID: providerID, modelID: modelID, effortID: effortID, for: askDraftKey)
     }
     func setPermissions(_ dial: TrustDialMode, on mac: BrowserLinkedDevice) {

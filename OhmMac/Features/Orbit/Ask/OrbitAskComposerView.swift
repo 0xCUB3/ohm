@@ -49,53 +49,6 @@ struct OrbitAskComposerView: View {
         let files: [BrowserAskAttachment]
     }
 
-    /// Wraps context chips onto multiple lines while keeping each chip within the container width.
-    private struct ChipMaxWidthKey: LayoutValueKey {
-        static let defaultValue: CGFloat = .infinity
-    }
-
-    private struct ContextChipFlowLayout: Layout {
-        // MARK: - Variables
-
-        var spacing: CGFloat = 6
-        var lineSpacing: CGFloat = 6
-
-        // MARK: - Actions
-
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            let extent = layout(subviews: subviews, width: proposal.width ?? .infinity, origin: nil)
-            return CGSize(width: proposal.width ?? extent.width, height: extent.height)
-        }
-
-        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            _ = layout(subviews: subviews, width: bounds.width, origin: bounds.origin)
-        }
-
-        private func layout(subviews: Subviews, width: CGFloat, origin: CGPoint?) -> CGSize {
-            var (place, rowHeight, maxX, maxY) = (CGPoint.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero)
-            for subview in subviews {
-                let chipLimit = min(width, subview[ChipMaxWidthKey.self])
-                let ideal = subview.sizeThatFits(.unspecified)
-                let size =
-                    chipLimit.isFinite && ideal.width > chipLimit
-                    ? subview.sizeThatFits(ProposedViewSize(width: chipLimit, height: nil)) : ideal
-                let clampedWidth = chipLimit.isFinite ? min(size.width, chipLimit) : size.width
-                if place.x > 0, place.x + clampedWidth > width + 0.5 {
-                    (place, rowHeight) = (CGPoint(x: 0, y: place.y + rowHeight + lineSpacing), 0)
-                }
-                let frameSize = CGSize(width: clampedWidth, height: size.height)
-                if let origin {
-                    subview.place(
-                        at: CGPoint(x: origin.x + place.x, y: origin.y + place.y),
-                        proposal: ProposedViewSize(frameSize))
-                }
-                (maxX, maxY) = (max(maxX, place.x + frameSize.width), max(maxY, place.y + frameSize.height))
-                (place.x, rowHeight) = (place.x + frameSize.width + spacing, max(rowHeight, frameSize.height))
-            }
-            return CGSize(width: maxX, height: maxY)
-        }
-    }
-
     /// One thing the next prompt goes with.
     fileprivate struct ContextChip: Identifiable {
         enum Icon {
@@ -119,7 +72,7 @@ struct OrbitAskComposerView: View {
         var copy: (() -> Void)?
         var remove: (() -> Void)?
 
-        var maximumWidth: CGFloat { isOffer ? 320 : (site.isEmpty ? 180 : 240) + (dial == nil ? 0 : 90) }
+        var maximumWidth: CGFloat { (isOffer ? 320 : site.isEmpty ? 180 : 240) + (dial == nil ? 0 : 90) }
 
         /// Keep whole words beside the host. A single long word still gets the native tail ellipsis.
         @MainActor var displayTitle: String {
@@ -861,7 +814,8 @@ struct OrbitAskComposerView: View {
             chips.append(
                 ContextChip(
                     id: "suggestion", title: startsNew ? String(localized: "New Chat in \(label)") : label,
-                    icon: .folder(ask.entry(of: suggestion.folder)), isOffer: true, help: suggestion.reason.label,
+                    icon: .folder(ask.entry(of: suggestion.folder)), dial: ask.shownDial(in: suggestion.folder),
+                    isOffer: true, help: suggestion.reason.label,
                     open: { take(suggestion) },
                     remove: startsNew ? nil : { ask.setFolder(AskFolder(hostID: folder.hostID), for: id) }))
         }
@@ -923,7 +877,7 @@ struct OrbitAskComposerView: View {
         let chips = contextChips
         if !chips.isEmpty {
             OrbitAskDraftScroller(axis: .vertical, ids: chips.map(\.id), selectedID: selectedChipID, fadeLength: 14) {
-                ContextChipFlowLayout(spacing: 6, lineSpacing: 6) {
+                OrbitAskChipFlow {
                     ForEach(chips) { chipView($0) }
                 }
             }
@@ -1033,7 +987,12 @@ struct OrbitAskComposerView: View {
                 Button("Remove", systemImage: "xmark.circle", action: remove).labelStyle(.titleAndIcon)
             }
         }
-        .layoutValue(key: ChipMaxWidthKey.self, value: chip.maximumWidth + 36)
+        .task(id: chip.isOffer ? chip.title : nil) {
+            // Another Mac's permissions may have changed since it was last asked.
+            guard chip.isOffer, let mac = folderSuggestion?.folder.hostID else { return }
+            await ask.refreshRemoteProviders(for: mac)
+        }
+        .layoutValue(key: OrbitAskChipFlow.MaxWidthKey.self, value: chip.maximumWidth + 36)
         .id(chip.id)
     }
 

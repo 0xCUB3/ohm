@@ -49,6 +49,8 @@ struct BrowserAskHost: Identifiable, Hashable, Sendable {
     var access: BrowserDeviceLinkAccess? = nil
     var load: DeviceHostLoad? = nil
     var isLocal: Bool { id == nil }
+    /// The lowest has the most room, and one with too much to do is always above the others.
+    var routingScore: Double { load?.routingScore ?? (isLocal ? 0.5 : 0.75) }
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(id)

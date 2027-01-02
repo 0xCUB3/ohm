@@ -85,16 +85,13 @@ struct VersoComposer: View {
     private var field: some View {
         let shape = RoundedRectangle(cornerRadius: 24)
         if showsChips {
-            ScrollView(.horizontal, showsIndicators: false) {
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        VersoTargetChip(model: model)
-                        suggestionChip
-                        pageChip
-                    }
+            GlassEffectContainer(spacing: 8) {
+                OrbitAskChipFlow(spacing: 8) {
+                    VersoTargetChip(model: model)
+                    suggestionChip
+                    pageChip
                 }
             }
-            .scrollClipDisabled()
         }
         HStack(alignment: .bottom, spacing: 8) {
             OrbitMobileAskAddButton(model: model).padding(.bottom, 9)
@@ -159,7 +156,7 @@ struct VersoComposer: View {
     @ViewBuilder
     private var suggestionChip: some View {
         if let ask = model.askStore, let suggestion = model.folderSuggestion {
-            VersoAttachmentChip(title: ask.label(of: suggestion.folder)) {
+            VersoAttachmentChip(title: ask.label(of: suggestion.folder), dial: ask.shownDial(in: suggestion.folder)) {
                 Image(systemName: "folder.badge.plus")
             } onRemove: {
                 model.dismissFolderSuggestion()
@@ -167,6 +164,10 @@ struct VersoComposer: View {
                 model.chooseFolder(suggestion.folder)
             }
             .accessibilityHint(Text(verbatim: suggestion.reason.label))
+            .task(id: suggestion.folder.hostID) {
+                // That Mac's permissions may have changed since it was last asked.
+                if let mac = suggestion.folder.hostID { await ask.refreshRemoteProviders(for: mac) }
+            }
         }
     }
 

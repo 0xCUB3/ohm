@@ -468,7 +468,7 @@ extension AskSessionStore {
         let online = macs.filter(\.isReachable)
         let able = online.filter { mac in spaceID.map { macModels[mac.id]?.spaceIDs?.contains($0) == true } ?? true }
         let suited = able.isEmpty ? online : able
-        let recent = threads.filter { $0.remoteSessionID != nil }.sorted { $0.updatedAt > $1.updatedAt }
+        let recent = routingThreads.filter { $0.remoteSessionID != nil }.sorted { $0.updatedAt > $1.updatedAt }
         let recentIDs = (recent.filter { $0.spaceID == spaceID } + recent).compactMap(\.hostDeviceID)
         let recentOrder = Dictionary(
             recentIDs.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })

@@ -16,7 +16,7 @@ final class AskFolderSuggestionTests: XCTestCase {
     // MARK: - Variables
 
     private let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    private let (space, hidden, mini) = (UUID(), UUID(), UUID())
+    private let (space, hidden, mini, studio) = (UUID(), UUID(), UUID(), UUID())
     private let pull = URL(string: "https://github.com/Team/ohm-browser/pull/12/files")
 
     // MARK: - Actions - Setup
@@ -120,7 +120,7 @@ final class AskFolderSuggestionTests: XCTestCase {
     }
 
     func testAmongCheckoutsOfOneRepositoryTheChatsOwnMacComesFirst() {
-        let (store, book) = (makeStore(macs: [mini]), UUID())
+        let (store, book) = (makeStore(macs: [mini, studio]), UUID())
         use("/work/old", of: "Team/ohm-browser", for: store)
         use("/work/new", of: "team/Ohm-Browser", for: store)
         use("/Users/them/app", of: "Team/ohm-browser", on: mini, for: store)
@@ -128,10 +128,17 @@ final class AskFolderSuggestionTests: XCTestCase {
         let there = AskFolder(hostID: mini, path: "/Users/them/app")
         XCTAssertEqual(store.suggestedFolder(for: space, page: pull, on: mini)?.folder, there)
 
-        // For a chat on a third Mac the one used last goes first, unless it has no room.
-        XCTAssertEqual(store.suggestedFolder(for: space, page: pull, on: book)?.folder, there)
-        store.macModels[mini]?.hostLoad = DeviceHostLoad(loadRatio: 1)
-        XCTAssertEqual(store.suggestedFolder(for: space, page: pull, on: book)?.folder, AskFolder(path: "/work/new"))
+        // For a chat on a Mac with none, the one with the least to do goes first, and then the one used last.
+        use("/Users/it/app", of: "Team/ohm-browser", on: studio, for: store)
+        let last = AskFolder(hostID: studio, path: "/Users/it/app")
+        for (here, its, others, best) in [
+            (0.9, 0.1, 0.8, there), (0.9, 0.5, 0.5, last), (0.1, 0.8, 0.9, AskFolder(path: "/work/new")),
+        ] {
+            store.localHostLoadProvider = { DeviceHostLoad(loadRatio: here) }
+            store.macModels[mini]?.hostLoad = DeviceHostLoad(loadRatio: its)
+            store.macModels[studio]?.hostLoad = DeviceHostLoad(loadRatio: others)
+            XCTAssertEqual(store.suggestedFolder(for: space, page: pull, on: book)?.folder, best)
+        }
     }
 
     // MARK: - Actions - Limits
@@ -166,6 +173,30 @@ final class AskFolderSuggestionTests: XCTestCase {
             XCTAssertNotNil(store.suggestedFolder(for: space, page: pull))
             XCTAssertNil(store.suggestedFolder(for: hidden, page: pull), "Nor is one named there.")
         }
+    }
+
+    /// What happened out of sight changes neither which checkout is offered nor which Mac runs the next chat.
+    func testOnlyChatsInSightSayWhereTheNextOneGoes() throws {
+        for isPrivate in [true, false] {
+            let store = makeStore(macs: [mini, studio])
+            store.isPrivateSpace = { [hidden] in isPrivate && $0 == hidden }
+            store.isSpaceLocked = { [hidden] in !isPrivate && $0 == hidden }
+            use("/one", of: "Team/ohm-browser", for: store)
+            use("/two", of: "Team/ohm-browser", for: store)
+            for (mac, other) in [(mini, studio), (studio, mini)] {
+                use("/there", of: "Team/garden", on: mac, for: store)
+                use("/one", of: "Team/ohm-browser", in: hidden, for: store)
+                use("/there", of: "Team/garden", on: other, in: hidden, for: store)
+                XCTAssertEqual(store.suggestedFolder(for: space, page: pull)?.folder.path, "/two")
+                XCTAssertEqual(store.macForNewChat(in: space)?.id, mac)
+            }
+        }
+        let store = makeStore(macs: [mini])
+        let archived = use("/there", of: "Team/ohm-browser", on: mini, for: store)
+        store.macModels[mini]?.folders = ["/there": .now]
+        XCTAssertNotNil(store.suggestedFolder(for: space, page: pull))
+        store.threads[try XCTUnwrap(store.threads.firstIndex { $0.id == archived })].isArchived = true
+        XCTAssertNil(store.suggestedFolder(for: space, page: pull))
     }
 
     func testAFolderTakenOffTheListOrOutOfReachIsNotOffered() async {
@@ -206,6 +237,36 @@ final class AskFolderSuggestionTests: XCTestCase {
         XCTAssertEqual(store.thread(chat)?.workspacePath, "/work/garden")
     }
 
+    /// The mark beside an offered folder is what agents could do there, so taking it never comes as a surprise.
+    func testAnOfferedFolderTellsWhatItsOwnMacLetsAgentsDo() {
+        let store = makeStore(macs: [mini])
+        let before = store.trust
+        defer { store.trust = before }
+        store.trust.dial = .look
+        let there = AskFolder(hostID: mini, path: "/Users/them/app")
+        XCTAssertNil(store.shownDial(in: there), "This Mac's own setting says nothing of another.")
+        store.macModels[mini, default: .init()].snapshot = RemoteProviderSettingsSnapshot()
+            .with(AskPermissions(dial: .handsFree, editsFiles: true))
+        XCTAssertEqual(store.shownDial(in: there), .handsFree)
+        XCTAssertEqual(store.shownDial(in: AskFolder(path: "/work/app")), .look)
+        var settings = ChatFolderSettings()
+        settings.dial = .ask
+        store.macModels[mini]?.entries = [ChatFolder(path: "/Users/them/app", settings: settings)]
+        XCTAssertEqual(store.shownDial(in: there), .ask)
+    }
+
+    /// A folder picked by another way to it, such as a link, shows the permissions agents have there from the start.
+    func testAFolderPickedThroughALinkShowsItsOwnPermissions() throws {
+        let store = makeStore()
+        let (real, link) = (dir.appending(path: "app").resolvingSymlinksInPath(), dir.appending(path: "link"))
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        store.folders[real.path] = ChatFolder(path: real.path)
+        store.folders[real.path]?.settings.dial = .handsFree
+        store.setFolder(AskFolder(path: link.path), for: space)
+        XCTAssertEqual(store.shownDial(of: store.unsavedChat(in: space)), .handsFree)
+    }
+
     func testAChosenModelStaysWhereTheFoldersMacHasIt() {
         let store = makeStore(macs: [mini])
         let models = ["opus", "sonnet"].map { RemoteProviderModel(id: $0, title: $0) }
@@ -220,6 +281,25 @@ final class AskFolderSuggestionTests: XCTestCase {
             store.setModel(providerID: "claude", modelID: model, effortID: nil, for: space)
             store.setFolder(AskFolder(hostID: mini, path: "/Users/them/app"), for: space)
             XCTAssertEqual(store.composers[space]?.destination.modelID, kept)
+        }
+
+        // A saved chat nothing was said in goes by the same rule, and by the folder's own model where nobody chose.
+        var settings = ChatFolderSettings()
+        (settings.providerID, settings.modelID) = ("claude", "opus")
+        store.macModels[mini]?.entries = [ChatFolder(path: "/Users/them/app", settings: settings)]
+        for savesFirst in [true, false] {
+            for (model, kept) in [("sonnet", "sonnet"), ("elsewhere", "opus"), (nil, "opus")] {
+                store.composers[space] = nil
+                func choose(for id: UUID) {
+                    if let model { store.setModel(providerID: "claude", modelID: model, effortID: nil, for: id) }
+                }
+                if !savesFirst { choose(for: space) }
+                let blank = store.startThread(in: space).id
+                if savesFirst { choose(for: blank) }
+                store.setFolder(AskFolder(hostID: mini, path: "/Users/them/app"), for: blank)
+                XCTAssertEqual(store.thread(blank)?.modelID, kept)
+                XCTAssertEqual(store.thread(blank)?.workspacePath, "/Users/them/app")
+            }
         }
     }
 }

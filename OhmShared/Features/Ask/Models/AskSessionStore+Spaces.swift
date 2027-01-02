@@ -42,6 +42,9 @@ extension AskSessionStore {
         threads.filter { !$0.isArchived && !$0.isEphemeralOffload && isVisible($0) }
     }
 
+    /// The chats that may say where the next one goes: the ones in sight, and none of a private Space.
+    var routingThreads: [BrowserAskThread] { visibleThreads.filter { !touchesPrivateSpace($0) } }
+
     /// The chats of Space `spaceID` that anything was said in, most recent first.
     func chats(in spaceID: UUID) -> [BrowserAskThread] {
         visibleThreads.filter { $0.isListedChat && $0.hasTurns && self.spaceID(of: $0) == spaceID }

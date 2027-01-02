@@ -143,8 +143,7 @@ struct VersoTargetChip: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: isOffline ? "wifi.slash" : mac?.symbol ?? localSymbol).imageScale(.small)
-                    Text(verbatim: name).lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: 200).fixedSize(horizontal: true, vertical: false)
+                    Text(verbatim: name).lineLimit(1)
                     if let dial { OrbitAskDialMark(dial: dial).foregroundStyle(.secondary) }
                     Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                 }

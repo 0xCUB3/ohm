@@ -20,7 +20,7 @@ struct AskFolderSuggestion: Equatable {
         /// The same for every checkout of one repository.
         let repository: String
         /// The lowest goes first among checkouts of one repository.
-        let rank: (isElsewhere: Int, isOverloaded: Int, age: Int)
+        let rank: (isElsewhere: Int, load: Double, age: Int)
     }
 
     /// Why a folder is suggested.
@@ -141,23 +141,17 @@ extension AskSessionStore {
         return chat.workspacePath == nil && !clearedWorkspaces.contains(chat.id)
     }
 
-    /// The folders of chats that may show, on the Macs there are now. What a linked Mac said of its folders doesn't say
-    /// whose Space they are of, so each needs a chat here that may show.
+    /// The folders of chats that may say where others go, on the Macs there are now. What a linked Mac said of its folders
+    /// doesn't count, since it doesn't say whose Space they are of.
     private func suggestionCandidates(on hostID: UUID?) -> [AskFolderSuggestion.Candidate] {
         let hosts = Dictionary(
             hosts.filter { $0.isReachable && $0.access != .tabsOnly }.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first })
-        let shown = Set(
-            threads.filter { !$0.isDelegatedChild && isVisible($0) && !touchesPrivateSpace($0) }.map {
-                resolved(AskFolder(hostID: $0.hostDeviceID, path: $0.workspacePath))
-            })
-        return recentFolders(on: Set(hosts.keys)).filter(shown.contains).enumerated().map { age, folder in
+        return folders(used: folderUses(by: routingThreads), on: Set(hosts.keys)).enumerated().map { age, folder in
             AskFolderSuggestion.Candidate(
                 folder: folder, name: name(of: folder), webRepository: entry(of: folder).webRepository,
                 repository: repositoryKey(of: folder),
-                rank: (
-                    folder.hostID == hostID ? 0 : 1, hosts[folder.hostID]?.load?.isOverloaded == true ? 1 : 0, age
-                ))
+                rank: (folder.hostID == hostID ? 0 : 1, hosts[folder.hostID]?.routingScore ?? 0, age))
         }
     }
 

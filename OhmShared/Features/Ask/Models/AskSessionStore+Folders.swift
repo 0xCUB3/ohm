@@ -23,16 +23,24 @@ extension AskSessionStore {
     /// Every folder a chat used on `macs`, this one being nil, the one used last first. None is of a locked Space's
     /// chat, or gone from this Mac.
     func recentFolders(on macs: Set<UUID?>) -> [AskFolder] {
-        let own = threads.filter { !$0.isDelegatedChild && isVisible($0) && ($0.hasTurns || $0.remoteSessionID != nil) }
-            .map {
-                (folder: AskFolder(hostID: $0.hostDeviceID, path: $0.workspacePath), usedAt: $0.updatedAt)
-            }
         let told = macModels.flatMap { mac, models in
             (models.folders ?? [:]).map { (folder: AskFolder(hostID: mac, path: $0.key), usedAt: $0.value) }
         }
+        return folders(used: folderUses(by: threads.filter(isVisible)) + told, on: macs)
+    }
+
+    /// The folder of each of `chats` that was sent, and when.
+    func folderUses(by chats: [BrowserAskThread]) -> [(folder: AskFolder, usedAt: Date)] {
+        chats.filter { !$0.isDelegatedChild && ($0.hasTurns || $0.remoteSessionID != nil) }.map {
+            (folder: AskFolder(hostID: $0.hostDeviceID, path: $0.workspacePath), usedAt: $0.updatedAt)
+        }
+    }
+
+    /// Each folder of `uses` on `macs` once, the one used last first, without any that is gone or off the list.
+    func folders(used uses: [(folder: AskFolder, usedAt: Date)], on macs: Set<UUID?>) -> [AskFolder] {
         var seen = Set<AskFolder>()
         var localToCheck: [String] = []
-        let result = (own + told).sorted { $0.usedAt > $1.usedAt }.map { resolved($0.folder) }.filter { folder in
+        let result = uses.sorted { $0.usedAt > $1.usedAt }.map { resolved($0.folder) }.filter { folder in
             guard let path = folder.path, macs.contains(folder.hostID), seen.insert(folder).inserted,
                 entry(of: folder).settings.isRemoved != true
             else { return false }
@@ -95,17 +103,15 @@ extension AskSessionStore {
     /// was said. A running chat stays on its Mac. One nobody wrote in yet takes the agent the folder's chats start with,
     /// unless the person chose a model for it that the folder's Mac has too.
     func setFolder(_ folder: AskFolder, for id: UUID?) {
+        // Another way to a folder there is shows that folder's own permissions at once.
+        _ = resolvedCanonical(folder)
         guard let id, let chat = threadMetadata(id) else {
-            var destination = composers[id]?.destination ?? .init()
-            if newChatHostID(nil, from: composers[id]) != folder.hostID,
-                provider(destination.providerID, for: folder.hostID)?.offers(destination.modelID) != true
-            {
-                destination = .init()
-            }
-            destination.folder = folder
-            composers[id, default: .init()].destination = destination
+            let chosen = chosenModel(for: id, from: newChatHostID(nil, from: composers[id]), to: folder.hostID)
+            composers[id, default: .init()].destination = chosen ?? .init()
+            composers[id]?.destination.folder = folder
             return
         }
+        let chosen = chosenModel(for: id, from: chat.hostDeviceID, to: folder.hostID)
         if chat.hostDeviceID != folder.hostID {
             guard !chat.hasTurns else {
                 guard let mac = macs(toMove: id).first(where: { $0.id == folder.hostID }) else { return }
@@ -115,12 +121,22 @@ extension AskSessionStore {
         }
         guard let chat = threadMetadata(id), chat.hostDeviceID == folder.hostID else { return }
         setWorkspace(folder.path, for: id)
+        guard !chat.hasTurns else { return }
         let settings = entry(of: folder).settings
-        if !chat.hasTurns, let providerID = settings.providerID {
-            update(id, content: false) {
-                ($0.providerID, $0.modelID, $0.effortID) = (providerID, settings.modelID, settings.effortID)
-            }
-        }
+        let (providerID, modelID, effortID) =
+            chosen.map { ($0.providerID, $0.modelID, $0.effortID) }
+            ?? (settings.providerID, settings.modelID, settings.effortID)
+        composers[id]?.destination = chosen ?? .init()
+        guard let providerID else { return }
+        update(id, content: false) { ($0.providerID, $0.modelID, $0.effortID) = (providerID, modelID, effortID) }
+    }
+
+    /// What the person chose to answer composer `id`, where it stays on Mac `from` or Mac `to` has it too.
+    private func chosenModel(for id: UUID?, from: UUID?, to: UUID?) -> AskComposer.Destination? {
+        guard let chosen = composers[id]?.destination, chosen.providerID != nil,
+            from == to || provider(chosen.providerID, for: to)?.offers(chosen.modelID) == true
+        else { return nil }
+        return chosen
     }
 }
 
@@ -195,10 +211,21 @@ extension AskSessionStore {
 
     /// How far agents go in `chat`, saved or not, for showing: as its own Mac last said. Nil until that Mac has.
     func shownDial(of chat: BrowserAskThread) -> TrustDialMode? {
-        let own = entry(of: AskFolder(hostID: chat.hostDeviceID, path: chat.workspacePath)).settings.dial
-        let general =
-            chat.hostDeviceID == nil ? trust.dial : settingsSnapshot(for: chat.hostDeviceID)?.permissions?.dial
+        let (own, general) = shownDials(in: AskFolder(hostID: chat.hostDeviceID, path: chat.workspacePath))
         return (general ?? own).map { chat.dial(own: own, general: $0) }
+    }
+
+    /// The same for a new chat in `folder`.
+    func shownDial(in folder: AskFolder) -> TrustDialMode? {
+        let (own, general) = shownDials(in: folder)
+        return own ?? general
+    }
+
+    private func shownDials(in folder: AskFolder) -> (own: TrustDialMode?, general: TrustDialMode?) {
+        (
+            entry(of: folder).settings.dial,
+            folder.hostID == nil ? trust.dial : settingsSnapshot(for: folder.hostID)?.permissions?.dial
+        )
     }
 
     /// Keeps `settings` for this Mac's folder `path`: only what differs from any other folder's.

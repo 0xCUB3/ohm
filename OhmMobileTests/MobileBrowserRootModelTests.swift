@@ -451,6 +451,40 @@ final class MobileBrowserRootModelTests: XCTestCase {
         XCTAssertEqual(model.askMac?.id, second)
     }
 
+    /// A Mac linked meanwhile takes nothing that was written for this device, or for a model of it.
+    func testAMessageBeingWrittenStaysOnThisDevice() async {
+        let space = SpaceState.Seed.mobile(97)
+        let (model, ask, old) = makeLinked(in: space, local: CapturingAskBackend())
+        await ask.refreshProviders()
+        ask.deviceLink.bridge.detach(old)
+        let writes: [() -> Void] = [
+            { model.askDraft = "Fix the build" },
+            { model.chooseModel(providerID: "test", modelID: "default", effortID: nil) },
+        ]
+        for write in writes {
+            ask.composers[space.id] = nil
+            model.compose(to: nil)
+            write()
+            let mac = link(to: ask)
+            XCTAssertNil(model.askMac)
+            XCTAssertNil(model.askFolder.hostID)
+            XCTAssertTrue(model.askTargetIsReachable)
+            ask.composers[space.id] = nil
+            XCTAssertEqual(model.askMac?.id, mac, "Nothing holds the next one.")
+            ask.deviceLink.bridge.detach(mac)
+        }
+    }
+
+    func testWordsNothingCouldAnswerGoToTheFirstMacLinked() {
+        let space = SpaceState.Seed.mobile(98)
+        let (model, ask, old) = makeLinked(in: space)
+        ask.deviceLink.bridge.detach(old)
+        model.compose(to: nil)
+        model.askDraft = "Fix the build"
+        let mac = link(to: ask)
+        XCTAssertEqual(model.askMac?.id, mac)
+    }
+
     func testAScratchPadGoesOnlyWhereItWasDrawn() throws {
         let (home, away) = (SpaceState.Seed.mobile(92), SpaceState.Seed.mobile(93))
         let (model, ask, mac) = makeLinked(in: home, others: [away])
