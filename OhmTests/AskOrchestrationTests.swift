@@ -432,6 +432,106 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertNil(store.orchestration.runs[eligibleRun.id])
     }
 
+    func testExecPreflightLoadsLocalCatalogUsesRunSelectionAndTrustCeilingAndExposesEffortAndProgress() async throws {
+        let backend = makeBackend(defaultProviderID: "codex")
+        let store = makeStore(local: backend)
+        store.trust.dial = .handsFree
+        let visibleFolder = dir.appending(path: "preflight-visible", directoryHint: .isDirectory)
+        let hiddenFolder = dir.appending(path: ".t3/preflight-hidden", directoryHint: .isDirectory)
+        for place in [visibleFolder, hiddenFolder] {
+            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        }
+
+        // Cold store: providers have never been scanned yet. Preflight must load them read-only without creating a chat
+        // or prompting for folder permission, and report the run's explicit selection and trust ceiling.
+        XCTAssertFalse(store.hasFoundProviders)
+        XCTAssertTrue(store.providers.isEmpty)
+        var promptCount = 0
+        let coldRun = MCPAgentRun(
+            title: "Cold preflight", providerID: "codex", effortID: "medium",
+            request: HarnessRequest(
+                prompt: "Cold", model: "gpt-6.3-astra", workingDirectory: visibleFolder,
+                policyContext: AgentPolicyContext(trustDialMode: .ask), permissionMode: .guardMode))
+        let coldHost = store.orchestrationHost(for: coldRun, in: UUID()) { _ in
+            promptCount += 1
+            return true
+        }
+        let coldCaps = try await coldHost.capabilities(search: nil)
+        XCTAssertEqual(promptCount, 0)
+        XCTAssertNil(store.thread(coldRun.id), "Capabilities preflight must stay read-only.")
+        XCTAssertEqual(coldCaps.macs.first(where: \.isLocal)?.providers.count, 2)
+        XCTAssertEqual(coldCaps.currentProvider, "codex")
+        XCTAssertEqual(coldCaps.currentModel, "gpt-6.3-astra")
+        XCTAssertEqual(coldCaps.currentEffort, "medium")
+        XCTAssertEqual(coldCaps.trustDial, TrustDialMode.ask.rawValue)
+        XCTAssertNil(coldCaps.delegationBlockedReason)
+
+        // Warm store with explicit --effort low --permission ask in both visible and hidden folders.
+        let warmRun = MCPAgentRun(
+            title: "Warm preflight", providerID: "codex", effortID: "low",
+            request: HarnessRequest(
+                prompt: "Warm", model: "gpt-6.3-astra", workingDirectory: visibleFolder,
+                policyContext: AgentPolicyContext(trustDialMode: .ask), permissionMode: .guardMode))
+        let warmHost = store.orchestrationHost(for: warmRun, in: UUID()) { _ in true }
+        let warmCaps = try await warmHost.capabilities(search: nil)
+        XCTAssertEqual(warmCaps.currentProvider, "codex")
+        XCTAssertEqual(warmCaps.currentModel, "gpt-6.3-astra")
+        XCTAssertEqual(warmCaps.currentEffort, "low")
+        XCTAssertEqual(warmCaps.trustDial, TrustDialMode.ask.rawValue)
+
+        let hiddenRun = MCPAgentRun(
+            title: "Hidden preflight", providerID: "codex", effortID: "low",
+            request: HarnessRequest(
+                prompt: "Hidden", model: "gpt-6.3-astra", workingDirectory: hiddenFolder,
+                policyContext: AgentPolicyContext(trustDialMode: .ask), permissionMode: .guardMode))
+        let hiddenCaps = try await store.orchestrationHost(for: hiddenRun, in: UUID()) { _ in true }.capabilities(
+            search: nil)
+        XCTAssertEqual(hiddenCaps.currentEffort, "low")
+        XCTAssertEqual(hiddenCaps.trustDial, TrustDialMode.ask.rawValue)
+        XCTAssertTrue(hiddenCaps.delegationBlockedReason?.contains(".t3") == true)
+
+        // Delegated child applies explicit effort, exposes it in task_status, supports bounded timeoutMs=0 polling,
+        // and reports advancing live progress instead of identical static text.
+        let dispatcher = AgentToolDispatcher()
+        await dispatcher.setOrchestrationHost(warmHost)
+        let dispatched = try await warmHost.delegateTask(
+            AgentDelegateTaskRequest(
+                task: "Inspect bug",
+                target: AgentOrchestrationTarget(provider: "claude", model: "claude-sonnet", effort: "low"),
+                title: "Candidate", callerTrustDial: .ask))
+        XCTAssertEqual(dispatched.effort, "low")
+        let childID = try XCTUnwrap(UUID(uuidString: dispatched.childThreadId))
+        let taskID = try XCTUnwrap(UUID(uuidString: dispatched.taskId))
+        await backend.waitForRun(threadID: childID)
+        XCTAssertEqual(backend.lastRequest(for: childID)?.effortID, "low")
+
+        backend.emit(.reasoningDelta("Checking parser splits"), threadID: childID)
+        try await waitUntil("reasoning recorded") {
+            store.thread(childID)?.turns.last?.reasoning.contains("Checking") == true
+        }
+        let firstPoll = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "task_status",
+                argumentsJSON: OhmJSON.string(["taskId": taskID.uuidString, "timeoutMs": 0])),
+            context: AgentPolicyContext(trustDialMode: .ask))
+        XCTAssertFalse(firstPoll.isError)
+        let firstStatus = try JSONDecoder().decode(
+            AgentDelegatedTaskStatus.self, from: Data(firstPoll.contentJSON.utf8))
+        XCTAssertEqual(firstStatus.effort, "low")
+        XCTAssertEqual(firstStatus.workState, DelegatedTaskProgress.working.rawValue)
+        XCTAssertTrue(firstStatus.summary?.contains("22 reasoning chars") == true, "\(firstStatus.summary ?? "")")
+
+        backend.emit(.reasoningDelta(" and trailing expressions."), threadID: childID)
+        try await waitUntil("more reasoning recorded") {
+            (store.thread(childID)?.turns.last?.reasoning.count ?? 0) > 22
+        }
+        let secondStatus = try await warmHost.taskStatus(taskID: taskID, timeoutMs: 0)
+        XCTAssertNotEqual(firstStatus.summary, secondStatus.summary)
+        XCTAssertTrue(secondStatus.summary?.contains("48 reasoning chars") == true, "\(secondStatus.summary ?? "")")
+
+        _ = try await warmHost.taskStatus(taskID: warmRun.id)
+    }
+
     /// A task that is done is over, however long its run goes on. What the person then asks its chat is their own.
     func testAMessageToAFinishedTaskIsNoPartOfItsRun() async throws {
         let backend = makeBackend(defaultProviderID: "codex")

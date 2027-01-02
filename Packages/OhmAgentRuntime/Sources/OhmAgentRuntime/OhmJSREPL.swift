@@ -1362,14 +1362,26 @@ public final class OhmJSREPL: @unchecked Sendable {
         guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "undefined" }
         let script = REPLScript(raw)
         let bodyIsValid = hasValidSyntax(script.body, in: ctx)
-        if bodyIsValid && !script.hasTopLevelAwait { return script.body }
+        if bodyIsValid && (!script.hasTopLevelAwait || hasBoundAwait(in: ctx)) { return script.body }
 
         for candidate in script.returningExpressions {
-            let wrapped = "(async () => {\n\(candidate)\n})()"
-            if hasValidSyntax(wrapped, in: ctx) { return wrapped }
+            let wrapped = "(async () => {\n\(candidate.wrapped)\n})()"
+            guard hasValidSyntax(wrapped, in: ctx) else { continue }
+            if candidate.head.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || hasValidSyntax("(async () => {\n\(candidate.head)\n})()", in: ctx)
+            {
+                return wrapped
+            }
         }
         let wrapped = "(async () => {\n\(script.body)\n})()"
         return hasValidSyntax(wrapped, in: ctx) || !bodyIsValid ? wrapped : script.body
+    }
+
+    private static func hasBoundAwait(in ctx: JSContext) -> Bool {
+        guard let global = ctx.globalObject, global.hasProperty("await"),
+            let value = global.objectForKeyedSubscript("await")
+        else { return false }
+        return !value.isUndefined
     }
 
     private static func hasValidSyntax(_ source: String, in ctx: JSContext) -> Bool {

@@ -235,6 +235,7 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
     public let title: String?
     public let provider: String?
     public let model: String?
+    public let effort: String?
     public let mac: String?
     public let workState: String
     public let status: String
@@ -253,6 +254,7 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
         title: String? = nil,
         provider: String?,
         model: String?,
+        effort: String? = nil,
         mac: String? = nil,
         workState: String,
         status: String,
@@ -265,6 +267,7 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
         self.title = title
         self.provider = provider
         self.model = model
+        self.effort = effort
         self.mac = mac
         self.workState = workState
         self.status = status
@@ -492,6 +495,7 @@ public protocol AgentOrchestrationHost: Sendable {
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities
     func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus
+    func taskStatus(taskID: UUID, timeoutMs: Int?) async throws -> AgentDelegatedTaskStatus
     func listTasks() async throws -> [AgentDelegatedTaskStatus]
     func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult
     func threadList(_ request: AgentThreadListRequest) async throws -> AgentThreadListResult
@@ -502,6 +506,9 @@ public protocol AgentOrchestrationHost: Sendable {
 
 extension AgentOrchestrationHost {
     public var canDelegate: Bool { false }
+    public func taskStatus(taskID: UUID, timeoutMs _: Int?) async throws -> AgentDelegatedTaskStatus {
+        try await taskStatus(taskID: taskID)
+    }
     public func listTasks() async throws -> [AgentDelegatedTaskStatus] { [] }
 }
 

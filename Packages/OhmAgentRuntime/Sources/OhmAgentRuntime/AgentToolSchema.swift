@@ -802,7 +802,7 @@ public enum AgentToolCatalog {
                     "title": s, "role": s, "isolation": iso,
                     "mode": en(["async", "wait"]), "timeoutMs": int(min: 1_000, max: 45_000),
                 ]),
-            ro("task_status", ["taskId": s]),
+            ro("task_status", ["taskId": s, "timeoutMs": int(min: 0, max: AgentDelegationLimits.maxWaitMilliseconds)]),
             schema("task_cancel", ["taskId": s], required: ["taskId"], destructive: true),
             schema(
                 "thread",
@@ -1722,7 +1722,9 @@ public actor AgentToolDispatcher {
         case "task_status":
             let host = try requireOrchestrationHost(context: context)
             if Self.optionalNonEmpty(Self.str("taskId", args)) != nil {
-                return try encodeCodable(try await host.taskStatus(taskID: try Self.uuid("taskId", args)))
+                return try encodeCodable(
+                    try await host.taskStatus(
+                        taskID: try Self.uuid("taskId", args), timeoutMs: Self.int("timeoutMs", args)))
             }
             return try encodeCodable(AgentDelegatedTaskList(tasks: try await host.listTasks()))
         case "task_cancel":

@@ -61,6 +61,10 @@ extension AskSessionStore {
         }
         orchestration.runs[run.id] = grant
         guard threadMetadata(run.id) == nil else { return }
+        threads.insert(Self.runChat(for: run, folder: folder, in: spaceID), at: 0)
+    }
+
+    private static func runChat(for run: MCPAgentRun, folder: String?, in spaceID: UUID?) -> BrowserAskThread {
         var chat = BrowserAskThread(
             id: run.id, title: run.title, workspacePath: folder, providerID: run.providerID, modelID: run.modelID,
             effortID: run.effortID,
@@ -71,7 +75,7 @@ extension AskSessionStore {
             ], spaceID: spaceID)
         chat.delegatedTrustCeiling = run.trustDialMode
         chat.isFolderAgents = true
-        threads.insert(chat, at: 0)
+        return chat
     }
 
     /// Ends what is left of run `id`: the tasks nobody waits for any more, and all it was allowed. None of its agents
@@ -96,6 +100,7 @@ extension AskSessionStore {
         let entry = AgentDelegatedTaskStatus(
             taskId: "", childThreadId: "", title: Self.nonEmpty(request.title),
             provider: Self.nonEmpty(request.target?.provider), model: Self.nonEmpty(request.target?.model),
+            effort: Self.nonEmpty(request.target?.effort),
             mac: Self.nonEmpty(request.target?.mac), workState: DelegatedTaskProgress.resultAvailable.rawValue,
             status: "failed", summary: (error as? LocalizedError)?.errorDescription ?? String(describing: error),
             usage: .zero)
@@ -129,13 +134,17 @@ extension AskSessionStore {
     // MARK: - Actions - Capabilities
 
     func orchestratorCapabilities(
-        for parentThreadID: UUID, search: String?, delegationBlockedReason: String? = nil
+        for parentThreadID: UUID, search: String?, run: MCPAgentRun? = nil
     ) -> AgentOrchestratorCapabilities {
-        let parent = thread(parentThreadID)
-        let selection = parent.map(self.selection(of:)) ?? defaultSelection(for: parent?.hostDeviceID)
+        let runFolder = run?.folder.flatMap { OhmWorkspaceService.validatedWorkspaceDirectory($0) }
+            .map(AgentWorktreeManager.canonicalPath)
+        let parent = thread(parentThreadID) ?? run.map { Self.runChat(for: $0, folder: runFolder, in: nil) }
+        let selection =
+            parent.map { resolvedSelection(of: $0, allowsProviderFallback: run == nil) }
+            ?? defaultSelection(for: parent?.hostDeviceID)
         let needle = search?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let blockedReason: String? =
-            delegationBlockedReason
+            run?.folder.flatMap { OhmWorkspaceService.workspaceIneligibilityReason(for: $0) }
             ?? (parent.flatMap {
                 $0.delegatedDepth >= AgentDelegationLimits.maxDepth
                     ? AgentDelegationError.depthExceeded(maxDepth: AgentDelegationLimits.maxDepth).errorDescription
@@ -177,7 +186,7 @@ extension AskSessionStore {
         }
         return .init(
             currentProvider: selection.providerID, currentModel: selection.modelID, currentEffort: selection.effortID,
-            trustDial: dial(of: parentThreadID).rawValue, delegationDepth: parent?.delegatedDepth ?? 0,
+            trustDial: (parent.map(dial(of:)) ?? trust.dial).rawValue, delegationDepth: parent?.delegatedDepth ?? 0,
             maxDelegationDepth: AgentDelegationLimits.maxDepth, macs: macs, delegationBlockedReason: blockedReason)
     }
 
@@ -568,7 +577,8 @@ extension AskSessionStore {
         threads.insert(child, at: 0)
         var task = DelegatedTask(
             id: taskID, childThreadID: child.id, parentTurnID: parentTurnID, title: title, providerID: sel.providerID,
-            modelID: sel.modelID, hostDeviceID: host.id, macName: host.isLocal ? nil : host.name,
+            modelID: sel.modelID, effortID: sel.effortID, hostDeviceID: host.id,
+            macName: host.isLocal ? nil : host.name,
             worktreePath: worktree?.path)
         if let gitRecord {
             task.baseCommit = gitRecord.baseCommit
@@ -635,8 +645,10 @@ extension AskSessionStore {
             }
         var answer = AgentDelegatedTaskStatus(
             taskId: taskID.uuidString, childThreadId: task.childThreadID.uuidString, title: task.title,
-            provider: task.providerID, model: task.modelID, mac: task.macName, workState: progress.rawValue,
-            status: status ?? "failed", summary: summary, worktreePath: task.worktreePath)
+            provider: task.providerID, model: task.modelID,
+            effort: threadMetadata(task.childThreadID)?.effortID ?? task.effortID, mac: task.macName,
+            workState: progress.rawValue, status: status ?? "failed", summary: summary,
+            worktreePath: task.worktreePath)
         answer.usage = usage(of: task)
         return answer
     }
@@ -1119,14 +1131,15 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost {
     }
 
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
-        let blockedReason = run?.folder.flatMap { OhmWorkspaceService.workspaceIneligibilityReason(for: $0) }
-        return try activeStore.orchestratorCapabilities(
-            for: parentThreadID, search: search, delegationBlockedReason: blockedReason)
+        let store = try activeStore
+        await store.ensureLocalProvidersLoaded()
+        return store.orchestratorCapabilities(for: parentThreadID, search: search, run: run)
     }
 
     func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
         let store = try activeStore
         do {
+            await store.ensureLocalProvidersLoaded()
             try await prepareChat()
             return try await store.delegateTask(
                 request, from: parentThreadID, turn: parentTurnID, wakesParent: startChat == nil)
@@ -1139,10 +1152,15 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost {
     }
 
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
+        try await taskStatus(taskID: taskID, timeoutMs: nil)
+    }
+
+    func taskStatus(taskID: UUID, timeoutMs: Int?) async throws -> AgentDelegatedTaskStatus {
         let store = try activeStore
-        if startChat != nil {
-            if taskID == parentThreadID { return try await store.finishedRun(taskID) }
-            await store.waitForDelegatedTask(taskID)
+        if startChat != nil, taskID == parentThreadID { return try await store.finishedRun(taskID) }
+        let waitMs = timeoutMs ?? (startChat != nil ? AgentDelegationLimits.defaultWaitMilliseconds : 0)
+        if waitMs > 0 {
+            await store.waitForDelegatedTask(taskID, timeoutMs: min(waitMs, AgentDelegationLimits.maxWaitMilliseconds))
         }
         return try store.delegatedTaskStatus(taskID: taskID, readBy: parentThreadID)
     }
