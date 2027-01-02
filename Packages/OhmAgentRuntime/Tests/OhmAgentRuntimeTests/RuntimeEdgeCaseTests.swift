@@ -719,6 +719,48 @@ struct OhmJSREPLTopLevelAwaitTests {
         #expect(try await boundREPL.evaluate("await(1)").valueJSON == "2")
         let slept = try await boundREPL.evaluate("await sleep(1)")
         #expect(slept.valueJSON.contains("sleptMs"))
+
+        // 1. Unclosed block comments must raise SyntaxError without executing or mutating state.
+        let syntaxCtx = JSContext()!
+        syntaxCtx.evaluateScript("globalThis.marker = 0")
+        let badScript = OhmJSREPL.prepareScript("globalThis.marker = 1; await 1; 42 /*", in: syntaxCtx)
+        syntaxCtx.exception = nil
+        _ = syntaxCtx.evaluateScript(badScript)
+        #expect(syntaxCtx.exception != nil)
+        #expect(syntaxCtx.objectForKeyedSubscript("marker")?.toInt32() == 0)
+
+        let simpleBad = OhmJSREPL.prepareScript("await 1; 42 /*", in: syntaxCtx)
+        syntaxCtx.exception = nil
+        _ = syntaxCtx.evaluateScript(simpleBad)
+        #expect(syntaxCtx.exception != nil)
+
+        // 2. Preparing `await(41)` must not invoke an `await` getter on globalThis; evaluating invokes it once.
+        let getterCtx = JSContext()!
+        getterCtx.evaluateScript(
+            "globalThis.hits = 0; Object.defineProperty(globalThis, 'await', { get() { ++hits; return x => 1 + x; } });"
+        )
+        let getterPrepared = OhmJSREPL.prepareScript("await(41)", in: getterCtx)
+        #expect(getterCtx.objectForKeyedSubscript("hits")?.toInt32() == 0)
+        #expect(!getterPrepared.hasPrefix("(async () => {"))
+        let getterResult = getterCtx.evaluateScript(getterPrepared)
+        #expect(getterResult?.toInt32() == 42)
+        #expect(getterCtx.objectForKeyedSubscript("hits")?.toInt32() == 1)
+
+        // 3. Uninitialized lexical `let await; await = ...` stays synchronous in the next cell.
+        let lexicalREPL = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
+        _ = try await lexicalREPL.evaluate("let await; await = x => x + 1")
+        #expect(try await lexicalREPL.evaluate("await(42)").valueJSON == "43")
+
+        // 4. U+2028 (Line Separator) and U+2029 (Paragraph Separator) terminate `//` line comments.
+        #expect(try await repl.evaluate("await 1; 2 // hi\u{2028}3").valueJSON == "3")
+        #expect(try await repl.evaluate("await 1; 2 // hi\u{2029}3").valueJSON == "3")
+
+        // 5. `typeof await + 1` binds `typeof await` first and stays synchronous, while `typeof await(x)` stays async.
+        let typeofCtx = JSContext()!
+        let typeofPrepared = OhmJSREPL.prepareScript("typeof await + 1", in: typeofCtx)
+        #expect(!typeofPrepared.hasPrefix("(async () => {"))
+        #expect(try await repl.evaluate("typeof await + 1").valueJSON == #""undefined1""#)
+        #expect(try await repl.evaluate("typeof await (async () => 1)()").valueJSON == #""number""#)
     }
 }
 

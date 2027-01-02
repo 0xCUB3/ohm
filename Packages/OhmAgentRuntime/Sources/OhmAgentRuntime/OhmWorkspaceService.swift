@@ -829,8 +829,8 @@ public actor OhmWorkspaceService {
         return nil
     }
 
-    private static func inspectWorkspace(
-        _ raw: String, homeDirectory: URL
+    public static func inspectWorkspace(
+        _ raw: String, homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> (canonical: String?, reason: String?) {
         guard !raw.contains("\0") else {
             return (nil, "Subagents can't work in \(raw) because the path is invalid. Do the work yourself.")
@@ -841,8 +841,12 @@ public actor OhmWorkspaceService {
                 nil, "Subagents can't work in \(raw) because it is not an absolute folder path. Do the work yourself."
             )
         }
-        let canonical = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
-        let home = URL(fileURLWithPath: homeDirectory.path).resolvingSymlinksInPath().standardizedFileURL.path
+        let canonical =
+            Self.canonicalPath(expanded)
+            ?? URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
+        let home =
+            Self.canonicalPath(homeDirectory.path)
+            ?? URL(fileURLWithPath: homeDirectory.path).resolvingSymlinksInPath().standardizedFileURL.path
         if let why = workspaceIneligibility(canonical, home: home) {
             return (
                 nil,
