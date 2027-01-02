@@ -3,9 +3,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Development Updates</title>
-    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.250-build199</link>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.268-build200</link>
     <description>Signed development builds of Ohm for macOS.</description>
     <language>en</language>
+    <item>
+      <title>Ohm 0.11.268 (Build 200)</title>
+      <pubDate>Sat, 02 Jan 2027 02:56:47 +0000</pubDate>
+      <sparkle:version>200</sparkle:version>
+      <sparkle:shortVersionString>0.11.268</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Tabs switch immediately on mouse-down across Compact, Separate, pinned tabs, sidebar rows, favorites, and split panes.</li><li>Safari-style horizontal tab dragging in Separate and Compact lets tabs follow the pointer while neighbors slide aside, with drag-to-pin, drag-to-unpin, and drag-off to a new window.</li><li>The Agents sidebar opens and closes smoothly while horizontal tabs glide alongside it, and keeps its width across clicks or drags elsewhere.</li><li>Moving an Agent chat to another Mac is much faster with compressed transfers, instant arrival, live progress, cancellation, and folder choice.</li><li>Chromium pages use less memory by trimming unused features, releasing idle spare renderers sooner, and unloading idle tabs faster.</li><li>In Settings &gt; Agents, choose when Ohm closes agent tabs (Immediately, 5 minutes, 15 minutes, 1 hour, or Never).</li><li>Provider icons in Agent thread lists are monochrome and line up cleanly next to timestamps.</li><li>Hide Picture in Picture without pausing video or switching tabs.</li><li>Cross-origin iframe passkeys now work, WebKit sign-in cookies carry over to Chromium on sites like X, and links opened in new tabs use your default engine.</li><li>Fixed Quick Look responder crashes, Left/Right new tab position labels and persistence, and relative Git worktree history.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/v0.11.268-build200/Ohm-0.11.268-b200-6ecb6bf0-arm64.dmg" sparkle:edSignature="R7dGhtO8JMi38yroUBVQNth08DciQ5ZJ25LfqSCf1M71LsxGwuFPUycZXBNGpAtIeJeJOBYY0wt93HnCOY9pBQ==" length="390347078" type="application/octet-stream"></enclosure>
+    </item>
     <item>
       <title>Ohm 0.11.250 (Build 199)</title>
       <pubDate>Fri, 01 Jan 2027 02:31:57 +0000</pubDate>
@@ -159,6 +168,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: AKt5hv6xoJR3vWQhBkIeSHYr00KKllPNjy20bPc8Y+LpKUlrwnmcFLiPHxPpaF/b6BWGiS2DA8BjHTNmMf+kBg==
-length: 19677
+edSignature: WTRvyAq2UKoIwBRuo9qs6Sn9cRwXVmEPKrQxtZ42DYrAH6wH6Gzf9AFK6iutwYRp3Jg3x6PGhCbp2pzh9WmeCg==
+length: 21696
 -->
