@@ -9672,6 +9672,12 @@ struct SessionUnrecognized: Equatable, Sendable {
     }
 }
 
+struct SetAgentPageResidency: Intent, PageIntent, Equatable, Sendable {
+    let agentID: UUID
+    let token: UUID
+    let held: Bool
+}
+
 struct SetAppPreferenceSwitch: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
     let choice: AppPreferenceSwitch

@@ -851,6 +851,12 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         return !access.isLocked(space)
     }
 
+    /// The last agent stopped watching. Turning off observation also clears the page's local error history.
+    func endAgentObservation(of pageID: UUID) {
+        guard enginePage.id == pageID, devObservedPageID != pageID else { return }
+        enginePage.observeActivity(false)
+    }
+
     /// Keeps the page's console and network activity while it shows a local dev page Ask may look at, and only then.
     /// An agent's own watch goes on wherever the page goes.
     private func observeDevActivity(at url: URL?) {

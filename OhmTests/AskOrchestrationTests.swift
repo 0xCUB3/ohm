@@ -73,6 +73,36 @@ final class AskOrchestrationTests: XCTestCase {
         return store
     }
 
+    func testAReplyRestartsTheIdleTimeAndImmediateCleanupKeepsTheShownTab() async throws {
+        let app = try BrowserMacApplication()
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let backend = makeBackend(defaultProviderID: "codex")
+        let store = makeStore(local: backend)
+        app.agentTabCleanup = AgentTabCleanup(application: app, defaults: defaults)
+        app.agentTabCleanup.follow(store)
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let chat = store.startThread(in: space.id)
+        let page = try XCTUnwrap(URL(string: "about:blank"))
+        store.send("Read both pages", in: chat.id)
+        await backend.waitForRun()
+        let first = try XCTUnwrap(app.browser.openAgentTab(page, for: chat.id, in: space.id))
+        let second = try XCTUnwrap(app.browser.openAgentTab(page, for: chat.id, in: space.id))
+        app.browser.selectTab(first)
+        backend.complete(chat.id)
+        try await waitUntil { store.thread(chat.id)?.isRunning == false }
+
+        store.send("Compare them", in: chat.id)
+        await backend.waitForRun()
+        defaults.set(AgentTabLifetime.immediately.rawValue, forKey: AgentTabLifetime.storageKey)
+        XCTAssertNotNil(space.tabs.model(second), "The previous reply no longer owns the deadline")
+        backend.complete(chat.id)
+        try await waitUntil { space.tabs.model(second) == nil }
+        XCTAssertEqual(app.browser.selectedTabID(in: space.id), first)
+        XCTAssertEqual(space.tabs.model(first)?.agentID, chat.id)
+    }
+
     /// Ohm finds its agents once something asks for them, which after a restart may be the task itself.
     func testAScheduledTaskRunsBeforeAnyoneOpenedAgents() async throws {
         let backend = makeBackend(defaultProviderID: "codex")

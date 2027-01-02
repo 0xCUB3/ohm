@@ -22,6 +22,7 @@ final class BrowserMacApplication {
     let privateTransientBrowsing: BrowserTransientBrowsingCoordinator
     let spaceAccess: BrowserSpaceAccessController
     let passkeyAccess: BrowserPasskeyAccessController
+    lazy var agentTabCleanup = AgentTabCleanup(application: self)
     let vault: OhmAgentVaultController
     let savedSignIns: SavedSignInWatch
     /// Ohm's Ask and Device Link, which hold nothing until first used.
@@ -45,9 +46,7 @@ final class BrowserMacApplication {
                 spaceAccess.onUnlocked = { [weak ask = made.ask] in ask?.spaceUnlocked($0) }
                 made.ask.sites = OrbitAskSites(core: self.browser.core, isLocked: self.spaceAccess.isLocked)
             }
-            made.ask.onThreadOver = { [weak self] threadID in
-                self?.browser.closeAgentTabs(of: threadID, keepingShown: true)
-            }
+            self?.agentTabCleanup.follow(made.ask)
             made.ask.trustDialChanged = { [weak self] in self?.vault.fullAccess.modeChanged(asks: $0) }
             made.ask.memoryPressure = { [weak self] in self?.memoryPressure?.currentMemoryPressure() ?? .normal }
             made.ask.spaceIDForTab = { [weak self] tabID in self?.browser.core.state.spaceID(forTab: tabID) }

@@ -513,7 +513,7 @@ struct SidebarSpaceIndicators: View {
 
 // MARK: - Favorites Tile
 
-private struct OrbitFavoriteTile: View {
+struct OrbitFavoriteTile: View {
     // MARK: - Variables
 
     let height: CGFloat

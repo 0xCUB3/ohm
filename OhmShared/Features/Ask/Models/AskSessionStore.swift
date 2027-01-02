@@ -178,7 +178,6 @@ final class AskSessionStore {
         private static let maxHydratedThreads = 3
     #endif
     private static let deltaBatchInterval: Duration = .milliseconds(90)
-    private static let agentTabLife: Duration = .seconds(15 * 60)
     private static let stepsSaveDelay: Duration = .seconds(1)
     private static let prewarmDebounce: Duration = .milliseconds(150)
     private static let remoteProgressInterval: Duration = .seconds(1)
@@ -210,6 +209,8 @@ final class AskSessionStore {
     @ObservationIgnored var followed: (macs: [UUID], task: Task<Void, Never>)?
     @ObservationIgnored var openLink: ((URL, BrowserAskReadPage?) -> Bool)?
     @ObservationIgnored weak var memoryLearner: OhmLocalMemoryBackend?
+    @ObservationIgnored var onThreadActive: ((UUID) -> Void)?
+    @ObservationIgnored var onThreadIdle: ((UUID) -> Void)?
     @ObservationIgnored var onThreadOver: ((UUID) -> Void)?
 
     @ObservationIgnored private var _threads: [BrowserAskThread] = []
@@ -2085,6 +2086,7 @@ final class AskSessionStore {
             composers[id] = .init(draft: draft(for: id))
             persistDraft(for: id)
         }
+        onThreadActive?(id)
         let replaced = thread.runningTurn
         if let replaced {
             if clearsPendingAttachments && wakeNotification == nil,
@@ -2648,6 +2650,7 @@ final class AskSessionStore {
         pauseQueue(in: id)
         cancelStreamingTurn(turn.id, in: id, flush: true)
         endTurn(turn.id, in: id, as: .stopped, steps: .interrupted)
+        onThreadIdle?(id)
         save()
         let hostDeviceID = turn.host?.isOffloaded == true ? turn.host?.deviceID : thread.hostDeviceID
         let remoteSessionID =
@@ -3670,7 +3673,11 @@ final class AskSessionStore {
                 syncDelegatedTask(of: id)
             }
         }
-        closeTabsWhenIdle(of: id)
+        defer {
+            if let thread = threadMetadata(id), thread.turns.last?.id == turnID, !thread.isRunning {
+                onThreadIdle?(id)
+            }
+        }
         let completedImplicitly = initialTurn.state.isRunning
         let suppressUnread = completedImplicitly && shouldSuppressUnreadOnCompletion(turnID: turnID, in: id)
         if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed) }
@@ -3694,17 +3701,6 @@ final class AskSessionStore {
         let activeReplies = _threads.lazy.filter(\.isRunning).compactMap { $0.turns.last?.reply }.filter { !$0.isEmpty }
         OrbitAskMarkdown.pruneFrozenEntries(keeping: Array(activeReplies))
         evictColdThreadsIfNeeded()
-    }
-
-    private func closeTabsWhenIdle(of id: UUID) {
-        Task { [weak self] in
-            let last = self?.threadMetadata(id)?.turns.last?.id
-            try? await Task.sleep(for: Self.agentTabLife)
-            guard let self, let thread = threadMetadata(id), !thread.isRunning, thread.turns.last?.id == last else {
-                return
-            }
-            onThreadOver?(id)
-        }
     }
 
     private struct UnfinishedStepOutcome {

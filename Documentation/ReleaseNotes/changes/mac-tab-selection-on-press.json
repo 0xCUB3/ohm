@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "mac-tab-selection-on-press",
+      "category": "improved",
+      "message": "Tabs now switch when you press the mouse button (instead of when you release).",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

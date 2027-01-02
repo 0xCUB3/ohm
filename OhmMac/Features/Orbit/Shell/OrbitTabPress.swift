@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Gives a tab of a strip its click and its drag, in place of its button's. The button stays for VoiceOver.
+/// The strip tracks a press even when selection replaces the button with the address field.
 struct OrbitTabPress: ViewModifier {
     // MARK: - Variables
 
@@ -20,13 +20,21 @@ struct OrbitTabPress: ViewModifier {
             }
         }
     }
+
+    // MARK: - Actions - Selection
+
+    /// Leave modified clicks to their usual handlers.
+    static func selectsOnPress(_ event: NSEvent) -> Bool {
+        event.type == .leftMouseDown && event.modifierFlags.isDisjoint(with: [.command, .shift, .option, .control])
+    }
 }
 
-/// Hears the main button go down on the tab it lies over, and leaves every other event to the tab.
-private struct OrbitTabPressArea: NSViewRepresentable {
+/// Tracks a strip press on mouse-down. The sidebar also needs the release unless SwiftUI takes over the drag.
+struct OrbitTabPressArea: NSViewRepresentable {
     // MARK: - Types
 
     final class PressView: NSView {
+        var sidebarRelease: (@MainActor () -> Void)?
         var press: @MainActor (NSEvent) -> Void = { _ in }
 
         /// The toolbar would move the window by it.
@@ -38,23 +46,41 @@ private struct OrbitTabPressArea: NSViewRepresentable {
             guard let event = NSApp.currentEvent, event.type == .leftMouseDown,
                 !event.modifierFlags.contains(.control)
             else { return nil }
+            // Modified sidebar clicks must reach the SwiftUI button underneath.
+            if sidebarRelease != nil, !OrbitTabPress.selectsOnPress(event) { return nil }
             return super.hitTest(point)
         }
 
-        override func mouseDown(with event: NSEvent) { press(event) }
-        /// The drag hears the rest itself, as this view may go before the mouse is up.
-        override func mouseDragged(with event: NSEvent) {}
-        override func mouseUp(with event: NSEvent) {}
+        // Sidebar drags belong to SwiftUI. A gesture competing for the press would prevent them from starting.
+        override func mouseDown(with event: NSEvent) {
+            press(event)
+            if sidebarRelease != nil { super.mouseDown(with: event) }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            if sidebarRelease != nil { super.mouseDragged(with: event) }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let sidebarRelease else { return }
+            sidebarRelease()
+            super.mouseUp(with: event)
+        }
     }
 
     // MARK: - Variables
 
+    var sidebarRelease: (@MainActor () -> Void)?
     let press: @MainActor (NSEvent) -> Void
 
     // MARK: - Actions
 
     func makeNSView(context: Context) -> PressView { PressView() }
-    func updateNSView(_ view: PressView, context: Context) { view.press = press }
+
+    func updateNSView(_ view: PressView, context: Context) {
+        view.sidebarRelease = sidebarRelease
+        view.press = press
+    }
 }
 
 /// Takes a tab that a drag brings over a strip, which makes room for it as it does for its own.

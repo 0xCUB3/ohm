@@ -1,4 +1,6 @@
 import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
 import XCTest
 
 @testable import Ohm
@@ -56,13 +58,16 @@ final class OrbitTabStripDragTests: XCTestCase {
         private(set) var clicks = 0
         /// The open tabs as the strip was last drawn.
         private(set) var order: [UUID] = []
+        private let compact: Bool
         private let width: CGFloat
         private let coordinator: BrowserMacWindowCoordinator?
         private var content: OrbitTabStripModel?
 
         init(
-            on model: BrowserRootModel, width: CGFloat = 600, coordinator: BrowserMacWindowCoordinator? = nil
+            on model: BrowserRootModel, compact: Bool = false, width: CGFloat = 600,
+            coordinator: BrowserMacWindowCoordinator? = nil
         ) throws {
+            self.compact = compact
             self.width = width
             self.coordinator = coordinator
             window = PointedWindow(
@@ -77,14 +82,15 @@ final class OrbitTabStripDragTests: XCTestCase {
         func show(_ model: BrowserRootModel) throws {
             let cache = OrbitTabStripCache()
             let content = try XCTUnwrap(OrbitTabStripModel.make(in: model, ask: nil, cache: cache))
+            let inline = OrbitTopbarView.usesCompactToolbar(in: model, layout: compact ? .compact : .standard)
             self.content = content
             order = content.listing.ids
             drag.show(
                 .init(
                     model: model, windows: nil, coordinator: coordinator, closeHold: OrbitTabCloseHold(),
-                    direction: .leftToRight, content: content,
+                    direction: .leftToRight, content: content, isCompactFallback: compact && !inline,
                     metrics: OrbitTabStripMetrics(
-                        isCompact: false, width: width, center: width / 2, tabWidth: 280, heldCount: nil,
+                        isCompact: inline, width: width, center: width / 2, tabWidth: 280, heldCount: nil,
                         cache: cache),
                     scrollTabs: { _ in }))
         }
@@ -97,11 +103,61 @@ final class OrbitTabStripDragTests: XCTestCase {
 
         func send(_ type: NSEvent.EventType, x: CGFloat) throws { drag.handle(try mouse(type, x: x)) }
 
-        func mouse(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+        func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat = 16, flags: NSEvent.ModifierFlags = []) throws
+            -> NSEvent
+        {
             try XCTUnwrap(
                 NSEvent.mouseEvent(
-                    with: type, location: NSPoint(x: x, y: 16), modifierFlags: [], timestamp: 0,
+                    with: type, location: NSPoint(x: x, y: y), modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0))
+        }
+
+        func host(_ row: some View) {
+            let host = DragHost(rootView: row.frame(width: width, height: 32))
+            window.contentView = host
+            drag.attach(to: host)
+            window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+            window.orderBack(nil)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+
+        func hostSidebarTab(_ tab: TabStateModel, in space: SpaceModel, model: BrowserRootModel) {
+            if tab.placement == .pinned {
+                host(OrbitFavoriteTile(height: 32, tab: tab, space: space, model: model, isActive: false))
+            } else if let group = tab.splitGroupID {
+                host(
+                    OrbitInlineSplitTabRowView(
+                        members: space.tabs.models.filter { $0.splitGroupID == group }, space: space,
+                        model: model, layoutMode: .sidebar, selectedTabID: model.browser.shownTab?.id))
+            } else {
+                host(OrbitTabRowView(tab: tab, space: space, model: model, layoutMode: .sidebar, isActive: false))
+            }
+        }
+
+        func dragAndRelease(at x: CGFloat, y: CGFloat = 16, flags: NSEvent.ModifierFlags = []) throws
+            -> BrowserTabDragItem
+        {
+            window.dragged = nil
+            try deliver(.leftMouseDragged, at: x, y: y, flags: flags)
+            try deliver(.leftMouseUp, at: x, y: y, flags: flags)
+            let writer = try XCTUnwrap(window.dragged?.item as? any NSPasteboardWriting)
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            XCTAssertTrue(board.writeObjects([writer]))
+            let data = try XCTUnwrap(board.data(forType: NSPasteboard.PasteboardType(UTType.json.identifier)))
+            return try JSONDecoder().decode(BrowserTabDragItem.self, from: data)
+        }
+
+        func deliver(_ type: NSEvent.EventType, at x: CGFloat, y: CGFloat = 16, flags: NSEvent.ModifierFlags = [])
+            throws
+        {
+            NSApp.postEvent(try mouse(type, x: x, y: y, flags: flags), atStart: true)
+            let event = try XCTUnwrap(
+                NSApp.nextEvent(
+                    matching: NSEvent.EventTypeMask(rawValue: 1 << type.rawValue),
+                    until: .now + 1, inMode: .default, dequeue: true))
+            NSApp.sendEvent(event)
         }
 
         func key(_ code: UInt16) throws -> NSEvent {
@@ -113,9 +169,47 @@ final class OrbitTabStripDragTests: XCTestCase {
         }
     }
 
+    /// Capture the real pasteboard writer before AppKit starts waiting for a physical mouse-up.
+    private final class DragHost<Content: View>: NSHostingView<Content> {
+        @available(macOS 27, *)
+        override func beginDraggingSession(
+            items: [NSDraggingItem], gesture: NSGestureRecognizer, source: any NSDraggingSource
+        ) -> NSDraggingSession? {
+            (window as? PointedWindow)?.dragged = items.first
+            return nil
+        }
+
+        override func beginDraggingSession(
+            with items: [NSDraggingItem], event: NSEvent, source: any NSDraggingSource
+        ) -> NSDraggingSession {
+            guard let window = window as? PointedWindow else { preconditionFailure("Missing test window") }
+            return window.beginDraggingSession(items: items, event: event, source: source)
+        }
+    }
+
+    /// The event-based AppKit API requires a session even when no drag manager is running.
+    private final class DragSession: NSDraggingSession {
+        @MainActor static let stub = DragSession()
+
+        override var animatesToStartingPositionsOnCancelOrFail: Bool {
+            get { false }
+            set {}
+        }
+    }
+
     private final class PointedWindow: NSWindow {
         var pointer = NSPoint.zero
+        var dragged: NSDraggingItem?
         override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
+
+        override func beginDraggingSession(
+            items: [NSDraggingItem], event: NSEvent, source: any NSDraggingSource
+        ) -> NSDraggingSession {
+            dragged = items.first
+            let session = DragSession.stub
+            source.draggingSession?(session, endedAt: .zero, operation: .move)
+            return session
+        }
     }
 
     // MARK: - Tests - Places
@@ -289,6 +383,237 @@ final class OrbitTabStripDragTests: XCTestCase {
 
     // MARK: - Tests - Input
 
+    func testPressSelectsBeforeTheStripRedrawsAndEscapeKeepsThatSelection() throws {
+        for compact in [false, true] {
+            let model = makeModel([tab("p", .pinned), tab("a"), tab("b")])
+            let hand = try Hand(on: model, compact: compact)
+            defer { hand.drag.finish() }
+            let content = try strip(of: model)
+            let pin = try XCTUnwrap(content.pins.first)
+            let tab = try XCTUnwrap(content.entries.last?.tabs.first)
+            var clicks = 0
+            hand.drag.press(tab, with: try hand.mouse(.leftMouseDown, x: 480)) {
+                clicks += 1
+                OrbitTabActions.select(tab: tab, model: model)
+            }
+            XCTAssertEqual(model.browser.shownTab?.id, tab.id)
+            XCTAssertEqual(model.pages.activeTabID, tab.id)
+            try hand.show(model)
+            try hand.send(.leftMouseDragged, x: 484)
+            XCTAssertTrue(hand.drag.isLifted(tab.id))
+            XCTAssertTrue(hand.drag.handle(try hand.key(53)))
+            try hand.send(.leftMouseUp, x: 484)
+            XCTAssertEqual(try tabs(of: model), ["a", "b"])
+            XCTAssertEqual(model.browser.shownTab?.id, tab.id)
+            XCTAssertEqual(clicks, 1)
+
+            hand.drag.press(pin, with: try hand.mouse(.leftMouseDown, x: 16)) {
+                clicks += 1
+                OrbitTabActions.select(tab: pin, model: model)
+            }
+            XCTAssertEqual(model.browser.shownTab?.id, pin.id)
+            try hand.show(model)
+            try hand.send(.leftMouseUp, x: 16)
+            XCTAssertEqual(clicks, 2)
+            guard compact else { continue }
+
+            hand.drag.press(pin, with: try hand.mouse(.leftMouseDown, x: 16)) { model.chrome.openLocation() }
+            XCTAssertFalse(model.chrome.isCommandPalettePresented)
+            try hand.send(.leftMouseDragged, x: 20)
+            try hand.send(.leftMouseUp, x: 20)
+            XCTAssertFalse(model.chrome.isCommandPalettePresented)
+            hand.drag.press(pin, with: try hand.mouse(.leftMouseDown, x: 16)) { model.chrome.openLocation() }
+            XCTAssertFalse(model.chrome.isCommandPalettePresented)
+            try hand.send(.leftMouseUp, x: 16)
+            XCTAssertTrue(model.chrome.isCommandPalettePresented)
+        }
+    }
+
+    func testCompactKeepsTheStripForADragIntoOrOutOfASplit() throws {
+        let group = UUID()
+        let model = makeModel([tab("single"), tab("left", split: group), tab("right", split: group)])
+        let hand = try Hand(on: model, compact: true)
+        defer { hand.drag.finish() }
+        let space = try XCTUnwrap(model.browser.shownSpace)
+        for (name, x) in [("left", CGFloat(400)), ("single", CGFloat(100))] {
+            let before = try XCTUnwrap(model.browser.shownTab)
+            let target = try XCTUnwrap(space.tabs.models.first { $0.title == name })
+            func press() throws {
+                hand.drag.press(target, with: try hand.mouse(.leftMouseDown, x: x)) {
+                    OrbitTabActions.select(tab: target, model: model)
+                }
+                XCTAssertEqual(model.browser.shownTab?.id, before.id)
+            }
+            try press()
+            try hand.send(.leftMouseDragged, x: x + 4)
+            let lifted = try XCTUnwrap(hand.drag.lift)
+            XCTAssertTrue(lifted.entry.tabs.contains { $0.id == target.id })
+            XCTAssertTrue(hand.drag.handle(try hand.key(53)))
+            try hand.send(.leftMouseUp, x: x + 4)
+            XCTAssertEqual(model.browser.shownTab?.id, before.id)
+            try press()
+            try hand.send(.leftMouseUp, x: x)
+            XCTAssertEqual(model.browser.shownTab?.id, target.id)
+            try hand.show(model)
+        }
+    }
+
+    func testTearingOffATabRestoresThePageItCanJoin() throws {
+        for compact in [false, true] {
+            let model = makeModel([tab("a"), tab("b")])
+            let hand = try Hand(on: model, compact: compact)
+            hand.host(Color.clear)
+            defer { hand.window.close() }
+            let space = try XCTUnwrap(model.browser.shownSpace)
+            let original = try XCTUnwrap(model.browser.shownTab)
+            let dragged = try XCTUnwrap(space.tabs.models.last)
+            hand.drag.press(dragged, with: try hand.mouse(.leftMouseDown, x: 470)) {
+                OrbitTabActions.select(tab: dragged, model: model)
+            }
+            XCTAssertEqual(model.browser.shownTab?.id, dragged.id)
+            try hand.show(model)
+            let item = try hand.dragAndRelease(at: 470, y: -40)
+            XCTAssertEqual(item.tabID, dragged.id)
+            let target = try XCTUnwrap(model.browser.shownTab)
+            XCTAssertEqual(target.id, original.id)
+            XCTAssertEqual(model.pages.activeTabID, original.id)
+            XCTAssertTrue(model.browser.canJoinSplit(item, joining: target.id))
+        }
+    }
+
+    func testSidebarPressSelectsAndSwiftUIStillStartsTheDrag() throws {
+        let group = UUID()
+        for name in ["row", "favorite", "left"] {
+            let model = makeModel([
+                tab("a"), tab("favorite", .pinned), tab("row"), tab("left", split: group), tab("right", split: group),
+            ])
+            let space = try XCTUnwrap(model.browser.shownSpace)
+            let original = try XCTUnwrap(model.browser.shownTab)
+            let dragged = try XCTUnwrap(space.tabs.models.first { $0.title == name })
+            let hand = try Hand(on: model, width: 240)
+            defer { hand.window.close() }
+            hand.hostSidebarTab(dragged, in: space, model: model)
+            try hand.deliver(.leftMouseDown, at: 60)
+            XCTAssertEqual(model.browser.shownTab?.id, dragged.id, name)
+            hand.window.contentView?.layoutSubtreeIfNeeded()
+            let item = try hand.dragAndRelease(at: 95)
+            XCTAssertEqual(item.tabID, dragged.id, name)
+            let target = try XCTUnwrap(model.browser.shownTab)
+            XCTAssertEqual(target.id, original.id, name)
+            XCTAssertEqual(model.pages.activeTabID, original.id, name)
+            if dragged.placement == .current, dragged.splitGroupID == nil {
+                XCTAssertTrue(model.browser.canJoinSplit(item, joining: target.id))
+            }
+        }
+    }
+
+    func testModifiedSidebarClicksSelectRowsAndFavoritesOnRelease() throws {
+        for placement: Ohm.TabPlacement in [.current, .pinned] {
+            let model = makeModel([tab("a"), tab("b", placement)])
+            let space = try XCTUnwrap(model.browser.shownSpace)
+            let original = try XCTUnwrap(model.browser.shownTab)
+            let target = try XCTUnwrap(space.tabs.models.first { $0.title == "b" })
+            let hand = try Hand(on: model, width: 240)
+            defer { hand.window.close() }
+            hand.hostSidebarTab(target, in: space, model: model)
+            for flags: NSEvent.ModifierFlags in [.command, .shift, .option] {
+                OrbitTabActions.select(tab: original, model: model)
+                try hand.deliver(.leftMouseDown, at: 60, flags: flags)
+                XCTAssertEqual(model.browser.shownTab?.id, original.id)
+                try hand.deliver(.leftMouseUp, at: 60, flags: flags)
+                XCTAssertEqual(model.browser.shownTab?.id, target.id, "\(placement), \(flags)")
+                XCTAssertEqual(model.pages.activeTabID, target.id)
+            }
+        }
+    }
+
+    func testModifiedDragDoesNotRestoreThePageFromAnEarlierClick() throws {
+        let model = makeModel([tab("a"), tab("b")])
+        let space = try XCTUnwrap(model.browser.shownSpace)
+        let tab = try XCTUnwrap(space.tabs.models.last)
+        let hand = try Hand(on: model, width: 240)
+        defer { hand.window.close() }
+        hand.hostSidebarTab(tab, in: space, model: model)
+        try hand.deliver(.leftMouseDown, at: 60)
+        try hand.deliver(.leftMouseUp, at: 60)
+        XCTAssertEqual(model.browser.shownTab?.id, tab.id)
+        try hand.deliver(.leftMouseDown, at: 60, flags: .option)
+        let item = try hand.dragAndRelease(at: 95, flags: .option)
+        XCTAssertEqual(item.tabID, tab.id)
+        XCTAssertEqual(model.browser.shownTab?.id, tab.id)
+    }
+
+    func testModifiedClicksAndMenuPressesDoNotSelectOnPress() throws {
+        let model = makeModel([tab("a"), tab("b")])
+        let hand = try Hand(on: model)
+        defer { hand.drag.finish() }
+        let tab = try XCTUnwrap(strip(of: model).entries.last?.tabs.first)
+        for flags: NSEvent.ModifierFlags in [.command, .shift, .option] {
+            var clicked = false
+            hand.drag.press(tab, with: try hand.mouse(.leftMouseDown, x: 480, flags: flags)) { clicked = true }
+            XCTAssertFalse(clicked)
+            try hand.send(.leftMouseUp, x: 480)
+            XCTAssertTrue(clicked)
+        }
+        XCTAssertFalse(OrbitTabPress.selectsOnPress(try hand.mouse(.leftMouseDown, x: 480, flags: .control)))
+        XCTAssertFalse(OrbitTabPress.selectsOnPress(try hand.mouse(.rightMouseDown, x: 480)))
+        XCTAssertFalse(OrbitTabPress.selectsOnPress(try hand.mouse(.otherMouseDown, x: 480)))
+    }
+
+    func testSidebarSelectsOnPressButLeavesTheAccessoryButtonsAlone() throws {
+        final class Player: BrowserMediaSessionCommandEndpoint {
+            var isMuted = false
+
+            func setMediaSessionMuted(_ muted: Bool, documentIdentifier: String) { isMuted = muted }
+        }
+
+        let sessions = BrowserMediaSessionStore()
+        let model = makeModel([tab("a"), tab("b")], mediaSessions: sessions)
+        let space = try XCTUnwrap(model.browser.shownSpace)
+        let tab = try XCTUnwrap(space.tabs.models.last)
+        let hand = try Hand(on: model)
+        let window = hand.window
+        defer { window.close() }
+        let player = Player()
+        let owner = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+        sessions.receive(
+            BrowserMediaSessionPageEvent(
+                documentIdentifier: "music", sequence: 1, location: "https://b.test", isInvalidated: false,
+                hasActiveSession: true, title: nil, artist: nil, album: nil, artworkData: nil,
+                playbackState: .playing, isAudible: true, isMuted: false, availableActions: [.pause]),
+            owner: owner, fallbackTitle: nil, endpoint: player)
+
+        _ = try XCTUnwrap(OrbitTabAudioButton(pages: model.pages, matching: owner))
+        // Both accessories lie over the button that selects the tab.
+        let row = Button {
+            OrbitTabActions.select(tab: tab, model: model)
+        } label: {
+            Color.clear.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(
+            OrbitTabBehavior(tab: tab, space: space, model: model, isSelected: false, isInStrip: false) { audio in
+                HStack {
+                    audio?.frame(width: 32)
+                    Spacer()
+                    BrowserTabCloseButton(tab: tab, space: space, model: model, height: 32)
+                }
+            })
+        hand.host(row)
+        try hand.deliver(.leftMouseDown, at: 16)
+        try hand.deliver(.leftMouseUp, at: 16)
+        XCTAssertTrue(player.isMuted)
+        XCTAssertNotEqual(model.browser.shownTab?.id, tab.id)
+        try hand.deliver(.leftMouseDown, at: 300)
+        XCTAssertEqual(model.browser.shownTab?.id, tab.id)
+        try hand.deliver(.leftMouseUp, at: 300)
+        model.browser.selectTab(try XCTUnwrap(space.tabs.models.first?.id))
+        try hand.deliver(.leftMouseDown, at: 584)
+        XCTAssertNotEqual(model.browser.shownTab?.id, tab.id)
+        try hand.deliver(.leftMouseUp, at: 584)
+        XCTAssertNil(space.shownTab(tab.id))
+    }
+
     func testAPressIsAClickUntilThePointerMovesAndEscapePutsTheTabBack() throws {
         let model = makeModel([tab("a"), tab("b"), tab("c")])
         let hand = try Hand(on: model)
@@ -313,7 +638,7 @@ final class OrbitTabStripDragTests: XCTestCase {
         try hand.send(.leftMouseDragged, x: 320)
         try hand.send(.leftMouseUp, x: 320)
         XCTAssertEqual(try tabs(of: model), ["b", "a", "c"])
-        XCTAssertEqual(hand.clicks, 1, "A drag selects nothing")
+        XCTAssertEqual(hand.clicks, 1, "Dragging the selected tab never clicks it")
     }
 
     /// The strip isn't drawn between any of these, as it isn't for a quick hand.
@@ -411,6 +736,9 @@ final class OrbitTabStripDragTests: XCTestCase {
             XCTAssertEqual(space.sidebar.section(.current).rows.map(\.id), hand.order, reason)
         }
 
+        try hand.press("b", at: 300)
+        XCTAssertFalse(hand.drag.isTracking)
+        XCTAssertEqual(hand.clicks, 0, "A locked Space cannot select a tab on press")
         let again = await model.spaceAccess.unlock(space)
         XCTAssertTrue(again)
         try hand.press("a", at: 100)
@@ -639,7 +967,7 @@ final class OrbitTabStripDragTests: XCTestCase {
 
     private func makeModel(
         _ tabs: [TabState.Seed], folders: [FolderState.Seed] = [], beside others: [TabState.Seed] = [],
-        locks: Bool = false
+        locks: Bool = false, mediaSessions: BrowserMediaSessionStore? = nil
     ) -> BrowserRootModel {
         let space = SpaceState.Seed(
             name: "Work", symbol: "circle", accent: .indigo, folders: folders, tabs: tabs,
@@ -650,7 +978,8 @@ final class OrbitTabStripDragTests: XCTestCase {
         browser.selectSpace(space.id)
         browser.selectTab(tabs.first { $0.placement == .current }?.id ?? tabs[0].id)
         return BrowserRootModel(
-            browser: browser, pages: BrowserPagePool(browser: browser), chrome: BrowserChromeState(),
+            browser: browser, pages: BrowserPagePool(browser: browser, mediaSessionStore: mediaSessions),
+            chrome: BrowserChromeState(),
             spaceAccess: BrowserSpaceAccessController(core: browser.core, authenticator: DeviceOwner()),
             windowState: nil, startupBehavior: .lastActiveTab)
     }

@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "agent-tab-lifetime",
+      "category": "new",
+      "message": "In Settings > Agents, you can now choose when Ohm should close your agent's tabs.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

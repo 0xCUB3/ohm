@@ -60,6 +60,7 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     #region Variables
 
     private readonly Dictionary<Guid, Page> open = [];
+    private readonly Dictionary<Guid, HashSet<Guid>> activeAgents = [];
     private readonly Dictionary<(Guid WorkspaceId, Guid SpaceId), TabMembership> memberships = [];
     private readonly HashSet<(Guid WorkspaceId, Guid SpaceId)> retainedSpaces = [];
     private bool retainedTabsChanged;
@@ -523,6 +524,18 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
 
     #region Actions - Residency
 
+    /// A chat turn or connection keeps all its agent's pages, including popups the agent has
+    /// yet to reach. Commands sharing an owner can overlap and finish in either order.
+    internal void SetAgentPageResidency(Guid agentId, Guid token, bool held, PageTurn turn) {
+        if (held) {
+            if (!activeAgents.TryGetValue(agentId, out var holds)) activeAgents[agentId] = holds = [];
+            holds.Add(token);
+        } else if (activeAgents.TryGetValue(agentId, out var remaining) && remaining.Remove(token) && remaining.Count == 0) {
+            activeAgents.Remove(agentId);
+            KeepWithinLiveBudget(turn);
+        }
+    }
+
     /// Stamps each tab's page with whether a window shows it now, and ends the
     /// Picture in Picture of every page that may not keep one, which `issue`
     /// asks its engine for; see `EndPictureInPicture`.
@@ -571,16 +584,16 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     private bool MayUnload(Page page) =>
         page.Phase == PagePhase.Live && page.Engine.Supports(EngineCapability.PageResidency)
         && Tab(page) is { } tab && EligibleForUnload(page.HasResidencyHolds, page.HiddenSince is null,
-            page.RunsMedia, tab.KeepsPageLoaded, tab.AgentId is not null);
+            page.RunsMedia, tab.KeepsPageLoaded, tab.AgentId is { } owner && activeAgents.ContainsKey(owner));
 
     // gdp: law Held pages stay: held implies !result
     // gdp: law Visible pages stay: visible implies !result
     // gdp: law Media pages stay: media implies !result
     // gdp: law Kept pages stay: kept implies !result
-    // gdp: law Agent pages stay: agentOwned implies !result
-    // gdp: law Unprotected pages qualify: (!held && !visible && !media && !kept && !agentOwned) implies result
-    private static bool EligibleForUnload(bool held, bool visible, bool media, bool kept, bool agentOwned) {
-        return !held && !visible && !media && !kept && !agentOwned;
+    // gdp: law Active agents keep their pages: activeAgent implies !result
+    // gdp: law Unprotected pages qualify: (!held && !visible && !media && !kept && !activeAgent) implies result
+    private static bool EligibleForUnload(bool held, bool visible, bool media, bool kept, bool activeAgent) {
+        return !held && !visible && !media && !kept && !activeAgent;
     }
 
     /// Unloads a tab's page, which closes keeping its state for its tab.

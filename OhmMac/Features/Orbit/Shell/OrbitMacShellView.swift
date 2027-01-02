@@ -1836,10 +1836,12 @@ private struct OrbitSeparateStripHost: View {
                 OrbitToolbarAccentBackground.accent(in: model, enabled: usesToolbar && layout.inline)?.toolbarScheme
                 ?? colorScheme
             VStack(spacing: 0) {
-                OrbitTopbarView(model: model, compact: false, isSliding: detail.stripWidth != nil)
-                    .frame(width: detail.stripWidth)
-                    // It may be wider than its place while Ask leaves, and asks no more room of the window for that.
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                OrbitTopbarView(
+                    model: model, compact: false, isCompactFallback: layout.inline, isSliding: detail.stripWidth != nil
+                )
+                .frame(width: detail.stripWidth)
+                // It may be wider than its place while Ask leaves, and asks no more room of the window for that.
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 Divider()
             }
             .environment(\.colorScheme, scheme)
