@@ -181,10 +181,17 @@ struct OrbitAskWaitingForBackgroundRow: View {
                     .fixedSize()
                 }
                 if waiting.hasDetails {
-                    Button(isExpanded ? "Hide" : "Details", action: toggle)
-                        .buttonStyle(OrbitAskWaitingActionStyle(isPrimary: true))
-                        .accessibilityValue(Text(isExpanded ? "Expanded" : "Collapsed"))
-                        .accessibilityIdentifier("orbit-ask-waiting-details")
+                    #if os(iOS)
+                        let showsDetails = waiting.count > 1 || waiting.onlySubagent == nil
+                    #else
+                        let showsDetails = true
+                    #endif
+                    if showsDetails {
+                        Button(isExpanded ? "Hide" : "Details", action: toggle)
+                            .buttonStyle(OrbitAskWaitingActionStyle())
+                            .accessibilityValue(Text(isExpanded ? "Expanded" : "Collapsed"))
+                            .accessibilityIdentifier("orbit-ask-waiting-details")
+                    }
                 }
                 if stopsAll {
                     Button("Stop") { ask.cancelAllPendingWork(in: thread.id) }
