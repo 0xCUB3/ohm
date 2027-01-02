@@ -1873,28 +1873,24 @@ struct OhmCLI {
 
     /// What the person should know of the folder before the agent starts, or nil when it gets all of it.
     private static func folderWarning(for request: HarnessRequest) -> String? {
-        var warnings: [String] = []
-        if let folder = request.folderInstructions {
-            if request.policyContext.isPrivateSpace {
-                warnings.append("with --incognito the agent has this folder's instructions but can't open its files.")
-            } else if !folder.leftOut.isEmpty {
-                warnings.append(
-                    "the agent doesn't get \(folder.leftOut.joined(separator: ", ")): secret, not text or too long.")
+        let folderNote: String? =
+            if let folder = request.folderInstructions {
+                request.policyContext.isPrivateSpace
+                    ? "with --incognito the agent has this folder's instructions but can't open its files."
+                    : folder.leftOut.isEmpty
+                        ? nil
+                        : "the agent doesn't get \(folder.leftOut.joined(separator: ", ")): secret, not text or too long."
+            } else {
+                FolderInstructions(
+                    of: URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory)
+                ).isEmpty
+                    ? nil
+                    : "the agent isn't working in this folder and doesn't have its instructions. Add --folder . for that."
             }
-        } else {
-            let here = URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory)
-            if !FolderInstructions(of: here).isEmpty {
-                warnings.append(
-                    "the agent isn't working in this folder and doesn't have its instructions. Add --folder . for that."
-                )
-            }
-        }
-        if !request.policyContext.isPrivateSpace, request.hasOrchestrationTools,
-            let workingDirectory = request.workingDirectory,
-            let blockedReason = OhmWorkspaceService.workspaceIneligibilityReason(for: workingDirectory.path)
-        {
-            warnings.append(blockedReason)
-        }
+        let subagentNote =
+            !request.policyContext.isPrivateSpace && request.hasOrchestrationTools
+            ? request.workingDirectory.flatMap { OhmWorkspaceService.workspaceIneligibilityReason(for: $0.path) } : nil
+        let warnings = [folderNote, subagentNote].compactMap(\.self)
         return warnings.isEmpty ? nil : warnings.joined(separator: " ")
     }
 

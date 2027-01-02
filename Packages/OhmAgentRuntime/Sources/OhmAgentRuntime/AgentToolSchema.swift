@@ -1046,15 +1046,6 @@ public actor AgentToolDispatcher {
         let source: String
         let target: String
     }
-    private struct DelegatedBatchItem: Sendable {
-        enum Outcome: Sendable {
-            case started(AgentDelegatedTaskStatus)
-            case failed(String)
-        }
-
-        let index: Int
-        let outcome: Outcome
-    }
     public final class PersonWait: Sendable {
         private let count = Mutex(0)
 
@@ -4776,30 +4767,15 @@ public actor AgentToolDispatcher {
                 throw AgentDelegationError.tooManyActive(max: AgentDelegationLimits.maxActiveSubagents)
             }
             let requests = try rawTasks.map(request)
-            // Named concrete struct avoids Swift Release (-O) tuple + existential layout miscompilation
-            // that collapsed `(Int, Result<..., any Error>)` success indices to 0.
-            var results: [DelegatedBatchItem.Outcome?] = Array(repeating: nil, count: requests.count)
-            await withTaskGroup(of: DelegatedBatchItem.self) { group in
-                for (index, req) in requests.enumerated() {
-                    group.addTask {
-                        do {
-                            return DelegatedBatchItem(index: index, outcome: .started(try await host.delegateTask(req)))
-                        } catch {
-                            let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-                            return DelegatedBatchItem(index: index, outcome: .failed(message))
-                        }
-                    }
-                }
-                for await item in group { results[item.index] = item.outcome }
-            }
-            let outcomes = results.map { outcome -> String in
-                switch outcome {
-                case .started(let status):
-                    return (try? encodeCodable(status)) ?? Self.json(["status": status.status])
-                case .failed(let message):
+            let outcomes = await requests.concurrentMap(
+                missing: Self.json(["status": "failed", "error": "Subagent dispatch returned no outcome."])
+            ) { req in
+                do {
+                    let status = try await host.delegateTask(req)
+                    return (try? await self.encodeCodable(status)) ?? Self.json(["status": status.status])
+                } catch {
+                    let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
                     return Self.json(["status": "failed", "error": message])
-                case nil:
-                    return Self.json(["status": "failed", "error": "Subagent dispatch returned no outcome."])
                 }
             }
             return "{\"tasks\":[\(outcomes.joined(separator: ","))]}"
