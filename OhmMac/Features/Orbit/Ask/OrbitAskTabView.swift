@@ -184,7 +184,6 @@ private struct OrbitAskTabContent: View, Equatable {
         let width: CGFloat?
         let most: Double
         let selectedThreadID: UUID?
-        let isUndoOffered: Bool
         let spaceID: UUID?
     }
 
@@ -492,7 +491,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 let width = showsChatList == true ? liveChatListWidth ?? restingChatListWidth(in: widths) : nil
                 let chatListKey = ChatListKey(
                     width: width.map { CGFloat($0) }, most: widths.upperBound, selectedThreadID: activeThreadID,
-                    isUndoOffered: header.recentlySettled != nil, spaceID: spaceID)
+                    spaceID: spaceID)
                 OrbitAskKept(key: chatListKey) { if let width { chatList(width: width, in: widths) } }
                     .equatable().zIndex(1)
                 GeometryReader { pane in
@@ -602,7 +601,7 @@ private struct OrbitAskTabContent: View, Equatable {
             }
         }
         .onChange(of: activeThreadID) { left, _ in
-            if header.recentlySettled?.chat.id != left { header.showsThreadList = false }
+            header.showsThreadList = false
             if let left { ask.discardIfBlank(left, leaving: surfaceID) }
         }
         .onChange(of: externalFocusRequest) { _, next in
@@ -647,9 +646,6 @@ private struct OrbitAskTabContent: View, Equatable {
             lastObservedTurnState = next
         }
         .onChange(of: model?.lockedSpaceIDs) {
-            if let settled = header.recentlySettled, ask.visibleThreadMetadata(settled.chat.id) == nil {
-                chats.offerUndo(of: nil)
-            }
             if let pending = chats.pendingDeletion, !ask.isVisible(pending) { chats.pendingDeletion = nil }
         }
         .task(id: thread?.id) { if let id = thread?.id { await ask.refreshMemoryReceipts(in: id) } }

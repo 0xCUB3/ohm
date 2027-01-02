@@ -1135,7 +1135,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNotNil(store.thread(running.id)?.lifecycleState.settleBlocker)
     }
 
-    func testHomeUndoOnlyRestoresTheSettlementItOffered() throws {
+    func testUndoOnlyRestoresTheSettlementItOffered() throws {
         let space = UUID()
         let chat = makeThread("Pinned", turns: [makeTurn()], spaceID: space, isPinned: true, hasUnread: true)
         archive.write([chat])
@@ -1143,7 +1143,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.isSpaceLocked = { _ in false }
         store.showNew(in: space)
 
-        let undo = try XCTUnwrap(OrbitEmptyWebView.settle(chat, in: store)?.action)
+        XCTAssertTrue(store.settleThread(chat.id))
+        let undo = try XCTUnwrap(BrowserNotice.settled(chat, in: store)?.action)
         let settled = try XCTUnwrap(store.thread(chat.id))
         XCTAssertTrue(settled.isSettled)
         XCTAssertFalse(settled.isPinned)

@@ -152,6 +152,27 @@ final class MobileBrowserRootModelTests: XCTestCase {
         XCTAssertEqual(model.browser.spaceModel(home.id)?.tabs.models.map(\.id), [mine.id])
     }
 
+    func testSettlingTheOpenChatReturnsToAgentsAndUndoRestoresIt() throws {
+        let home = SpaceState.Seed.mobile(68)
+        let (model, ask) = asking(in: home)
+        let pinned = ask.startThread(in: home.id)
+        ask.togglePin(pinned.id)
+        model.open(run: pinned.id)
+        model.perform(.settle, on: try XCTUnwrap(model.shownChat))
+        XCTAssertEqual(model.stage, .agents)
+        try XCTUnwrap(model.pages.notices.shown?.action).perform()
+        XCTAssertEqual(model.stage, .chat(pinned.id))
+        XCTAssertEqual(model.shownChat?.isPinned, true)
+        XCTAssertNil(model.pages.notices.shown)
+
+        let blank = ask.startThread(in: home.id)
+        model.open(run: blank.id)
+        model.perform(.settle, on: blank)
+        XCTAssertNil(ask.threadMetadata(blank.id))
+        XCTAssertEqual(model.stage, .agents)
+        XCTAssertNil(model.pages.notices.shown)
+    }
+
     func testEachSpaceAndRunKeepsItsOwnDraft() async throws {
         let (home, work) = (SpaceState.Seed.mobile(69), SpaceState.Seed.mobile(70, locked: true))
         let (model, ask) = asking(in: home, others: [work])

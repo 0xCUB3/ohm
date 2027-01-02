@@ -46,6 +46,24 @@ struct BrowserNotice: Equatable, Hashable {
         )
     }
 
+    /// Blank chats go away without a receipt. Undo applies only to this settlement in this Space.
+    @MainActor
+    static func settled(
+        _ chat: BrowserAskThread, in ask: AskSessionStore, onUndo: @escaping @MainActor () -> Void = {}
+    ) -> BrowserNotice? {
+        guard let receipt = ask.threadMetadata(chat.id)?.settledAt else { return nil }
+        let spaceID = ask.spaceID(of: chat)
+        let undo = BrowserNoticeAction(title: String(localized: "Undo")) { [weak ask] in
+            guard let ask, let current = ask.visibleThreadMetadata(chat.id), !current.isArchived,
+                ask.spaceID(of: current) == spaceID, current.settledAt == receipt,
+                ask.effectiveLifecycleState(of: current) == .settled
+            else { return }
+            ask.undoSettle(of: chat)
+            onUndo()
+        }
+        return BrowserNotice(message: String(localized: "Settled"), systemImage: "checkmark.circle", action: undo)
+    }
+
     /// What the window says once `clearing` archived a Space's tabs, offering
     /// `undo`, which takes it back.
     static func tabsCleared(_ clearing: BrowserTabsClearing, undo: @escaping @MainActor () -> Void) -> BrowserNotice {

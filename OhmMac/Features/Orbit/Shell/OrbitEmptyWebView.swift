@@ -61,7 +61,8 @@ struct OrbitEmptyWebView: View {
         else { return }
         switch action {
         case .settle:
-            if let notice = Self.settle(chat, in: ask) { model.chrome.showNotice(notice) }
+            guard ask.settleThread(chat.id), let notice = BrowserNotice.settled(chat, in: ask) else { return }
+            model.chrome.showNotice(notice)
         case .pin: ask.togglePin(chat.id)
         case .copy:
             OrbitAskMarkdownView.copyString(chat.transcript)
@@ -71,20 +72,6 @@ struct OrbitEmptyWebView: View {
         case .markUnread: ask.markUnread(chat.id)
         case .delete: break
         }
-    }
-
-    /// Home has no next chat to select. Undo belongs only to this settlement in this Space.
-    static func settle(_ chat: BrowserAskThread, in ask: AskSessionStore) -> BrowserNotice? {
-        let spaceID = ask.spaceID(of: chat)
-        guard ask.settleThread(chat.id), let receipt = ask.threadMetadata(chat.id)?.settledAt else { return nil }
-        let undo = BrowserNoticeAction(title: String(localized: "Undo")) { [weak ask] in
-            guard let ask, let current = ask.visibleThread(chat.id), !current.isArchived,
-                ask.spaceID(of: current) == spaceID, current.settledAt == receipt,
-                ask.effectiveLifecycleState(of: current) == .settled
-            else { return }
-            ask.undoSettle(of: chat)
-        }
-        return BrowserNotice(message: String(localized: "Settled"), systemImage: "checkmark.circle", action: undo)
     }
 }
 

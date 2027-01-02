@@ -12,7 +12,6 @@ struct OrbitSidebarAgents: View {
     let open: (UUID) -> Void
     let start: () -> Void
     let perform: (AskChatAction, BrowserAskThread) -> Void
-    var undo: (() -> Void)?
 
     @State private var expanded = true
     @State private var query = ""
@@ -46,10 +45,6 @@ struct OrbitSidebarAgents: View {
                 filterField(buckets)
             } else {
                 OrbitSidebarHeading(title: AgentTerminology.shared.title, expanded: $expanded) {
-                    if let undo {
-                        Button(String(localized: "Undo"), systemImage: "arrow.uturn.backward", action: undo)
-                            .help(String(localized: "Undo"))
-                    }
                     Button(String(localized: "Search Chats"), systemImage: "magnifyingglass") {
                         expanded = true
                         filtering = true
@@ -221,6 +216,7 @@ struct OrbitSidebarAgents: View {
     private func row(_ chat: BrowserAskThread) -> some View {
         let status = ask.shellSummary(for: chat.id)?.lifecycleState ?? chat.lifecycleState
         let selected = selectedID == chat.id
+        let hovered = hoveredID == chat.id
         return Button {
             select(chat.id)
         } label: {
@@ -246,36 +242,48 @@ struct OrbitSidebarAgents: View {
                     Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
                         .accessibilityLabel(String(localized: "Pinned"))
                 }
-                if let host = chat.hostDeviceID, showsHost {
-                    let name = ask.hostName(for: host)
-                    Image(systemName: "desktopcomputer").font(.caption).foregroundStyle(.secondary)
-                        .help(name).accessibilityLabel(name)
-                }
-                TimelineView(.everyMinute) { time in
-                    Text(verbatim: status.showsSpinner ? status.title : chat.shortRelativeTime(relativeTo: time.date))
+                HStack(spacing: 10) {
+                    if let host = chat.hostDeviceID, showsHost {
+                        let name = ask.hostName(for: host)
+                        Image(systemName: "desktopcomputer").font(.caption).foregroundStyle(.secondary)
+                            .help(name).accessibilityLabel(name)
+                    }
+                    TimelineView(.everyMinute) { time in
+                        Text(
+                            verbatim: status.showsSpinner ? status.title : chat.shortRelativeTime(relativeTo: time.date)
+                        )
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }
                 }
+                #if os(macOS)
+                    .opacity(hovered ? 0 : 1)
+                #endif
             }
             .padding(.horizontal, 10).frame(height: height).contentShape(.capsule)
             .background {
                 OrbitRowGround(
-                    state: selected ? .selected : hoveredID == chat.id ? .hovered : .idle, radius: height / 2)
+                    state: selected ? .selected : hovered ? .hovered : .idle, radius: height / 2)
             }
         }
         .buttonStyle(OrbitFlyoutPressStyle())
         .accessibilityAddTraits(selected ? .isSelected : [])
+        #if os(macOS)
+            .overlay(alignment: .trailing) {
+                if hovered {
+                    AskChatActionButton.settle(chat, status: status, perform: act).frame(width: height)
+                }
+            }
+            .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: hovered)
+        #endif
         .onHover { over in
             if over { hoveredID = chat.id } else if hoveredID == chat.id { hoveredID = nil }
         }
-        #if os(iOS)
-            .askChatSwipes(for: chat, perform: act)
-        #endif
+        .askChatSwipes(for: chat, status: status, perform: act)
         .contextMenu {
             Group {
                 ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
                     AskChatActionButton(
-                        action: action, chat: chat, perform: act,
-                        settleBlocker: action == .settle ? status.settleBlocker : nil)
+                        action: action, chat: chat, perform: act, settleBlocker: status.settleBlocker)
                 }
                 Divider()
                 Button(String(localized: "Rename"), systemImage: "pencil") {

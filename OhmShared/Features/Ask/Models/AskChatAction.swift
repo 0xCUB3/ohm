@@ -94,7 +94,7 @@ struct AskChatSwipes: RawRepresentable, Equatable {
     // MARK: - Actions - Chats
 
     /// The buttons `chat` has. Without its first, a full swipe does nothing.
-    func buttons(for chat: BrowserAskThread) -> [AskChatAction] {
-        [full, second].filter { $0.isAvailable(for: chat) }
+    func buttons(for chat: BrowserAskThread, status: BrowserAskLifecycleState? = nil) -> [AskChatAction] {
+        [full, second].filter { $0.isAvailable(for: chat) && ($0 != .settle || status?.settleBlocker == nil) }
     }
 }

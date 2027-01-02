@@ -693,9 +693,6 @@ struct OrbitSidebarChats: View {
         let spaceID: UUID = space.id
         let ask = actions.ask
         let selected: UUID? = model.isShowingAgents(in: space) ? ask.shellCurrentSummary(in: spaceID)?.id : nil
-        let settled = actions.state.header.recentlySettled
-        let canUndo = settled.map { ask.spaceID(of: $0.chat) == spaceID } ?? false
-        let undo: (() -> Void)? = canUndo ? { actions.undoSettle() } : nil
         return OrbitSidebarAgents(
             ask: ask, browser: model.browser, spaceID: spaceID, filtering: $filtering, selectedID: selected,
             open: { id in
@@ -719,6 +716,6 @@ struct OrbitSidebarChats: View {
                     if action == .fork { showAgents() }
                     actions.perform(action, on: chat)
                 }
-            }, undo: undo)
+            })
     }
 }

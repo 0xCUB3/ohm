@@ -384,9 +384,8 @@ private struct BrowserStartChatCard: View {
         #if os(macOS)
             card.overlay(alignment: .topTrailing) {
                 if canSettle, isHovered {
-                    AskChatActionButton(action: .settle, chat: thread, perform: act)
-                        .labelStyle(.iconOnly).buttonStyle(.borderless)
-                        .padding(.trailing, 16).padding(.top, 8)
+                    AskChatActionButton.settle(thread, status: snapshot.status, perform: act)
+                        .padding(.trailing, 12).padding(.top, 4)
                 }
             }
             .onHover { isHovered = $0 }

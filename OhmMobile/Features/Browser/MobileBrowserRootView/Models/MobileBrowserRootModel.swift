@@ -78,7 +78,6 @@ extension MobileBrowserRootModel {
         let previous = stage
         let next = previous.after(move, in: self)
         guard next != lastStage else { return }
-        prepareStage(next, leaving: previous)
         if animated == false {
             var transaction = Transaction()
             transaction.disablesAnimations = true
@@ -89,6 +88,8 @@ extension MobileBrowserRootModel {
         } else {
             lastStage = next
         }
+        // Composing can follow selection immediately when settling removes the open chat.
+        prepareStage(next, leaving: previous)
     }
 
     private func prepareStage(_ next: VersoStage, leaving previous: VersoStage) {

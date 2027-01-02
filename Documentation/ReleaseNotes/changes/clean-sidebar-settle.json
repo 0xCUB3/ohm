@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "clean-sidebar-settle",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "On Mac, you can now hover or swipe over a chat in the sidebar to settle or reopen it. If you settle a chat, you will see an Undo at the top of the window."
+    },
+    {
+      "id": "settle-blank-chat",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Fixed a crash that could occur when settling an empty chat."
+    }
+  ]
+}

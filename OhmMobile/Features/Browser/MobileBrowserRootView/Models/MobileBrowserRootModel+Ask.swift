@@ -236,14 +236,11 @@ extension MobileBrowserRootModel {
             guard askStore.settleThread(run.id) else { return }
             let isShown = stage == .chat(run.id)
             if isShown { go(.back) }
-            guard askStore.thread(run.id) != nil else { return }
-            let undo = BrowserNoticeAction(title: String(localized: "Undo")) { [weak self] in
-                askStore.undoSettle(of: run)
-                if isShown { self?.open(run: run.id) }
+            let notice = BrowserNotice.settled(run, in: askStore) { [weak self] in
                 if let notices = self?.pages.notices, let shown = notices.shown { notices.dismiss(shown) }
+                if isShown { self?.open(run: run.id) }
             }
-            pages.notices.show(
-                BrowserNotice(message: String(localized: "Settled"), systemImage: "checkmark.circle", action: undo))
+            if let notice { pages.notices.show(notice) }
         case .pin: askStore.togglePin(run.id)
         case .copy:
             OrbitAskMarkdownView.copyString(run.transcript)
