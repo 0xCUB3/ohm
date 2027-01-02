@@ -5,27 +5,32 @@ struct VersoAgentsView: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    var isFront = true
+    var isAtRoot: Binding<Bool>? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The requests answered here, kept until their receipts were on screen for a moment.
     @State private var answered: [VersoRequest] = []
-    /// Whether the message field begins a new run, set once this is on screen.
-    @State private var isComposing = false
+    @State private var historyPath: [Bool] = []
+    @State private var didAppear = false
+
+    private var showsComposer: Bool { isFront && model.canChat && model.shownChatID == nil }
 
     // MARK: - Body
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $historyPath) {
             Group {
                 if let ask = model.askStore, model.hasChatBackend {
                     list(AskFeed(in: ask, answered: answered), in: ask)
                         .safeAreaInset(edge: .bottom, spacing: 0) {
-                            if isComposing, model.canChat, model.shownChatID == nil {
+                            if showsComposer {
                                 VersoComposer(model: model, run: nil)
                             }
                         }
+                        .navigationDestination(for: Bool.self) { _ in VersoHistory(model: model, ask: ask) }
                 } else if let deviceLink = ohm?.intelligence?.deviceLink {
                     OrbitMobileAskPairingPrompt(deviceLink: deviceLink)
                 }
@@ -37,14 +42,17 @@ struct VersoAgentsView: View {
                         .sharedBackgroundVisibility(.hidden)
                 }
             }
-            .modifier(VersoEdgeSwipe(isOn: horizontalSizeClass != .regular) { model.go(.back) })
         }
+        .geometryGroup()
+        .transaction { if !didAppear { $0.disablesAnimations = true } }
+        .onAppear { DispatchQueue.main.async { didAppear = true } }
         .modifier(OrbitMobilePicturePresenter())
+        .onChange(of: historyPath.isEmpty, initial: true) { _, atRoot in isAtRoot?.wrappedValue = atRoot }
         // Each page is offered to a new run again, even after it was taken out over another.
-        .task(id: [model.shownSpaceID, model.shownWebTabID]) {
+        .task(id: [isFront ? model.shownSpaceID : nil, isFront ? model.shownWebTabID : nil]) {
+            guard isFront else { return }
             ohm?.activate()
             model.compose(to: nil)
-            isComposing = true
         }
     }
 
@@ -69,7 +77,7 @@ struct VersoAgentsView: View {
                 Section("Recent") {
                     ForEach(feed.recent) { VersoRecentRow(model: model, run: $0, ask: ask) }
                     if feed.hasOlder {
-                        NavigationLink("All Chats") { VersoHistory(model: model, ask: ask) }.versoRow()
+                        NavigationLink("All Chats", value: true).versoRow()
                     }
                 }
             }

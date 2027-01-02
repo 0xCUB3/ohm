@@ -12,8 +12,10 @@ struct VersoRootView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var privateBrowsing: MobilePrivateBrowsingSwitch
     @State private var keyboardOverlap: CGFloat = 0
+    @State private var agentsSwipeProgress: CGFloat = 0
 
     /// WebKit returns the web view to the host it left. Keep that layout mounted across size class changes until the page
     /// leaves element fullscreen.
@@ -36,13 +38,24 @@ struct VersoRootView: View {
             initialValue: MobilePrivateBrowsingSwitch(toggle: togglePrivateBrowsing, open: openInPrivateBrowsing))
     }
 
+    private var webCover: CGFloat {
+        guard isCompact, model.isAtAgents else { return 0 }
+        return max(0, min(1, 1 - agentsSwipeProgress))
+    }
+
+    private var slideTransition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .trailing)
+    }
+
     // MARK: - Body
 
     var body: some View {
         ZStack {
             VersoPageLayer(
                 model: model, transientBrowsing: transientBrowsing, isCompact: isCompact,
-                privateBrowsing: privateBrowsing)
+                privateBrowsing: privateBrowsing
+            )
+            .modifier(VersoParallaxUnderlay(cover: webCover))
             stage
             VersoFieldLayer(
                 model: model, isCompact: isCompact, keyboardOverlap: keyboardOverlap,
@@ -76,22 +89,141 @@ struct VersoRootView: View {
 
     /// What lies over the page. The book has room for all but a Mac's screen on its own leaves.
     @ViewBuilder private var stage: some View {
-        if isCompact, model.isAtAgents {
-            // Stands while agents turn into a run and back, so no page shows through between them.
-            OrbitMobileAskConversation.ground.ignoresSafeArea()
-                .transition(.opacity.animation(OrbitMobileTokens.contentMotion))
+        if isCompact {
+            if case .tabs = model.stage {
+                VersoTabsView(model: model, privateBrowsing: privateBrowsing)
+            }
+            if model.isAtAgents {
+                VersoAgentsDeck(
+                    model: model, activeStage: model.stage, showsPageButton: true,
+                    deckSwipeProgress: $agentsSwipeProgress
+                )
+                .transition(slideTransition)
+                .zIndex(1)
+            }
         }
-        switch model.stage {
-        case .web: EmptyView()
-        case .tabs: if isCompact { VersoTabsView(model: model, privateBrowsing: privateBrowsing) }
-        case .agents: if isCompact { VersoAgentsView(model: model).transition(Self.turn) }
-        case .chat(let run): if isCompact { VersoChatView(model: model, run: run).transition(Self.turn) }
-        case .drive(let run): VersoDriveView(model: model, run: run).transition(Self.turn)
+        if case .drive(let run) = model.stage {
+            VersoDriveView(model: model, run: run)
+                .transition(slideTransition)
+                .zIndex(2)
+        }
+    }
+}
+
+/// Subtle iOS navigation parallax and dim scrim for a layer currently covered by a pushed view.
+struct VersoParallaxUnderlay: ViewModifier {
+    // MARK: - Static Variables
+
+    private static let parallaxShare: CGFloat = 0.24
+    private static let maxScrimOpacity: Double = 0.14
+
+    // MARK: - Variables
+
+    let cover: CGFloat
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var width: CGFloat = 0
+
+    // MARK: - Body
+
+    func body(content: Content) -> some View {
+        let clamped = max(0, min(1, cover))
+        let direction: CGFloat = layoutDirection == .leftToRight ? -1 : 1
+        content
+            .offset(x: reduceMotion ? 0 : direction * width * Self.parallaxShare * clamped)
+            .overlay {
+                if clamped > 0 {
+                    Color.black.opacity(Self.maxScrimOpacity * Double(clamped))
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
+    }
+}
+
+/// Layered Agents list and active chat stack shared by compact iPhone and the iPad right leaf. Keeps the Agents list and
+/// parent chat alive underneath so pushes, pops, and edge swipes reveal the real destination underneath.
+struct VersoAgentsDeck: View {
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let activeStage: VersoStage
+    let showsPageButton: Bool
+    @Binding var deckSwipeProgress: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var chatSwipeProgress: CGFloat = 0
+    @State private var isAgentsAtRoot = true
+
+    private var activeRun: UUID? {
+        switch activeStage {
+        case .chat(let run), .drive(let run): run
+        case .web, .tabs, .agents: nil
         }
     }
 
-    private static var turn: AnyTransition {
-        .asymmetric(insertion: .opacity.animation(OrbitMobileTokens.contentMotion), removal: .identity)
+    /// Up to the active chat and its direct parent so swiping back from a subagent reveals its parent chat.
+    private var visibleRuns: [UUID] {
+        guard let activeRun else { return [] }
+        if let parent = model.parentRunID(of: activeRun), parent != activeRun {
+            return [parent, activeRun]
+        }
+        return [activeRun]
+    }
+
+    private var agentsCover: CGFloat {
+        guard !visibleRuns.isEmpty else { return 0 }
+        return visibleRuns.count == 1 ? max(0, min(1, 1 - chatSwipeProgress)) : 1
+    }
+
+    private var slideTransition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .trailing)
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        ZStack {
+            VersoAgentsView(model: model, isFront: visibleRuns.isEmpty, isAtRoot: $isAgentsAtRoot)
+                .background(OrbitMobileAskConversation.ground.ignoresSafeArea())
+                .modifier(VersoParallaxUnderlay(cover: agentsCover))
+                .allowsHitTesting(visibleRuns.isEmpty)
+                .accessibilityHidden(!visibleRuns.isEmpty)
+            ForEach(visibleRuns, id: \.self) { run in
+                let isTop = run == activeRun
+                VersoChatView(model: model, run: run, showsPageButton: showsPageButton, isFront: isTop)
+                    .background(OrbitMobileAskConversation.ground.ignoresSafeArea())
+                    .modifier(VersoParallaxUnderlay(cover: isTop ? 0 : max(0, min(1, 1 - chatSwipeProgress))))
+                    .modifier(
+                        VersoEdgeSwipe(isOn: isTop, progress: isTop ? $chatSwipeProgress : nil) {
+                            leaveChat(run)
+                        }
+                    )
+                    .allowsHitTesting(isTop)
+                    .accessibilityHidden(!isTop)
+                    .transition(slideTransition)
+                    .zIndex(isTop ? 2 : 1)
+            }
+        }
+        .modifier(
+            VersoEdgeSwipe(
+                isOn: showsPageButton && visibleRuns.isEmpty && isAgentsAtRoot,
+                progress: showsPageButton ? $deckSwipeProgress : nil
+            ) {
+                model.go(.back, animated: false)
+            }
+        )
+        .onChange(of: activeRun) { _, _ in
+            if chatSwipeProgress != 0 { chatSwipeProgress = 0 }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func leaveChat(_ run: UUID) {
+        if model.stage != .chat(run) { model.go(.chat(run), animated: false) }
+        model.go(.back, animated: false)
     }
 }
 

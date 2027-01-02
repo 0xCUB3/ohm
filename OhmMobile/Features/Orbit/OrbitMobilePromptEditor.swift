@@ -361,36 +361,71 @@ struct VersoEdgeSwipe: ViewModifier {
     // MARK: - Variables
 
     var isOn = true
+    var progress: Binding<CGFloat>? = nil
     let back: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var offset: CGFloat = 0
     @State private var width: CGFloat = 0
+    @State private var dismissedKeyboard = false
+    @State private var completionToken = 0
 
     // MARK: - Body
 
     func body(content: Content) -> some View {
         let isLeftToRight = layoutDirection == .leftToRight
+        let shadowColor = Color.black.opacity(colorScheme == .dark ? 0.38 : 0.14)
         content
-            .background(OrbitMobileAskConversation.ground)
-            .offset(x: reduceMotion ? 0 : isLeftToRight ? offset : -offset)
             .background(OrbitMobileAskConversation.ground.ignoresSafeArea())
+            .shadow(color: shadowColor, radius: 14, x: isLeftToRight ? -4 : 4, y: 0)
+            .offset(x: reduceMotion ? 0 : isLeftToRight ? offset : -offset)
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
             .gesture(
                 OrbitMobileEdgePan(
-                    isOn: isOn, isLeftToRight: isLeftToRight, onMove: { offset = max(0, $0) }, onEnd: end))
+                    isOn: isOn, isLeftToRight: isLeftToRight, onMove: move, onEnd: end))
     }
 
     // MARK: - Actions
 
+    private func move(_ translation: CGFloat) {
+        completionToken &+= 1
+        let clamped = max(0, min(width > 0 ? width : translation, translation))
+        if clamped > 4, !dismissedKeyboard {
+            dismissedKeyboard = true
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        offset = clamped
+        progress?.wrappedValue = width > 0 ? clamped / width : 0
+    }
+
     private func end(at speed: CGFloat) {
-        let goesBack = offset > 24 && offset + speed * 0.2 > width / 2
-        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
-            offset = goesBack ? width : 0
-        } completion: {
-            guard goesBack else { return }
+        dismissedKeyboard = false
+        guard width > 0 else {
             offset = 0
-            back()
+            progress?.wrappedValue = 0
+            return
+        }
+        let goesBack = offset > 24 && (offset + speed * 0.25 > width * 0.45)
+        if reduceMotion {
+            offset = 0
+            progress?.wrappedValue = 0
+            if goesBack { back() }
+            return
+        }
+        completionToken &+= 1
+        let token = completionToken
+        withAnimation(.spring(duration: 0.26, bounce: 0)) {
+            offset = goesBack ? width : 0
+            progress?.wrappedValue = goesBack ? 1 : 0
+        } completion: {
+            guard token == completionToken, goesBack else { return }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                progress?.wrappedValue = 0
+                back()
+            }
         }
     }
 }
@@ -437,7 +472,7 @@ private struct OrbitMobileEdgePan: UIGestureRecognizerRepresentable {
     // MARK: - Types
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        private static let reach: CGFloat = 20
+        private static let reach: CGFloat = 28
         var isLeftToRight = true
 
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
