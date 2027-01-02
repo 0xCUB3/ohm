@@ -297,13 +297,18 @@ final class AskOrchestrationTests: XCTestCase {
 
         let ended = try await host.taskStatus(taskID: run.id)
         XCTAssertTrue(store.orchestration.runs.isEmpty)
-        let used = Dictionary(uniqueKeysWithValues: (ended.tasks ?? []).map { ($0.childThreadId, $0.usage) })
+        let started = (ended.tasks ?? []).filter { !$0.childThreadId.isEmpty }
+        let failed = (ended.tasks ?? []).filter { $0.childThreadId.isEmpty }
+        let used = Dictionary(uniqueKeysWithValues: started.map { ($0.childThreadId, $0.usage) })
         XCTAssertEqual(
             used,
             [
                 first.uuidString: [.inputTokens: 100, .outputTokens: 5, .costMicros: 7],
                 second.uuidString: [.inputTokens: 21, .outputTokens: 2, .costMicros: 4],
             ])
+        XCTAssertEqual(failed.count, 1, "Refused delegation stays visible as a failed entry.")
+        XCTAssertEqual(failed.first?.status, "failed")
+        XCTAssertEqual(failed.first?.usage, .zero)
         XCTAssertEqual(ended.usage, [.inputTokens: 121, .outputTokens: 7, .costMicros: 11])
 
         try await waitUntil("the tasks to stop") { children.allSatisfy { store.thread($0.id)?.isRunning == false } }
@@ -314,6 +319,117 @@ final class AskOrchestrationTests: XCTestCase {
         store.send("Go on", in: first)
         try await waitUntil("the next turn") { backend.lastRequest(for: first)?.prompt.contains("Go on") == true }
         XCTAssertNil(backend.lastRequest(for: first)?.runGrant, "A later message is the person's own, not the run's.")
+    }
+
+    func testExecIneligibleHiddenFolderSurfacesReasonAndPreservesFailedDispatchesWhileEligibleSucceeds() async throws {
+        let backend = makeBackend(defaultProviderID: "codex")
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+
+        let hiddenFolder = dir.appending(path: ".t3/scratch/work", directoryHint: .isDirectory)
+        let eligibleFolder = dir.appending(path: "visible-work", directoryHint: .isDirectory)
+        for place in [hiddenFolder, eligibleFolder] {
+            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        }
+
+        // 1. Ineligible hidden folder (.t3): capabilities reports delegationBlockedReason upfront, batch delegate_task
+        // returns failed per-item outcomes with the exact reason, and finishedRun preserves failed dispatches even on
+        // a separate socket host instance.
+        let hiddenRun = MCPAgentRun(
+            title: "Hidden run", providerID: "codex", effortID: "medium",
+            request: HarnessRequest(
+                prompt: "Hidden run", model: "gpt-6.2-astra", workingDirectory: hiddenFolder,
+                policyContext: AgentPolicyContext(trustDialMode: .ask), permissionMode: .fullAccess))
+        let hiddenHost = store.orchestrationHost(for: hiddenRun, in: UUID()) { _ in true }
+        let hiddenCaps = try await hiddenHost.capabilities(search: nil)
+        let blockedReason = try XCTUnwrap(hiddenCaps.delegationBlockedReason)
+        XCTAssertTrue(blockedReason.contains(".t3"))
+
+        let hiddenDispatcher = AgentToolDispatcher()
+        await hiddenDispatcher.setOrchestrationHost(hiddenHost)
+        let failedBatch = await hiddenDispatcher.dispatch(
+            AgentToolCall(
+                name: "delegate_task",
+                argumentsJSON: OhmJSON.string([
+                    "tasks": [
+                        [
+                            "title": "Arena A", "task": "Patch",
+                            "target": ["provider": "claude", "model": "claude-sonnet"],
+                        ],
+                        [
+                            "title": "Arena B", "task": "Patch",
+                            "target": ["provider": "codex", "model": "gpt-6.2-sol"],
+                        ],
+                    ]
+                ])),
+            context: AgentPolicyContext(trustDialMode: .ask))
+        XCTAssertFalse(failedBatch.isError)
+        let failedItems = try XCTUnwrap(OhmJSON.parseObject(failedBatch.contentJSON)?["tasks"] as? [[String: Any]])
+        XCTAssertEqual(failedItems.count, 2)
+        XCTAssertTrue(failedItems.allSatisfy { $0["status"] as? String == "failed" })
+        XCTAssertTrue(failedItems.allSatisfy { ($0["error"] as? String)?.contains(".t3") == true })
+
+        // Reconnect on a fresh StoreOrchestrationHost (as OhmExecRun.addSubagents does over a new socket).
+        let finishHost = store.orchestrationHost(for: hiddenRun, in: UUID()) { _ in true }
+        let finishedHidden = try await finishHost.taskStatus(taskID: hiddenRun.id)
+        XCTAssertEqual(finishedHidden.tasks?.count, 2)
+        XCTAssertTrue(finishedHidden.tasks?.allSatisfy { $0.status == "failed" && $0.usage == .zero } == true)
+        XCTAssertEqual(Set(finishedHidden.tasks?.compactMap(\.provider) ?? []), ["claude", "codex"])
+        XCTAssertEqual(Set(finishedHidden.tasks?.compactMap(\.model) ?? []), ["claude-sonnet", "gpt-6.2-sol"])
+        XCTAssertTrue(finishedHidden.tasks?.allSatisfy { $0.summary?.contains(".t3") == true } == true)
+
+        // 2. Eligible non-hidden folder: capabilities has no blocker, batch returns all launched tasks including
+        // legitimate repeated candidates, and task_status({}) lists them non-destructively while the run stays live.
+        let eligibleRun = MCPAgentRun(
+            title: "Visible run", providerID: "codex", effortID: "medium",
+            request: HarnessRequest(
+                prompt: "Visible run", model: "gpt-6.2-astra", workingDirectory: eligibleFolder,
+                policyContext: AgentPolicyContext(trustDialMode: .ask), permissionMode: .fullAccess))
+        let eligibleHost = store.orchestrationHost(for: eligibleRun, in: UUID()) { _ in true }
+        let eligibleCaps = try await eligibleHost.capabilities(search: nil)
+        XCTAssertNil(eligibleCaps.delegationBlockedReason)
+
+        let eligibleDispatcher = AgentToolDispatcher()
+        await eligibleDispatcher.setOrchestrationHost(eligibleHost)
+        let okBatch = await eligibleDispatcher.dispatch(
+            AgentToolCall(
+                name: "delegate_task",
+                argumentsJSON: OhmJSON.string([
+                    "context": "Shared spec",
+                    "tasks": [
+                        [
+                            "title": "Arena A", "task": "Patch",
+                            "target": ["provider": "claude", "model": "claude-sonnet"],
+                        ],
+                        [
+                            "title": "Arena B", "task": "Patch",
+                            "target": ["provider": "codex", "model": "gpt-6.2-sol"],
+                        ],
+                        [
+                            "title": "Arena B", "task": "Patch",
+                            "target": ["provider": "codex", "model": "gpt-6.2-sol"],
+                        ],
+                    ],
+                ])),
+            context: AgentPolicyContext(trustDialMode: .ask))
+        XCTAssertFalse(okBatch.isError)
+        let launchedItems = try XCTUnwrap(OhmJSON.parseObject(okBatch.contentJSON)?["tasks"] as? [[String: Any]])
+        XCTAssertEqual(launchedItems.count, 3)
+
+        let listed = await eligibleDispatcher.dispatch(
+            AgentToolCall(name: "task_status", argumentsJSON: "{}"),
+            context: AgentPolicyContext(trustDialMode: .ask))
+        XCTAssertFalse(listed.isError)
+        let recovered = try JSONDecoder().decode(AgentDelegatedTaskList.self, from: Data(listed.contentJSON.utf8))
+        XCTAssertEqual(recovered.tasks.count, 3)
+        XCTAssertEqual(
+            Set(recovered.tasks.map(\.taskId)),
+            Set(launchedItems.compactMap { $0["taskId"] as? String }))
+        XCTAssertNotNil(store.orchestration.runs[eligibleRun.id], "Listing tasks must not end the active exec run.")
+
+        let finishedEligible = try await eligibleHost.taskStatus(taskID: eligibleRun.id)
+        XCTAssertEqual(finishedEligible.tasks?.count, 3)
+        XCTAssertNil(store.orchestration.runs[eligibleRun.id])
     }
 
     /// A task that is done is over, however long its run goes on. What the person then asks its chat is their own.

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "exec-ineligible-folder-subagent-reporting",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "ohm exec now warns you if you try to run a folder which is not allowed to have subagents, and it will also record any failed attempts to start subagents in the JSON it outputs."
+    },
+    {
+      "id": "delegate-task-batch-visibility",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Subagents no longer erroneously omit from their reply any tasks which have already been launched. This allows agents to determine which tasks have already been launched without having to launch duplicates of them."
+    }
+  ]
+}

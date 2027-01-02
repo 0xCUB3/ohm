@@ -195,6 +195,9 @@ extension AskSessionStore {
             var resultImportTasks: [UUID: Task<Void, Never>] = [:]
             var resultImportTokens: [UUID: UUID] = [:]
             var delegatedResultNotes: [UUID: String] = [:]
+            /// Failed `ohm exec` dispatch attempts, kept across socket reconnects until `finishedRun` collects them.
+            var failedRunDispatches: [UUID: [FailedRunDispatch]] = [:]
+            var failedRunDispatchOrder: [UUID] = []
         #endif
     }
 

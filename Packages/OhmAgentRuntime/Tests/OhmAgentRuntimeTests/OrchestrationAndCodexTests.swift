@@ -288,4 +288,116 @@ struct OrchestrationAndCodexTests {
             context: AgentPolicyContext(trustDialMode: .handsFree))
         #expect(capped.isError)
     }
+
+    @Test("delegate_task batch returns every item, lists tasks via task_status, and keeps repeats")
+    func delegateTaskBatchExplicitOutcomesAndTaskRecovery() async throws {
+        actor MixedSpeedHost: AgentOrchestrationHost {
+            private var launched: [AgentDelegatedTaskStatus] = []
+
+            func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
+                .init(
+                    currentProvider: "codex", currentModel: "gpt-6.3-astra", currentEffort: "medium",
+                    trustDial: "ask", delegationDepth: 0, macs: [])
+            }
+
+            func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
+                if request.isolation == .worktree {
+                    try await Task.sleep(for: .milliseconds(40))
+                }
+                if request.target?.provider == "broken" {
+                    throw AgentDelegationError.providerUnavailable("broken")
+                }
+                let status = AgentDelegatedTaskStatus(
+                    taskId: UUID().uuidString, childThreadId: UUID().uuidString, title: request.title,
+                    provider: request.target?.provider, model: request.target?.model, workState: "working",
+                    status: "running", worktreePath: request.isolation == .worktree ? "/tmp/wt" : nil)
+                launched.append(status)
+                return status
+            }
+
+            func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
+                guard let hit = launched.first(where: { $0.taskId == taskID.uuidString }) else {
+                    throw AgentDelegationError.taskNotFound(taskID)
+                }
+                return hit
+            }
+
+            func listTasks() async throws -> [AgentDelegatedTaskStatus] { launched }
+            func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult {
+                throw AgentDelegationError.taskNotFound(taskID)
+            }
+            func threadList(_ request: AgentThreadListRequest) async throws -> AgentThreadListResult {
+                .init(threads: [])
+            }
+            func threadRead(threadID: UUID, maxTurns: Int?) async throws -> AgentThreadReadResult {
+                throw AgentDelegationError.threadNotFound(threadID)
+            }
+            func threadLaunch(_ request: AgentThreadLaunchRequest) async throws -> AgentThreadLaunchResult {
+                throw AgentDelegationError.unavailable
+            }
+            func threadSend(_ request: AgentThreadSendRequest) async throws -> AgentThreadSendResult {
+                throw AgentDelegationError.unavailable
+            }
+        }
+
+        let host = MixedSpeedHost()
+        let dispatcher = AgentToolDispatcher()
+        await dispatcher.setOrchestrationHost(host)
+
+        // Slow worktree item at index 0, fast shared item at index 1, failure at index 2, and a legitimate repeated
+        // candidate at index 3 (identical provider/model/title/task to index 1).
+        let batchArgs = OhmJSON.string([
+            "context": "Shared Arena prompt",
+            "tasks": [
+                [
+                    "title": "Arena A", "task": "Propose patch", "isolation": "worktree",
+                    "target": ["provider": "claude", "model": "opus"],
+                ],
+                [
+                    "title": "Arena B", "task": "Propose patch", "isolation": "shared",
+                    "target": ["provider": "antigravity", "model": "gemini-4-neon"],
+                ],
+                [
+                    "title": "Arena C", "task": "Propose patch", "isolation": "shared",
+                    "target": ["provider": "broken", "model": "none"],
+                ],
+                [
+                    "title": "Arena B", "task": "Propose patch", "isolation": "shared",
+                    "target": ["provider": "antigravity", "model": "gemini-4-neon"],
+                ],
+            ],
+        ])
+        let batch = await dispatcher.dispatch(
+            AgentToolCall(name: "delegate_task", argumentsJSON: batchArgs),
+            context: AgentPolicyContext(trustDialMode: .ask))
+        #expect(!batch.isError)
+        let items = try #require(OhmJSON.parseObject(batch.contentJSON)?["tasks"] as? [[String: Any]])
+        #expect(items.count == 4, "Every batch item must produce an explicit outcome in input order.")
+        #expect(items[0]["provider"] as? String == "claude")
+        #expect(items[0]["title"] as? String == "Arena A")
+        #expect(items[1]["provider"] as? String == "antigravity")
+        #expect(items[1]["title"] as? String == "Arena B")
+        #expect(items[2]["status"] as? String == "failed")
+        #expect((items[2]["error"] as? String)?.contains("broken") == true)
+        #expect(items[3]["provider"] as? String == "antigravity")
+        #expect(items[3]["taskId"] as? String != items[1]["taskId"] as? String, "Repeated candidates stay distinct.")
+
+        // Calling task_status without taskId lists all already-launched tasks for recovery before retrying.
+        let listed = await dispatcher.dispatch(
+            AgentToolCall(name: "task_status", argumentsJSON: "{}"),
+            context: AgentPolicyContext(trustDialMode: .ask))
+        #expect(!listed.isError)
+        let recovered = try JSONDecoder().decode(AgentDelegatedTaskList.self, from: Data(listed.contentJSON.utf8))
+        #expect(recovered.tasks.count == 3)
+        let returnedIDs = Set([items[0], items[1], items[3]].compactMap { $0["taskId"] as? String })
+        #expect(Set(recovered.tasks.map(\.taskId)) == returnedIDs)
+
+        // tool_search("list delegated tasks") discovers task_status so agents find the listing contract.
+        let search = await dispatcher.dispatch(
+            AgentToolCall(name: "tool_search", argumentsJSON: #"{"query":"list delegated tasks"}"#),
+            context: AgentPolicyContext(trustDialMode: .ask))
+        let searchNames = (OhmJSON.parseObject(search.contentJSON)?["tools"] as? [[String: Any]] ?? [])
+            .compactMap { $0["name"] as? String }
+        #expect(searchNames.contains("task_status"))
+    }
 }

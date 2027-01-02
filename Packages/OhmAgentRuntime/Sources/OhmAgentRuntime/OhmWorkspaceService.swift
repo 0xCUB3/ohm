@@ -803,7 +803,8 @@ public actor OhmWorkspaceService {
         return canonical
     }
 
-    private static func isAllowedWorkspacePath(_ canonical: String, home: String) -> Bool {
+    private static func workspaceIneligibility(_ canonical: String, home: String) -> String? {
+        guard canonical.hasPrefix("/") && canonical != "/" else { return "it is the filesystem root" }
         let worktreesRoot = home + "/.ohm/worktrees"
         let isManagedWorktree: Bool
         if canonical != worktreesRoot && isInside(canonical, root: worktreesRoot) {
@@ -813,8 +814,12 @@ public actor OhmWorkspaceService {
             isManagedWorktree = false
         }
         let segments = canonical.split(separator: "/")
-        let isHidden = !isManagedWorktree && segments.contains { $0.hasPrefix(".") }
-        let isSystem = systemRoots.contains { isInside(canonical, root: $0) }
+        if !isManagedWorktree, let hidden = segments.first(where: { $0.hasPrefix(".") }) {
+            return "it is inside hidden folder '\(hidden)'"
+        }
+        if systemRoots.contains(where: { isInside(canonical, root: $0) }) {
+            return "it is inside a system folder"
+        }
         let isOhmRuntimeTemp =
             runtimeTempRoots.contains { isInside(canonical, root: $0) }
             && segments.contains { seg in
@@ -822,9 +827,41 @@ public actor OhmWorkspaceService {
                 return lower.hasPrefix("ohm-claude-mcp-") || lower.hasPrefix("ohm-codex-")
                     || lower.hasPrefix("ohm-run-") || (lower.hasPrefix("o-") && lower.count >= 35)
             }
-        return canonical.hasPrefix("/") && canonical != "/" && !isHidden && !isSystem && !isOhmRuntimeTemp
-            && !sharedRoots.contains(canonical) && !isInside(home, root: canonical)
-            && !isInside(canonical, root: home + "/Library")
+        if isOhmRuntimeTemp { return "it is an internal Ohm temporary folder" }
+        if sharedRoots.contains(canonical) { return "it is a shared root folder" }
+        if isInside(home, root: canonical) { return "it contains your home folder" }
+        if isInside(canonical, root: home + "/Library") { return "it is inside ~/Library" }
+        return nil
+    }
+
+    private static func isAllowedWorkspacePath(_ canonical: String, home: String) -> Bool {
+        workspaceIneligibility(canonical, home: home) == nil
+    }
+
+    /// Actionable explanation when `raw` cannot be used as a delegated workspace, or `nil` when eligible.
+    /// Shares the single workspace policy with `validatedWorkspaceDirectory`.
+    public static func workspaceIneligibilityReason(
+        for raw: String,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        guard !raw.contains("\0") else {
+            return "Subagents can't work in \(raw) because the path is invalid. Do the work yourself."
+        }
+        let expanded = SubprocessLifecycle.expandingTilde(raw, home: homeDirectory.path)
+        guard expanded.hasPrefix("/") else {
+            return "Subagents can't work in \(raw) because it is not an absolute folder path. Do the work yourself."
+        }
+        let canonical = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
+        let home = URL(fileURLWithPath: homeDirectory.path).resolvingSymlinksInPath().standardizedFileURL.path
+        if let why = workspaceIneligibility(canonical, home: home) {
+            return
+                "Subagents can't work in \(raw) because \(why). "
+                + "Use a non-hidden project folder (for example under ~/projects) to delegate, or do the work yourself."
+        }
+        guard isDirectory(canonical) else {
+            return "Subagents can't work in \(raw) because it is not an existing folder. Do the work yourself."
+        }
+        return nil
     }
 
     /// The folder at `raw` wherever it is, for an agent that may reach all of them.
