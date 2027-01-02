@@ -24,7 +24,7 @@ final class BrowserToolbarArrangement {
     static let askItems = ["ask.history", "ask.new", askExpand, "ask.more"]
     /// Opens Ask's sidebar in a tab, as the pill does where it ends the toolbar.
     static let askExpand = "ask.expand"
-    private static let askDivider = NSToolbarItem.Identifier.inspectorTrackingSeparator.rawValue
+    static let askDivider = "ask.divider"
     /// What lies above a sidebar of tabs, up to its edge, and is no part of the person's order either.
     static let sidebarItems = ["sidebar.spaces", sidebarToggle, sidebarDivider]
     static let sidebarToggle = "sidebar"
@@ -137,19 +137,14 @@ final class BrowserToolbarArrangement {
 
     // MARK: - Actions - Panes
 
-    /// How wide Ask is before the toolbar divides above it. Until then its edge is still under the pill that
-    /// opens it, which stays where it is.
-    static func dividingWidth(for items: [String]) -> CGFloat { items.last == askToggle ? 93 : 1 }
-
     /// `items` as the toolbar shows them. Beside Ask, what belongs to it goes after the `askDivider`, with the pill
     /// that closes it still at the far end where the person has it last. The pill opens Ask in a tab too, so no other
     /// button does there.
-    static func dividing(_ items: [String], besideAsk: Bool, showingAskItems: Bool) -> [String] {
+    static func dividing(_ items: [String], besideAsk: Bool) -> [String] {
         guard besideAsk else { return items }
-        let shownItems = showingAskItems ? askItems : []
-        guard items.last == askToggle else { return items + [askDivider] + shownItems }
+        guard items.last == askToggle else { return items + [askDivider] + askItems }
         let page = Array(items.dropLast(1 + spacesBeforeToggle(in: items)))
-        return page + [askDivider] + shownItems.filter { $0 != askExpand } + [flexibleSpace, askToggle]
+        return page + [askDivider] + askItems.filter { $0 != askExpand } + [flexibleSpace, askToggle]
     }
 
     /// The person's items in a toolbar that shows `shown`, with the spaces `order` has where the toolbar divides.

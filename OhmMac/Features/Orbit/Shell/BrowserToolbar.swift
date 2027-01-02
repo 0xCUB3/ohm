@@ -36,6 +36,8 @@ final class BrowserToolbarState {
     var isShown = false
     /// Whether the sidebar of tabs is open.
     var showsSidebar = false
+    /// Whether Ask's pane slides, with the toolbar laid out for where it ends up.
+    var isAskSliding = false
     var layout = BrowserTabLayout.standard
     var isEditing = false
     /// Whether the window has Ask at all, which a locked Space keeps from use.
@@ -141,6 +143,8 @@ struct BrowserToolbarSplitAnchor: NSViewRepresentable {
     final class Handle {
         weak var view: NSView?
         var onWindowChange: (@MainActor (NSView) -> Void)?
+        /// Hears the width Ask's pane starts to slide to.
+        var onAskSlide: (@MainActor (CGFloat) -> Void)?
     }
 
     final class Anchor: NSView {
@@ -201,11 +205,15 @@ struct BrowserToolbarBridge: NSViewRepresentable {
         let toolbar = context.coordinator
         anchor.toolbar = toolbar
         toolbar.state.actions = anchor.actions
+        anchor.addSubview(toolbar.askEdge)
         splitAnchor.onWindowChange = { [weak toolbar] in toolbar?.attachSplits(from: $0) }
+        splitAnchor.onAskSlide = { [weak toolbar] in toolbar?.askSlides(to: $0) }
         if let view = splitAnchor.view, view.window != nil { toolbar.attachSplits(from: view) }
         return anchor
     }
     func updateNSView(_ anchor: Anchor, context: Context) {
+        let isMirrored = context.environment.layoutDirection == .rightToLeft
+        context.coordinator.askEdge.userInterfaceLayoutDirection = isMirrored ? .rightToLeft : .leftToRight
         update(context.coordinator.state, anchor.actions)
     }
 }
@@ -386,7 +394,8 @@ struct BrowserToolbarLocation: View {
     private var content: some View {
         let editor = (state.paletteController?.isPresented ?? state.isEditing) ? state.actions?.editor() : nil
         if OrbitTopbarView.usesCompactToolbar(in: state.model, layout: state.layout) {
-            OrbitTopbarView(model: state.model, compact: true, editor: editor, page: state.page)
+            OrbitTopbarView(
+                model: state.model, compact: true, editor: editor, page: state.page, isSliding: state.isAskSliding)
         } else {
             let showsSeparateStrip = OrbitTopbarView.showsSeparateStrip(in: state.model, layout: state.layout)
             let space = state.model.browser.shownSpace
@@ -406,6 +415,22 @@ struct BrowserToolbarLocation: View {
             .animation(motion, value: agents.isEmpty)
             .frame(maxWidth: .infinity).frame(height: 36).clipShape(Capsule())
             .modifier(OrbitTabStripSurface(isShown: true))
+            .modifier(BrowserToolbarGlide(isSliding: state.isAskSliding))
+        }
+    }
+}
+
+/// Brings an item to the width the toolbar has just given it along with a pane that slides.
+private struct BrowserToolbarGlide: ViewModifier {
+    let isSliding: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        GeometryReader { proxy in
+            content.frame(width: proxy.size.width, height: proxy.size.height)
+                .animation(
+                    isSliding ? OhmMotion.resolved(OhmMotion.pane, reduceMotion: reduceMotion) : nil,
+                    value: proxy.size.width)
         }
     }
 }
@@ -415,6 +440,8 @@ final class BrowserToolbarLocationHost: BrowserToolbarHost<
     ModifiedContent<BrowserToolbarLocation, BrowserToolbarContext>
 >
 {
+    /// The field as it was when a pane started to slide, and when it gets to where the pane leaves it.
+    private var glide: (start: CGRect, end: CFTimeInterval)?
     private lazy var narrowest = widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
     private lazy var widest = widthAnchor.constraint(lessThanOrEqualToConstant: 0)
 
@@ -426,6 +453,43 @@ final class BrowserToolbarLocationHost: BrowserToolbarHost<
         fit(state.locationWidths)
         NSLayoutConstraint.activate([narrowest, widest, heightAnchor.constraint(equalToConstant: 36)])
     }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
+        guard let superview else { return }
+        superview.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(itemMoved), name: NSView.frameDidChangeNotification, object: superview)
+    }
+
+    /// Has the field glide to wherever the toolbar places it next, for a pane that starts to slide. A strip of tabs
+    /// has all the room there is, and glides within it.
+    func startGlide() {
+        guard narrowest.constant == widest.constant, let layer = superview?.layer else { return }
+        glide = ((layer.presentation() ?? layer).frame, CACurrentMediaTime() + OhmMotion.paneDuration)
+    }
+
+    /// Starts the field from where it shows, within the item. What it holds takes its new width from its leading edge.
+    @objc private func itemMoved() {
+        guard let glide, let item = superview, let layer, let shown = item.layer?.presentation() else { return }
+        let duration = glide.end - CACurrentMediaTime()
+        guard duration > 0, abs(item.frame.minX - glide.start.minX) >= 1 else { return }
+        // The toolbar brings an item that kept its center to its new place itself, over many more moves.
+        if abs(item.frame.midX - glide.start.midX) < 1 { self.glide = nil }
+        let offset = (layer.presentation()?.position.x ?? layer.position.x) - layer.position.x
+        let move = CABasicAnimation(keyPath: "position.x")
+        move.isAdditive = true
+        let isMirrored = userInterfaceLayoutDirection == .rightToLeft
+        let distance =
+            isMirrored ? shown.frame.maxX - item.frame.maxX : shown.frame.minX - item.frame.minX
+        move.fromValue = distance + offset
+        move.toValue = 0
+        move.duration = duration
+        move.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(move, forKey: "glide")
+    }
+
     func fit(_ widths: ClosedRange<CGFloat>) {
         if narrowest.constant != widths.lowerBound { narrowest.constant = widths.lowerBound }
         if widest.constant != widths.upperBound { widest.constant = widths.upperBound }

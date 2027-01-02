@@ -40,7 +40,9 @@ final class OrbitAskHeader {
     /// Counts the times the chat list opened, from the title or from the toolbar's overflow menu.
     var threadListOpenings = 0
     var recentlySettled: Settled?
-    @ObservationIgnored var content: Content?
+    @ObservationIgnored var content: Content? { didSet { if content != nil { contentRevision += 1 } } }
+    /// Counts the conversations that took the header, for what was made before one did.
+    private(set) var contentRevision = 0
 
     // MARK: - Mutators
 

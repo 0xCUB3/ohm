@@ -8,6 +8,8 @@ struct OrbitMacShellView: View {
 
     private static let minimumAskWidth: CGFloat = 270
     private static let maximumAskWidth: CGFloat = 640
+    /// How long a window settles before it makes Ask's sidebar.
+    private static let askDrawerDelay: Duration = .seconds(1)
     private static let maximumSidebarWidth: CGFloat = 420
     private static let downloadQuickLookTag = "download"
     /// The least the sidebar takes, and what it takes at first.
@@ -37,7 +39,8 @@ struct OrbitMacShellView: View {
     @State private var showsAskDrawer = false
     /// Reopening the sidebar before AppKit has hidden the inspector grows a narrow window by a sidebar.
     @State private var waitsForDrawerToHide = false
-    /// Whether Ask's sidebar has been open. A window makes it then, and keeps it for the next time.
+    /// Whether the window has made Ask's sidebar, which it keeps for each time it opens. With Ask awake, it does that
+    /// while nothing moves.
     @State private var hasAskDrawer = false
     @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
     @AppStorage(OrbitAskTabView.hidesChatListKey) private var hidesChatList = false
@@ -80,7 +83,11 @@ struct OrbitMacShellView: View {
 
     /// On a narrow split-screen window, opening Ask temporarily borrows the sidebar's space.
     private var drawerNeedsSidebarSpace: Bool {
-        layout.showsSidebar && (isAskDrawerVisible || waitsForDrawerToHide)
+        (isAskDrawerVisible || waitsForDrawerToHide) && lacksRoomForSidebarBesideAsk
+    }
+
+    private var lacksRoomForSidebarBesideAsk: Bool {
+        layout.showsSidebar
             && windowWidth < Self.sidebarWidth + BrowserToolbarState.minimumPageWidth(besideSidebar: true)
                 + Self.minimumAskWidth + 2 * Self.dividerWidth
     }
@@ -152,6 +159,15 @@ struct OrbitMacShellView: View {
 
     private var clampedAskDrawerWidth: CGFloat {
         min(drawerLimit, max(Self.minimumAskWidth, CGFloat(askDrawerWidth)))
+    }
+
+    /// The width Ask's sidebar opens to: the person's, or as much of it as the page's own least leaves in the window.
+    private var openingAskDrawerWidth: CGFloat {
+        let takesSidebar = showsSidebar && lacksRoomForSidebarBesideAsk
+        let page = usesToolbar ? BrowserToolbarState.minimumPageWidth(besideSidebar: showsSidebar && !takesSidebar) : 0
+        let room = (detail.stripWidth ?? detail.frame.width) + (takesSidebar ? clampedSidebarWidth : 0)
+        let wanted = min(Self.maximumAskWidth, CGFloat(askDrawerWidth))
+        return max(Self.minimumAskWidth, min(wanted, room - page - Self.dividerWidth))
     }
 
     private var clampedSidebarWidth: CGFloat {
@@ -481,7 +497,7 @@ struct OrbitMacShellView: View {
         let base = BrowserMacWindowKind.browserMinimumContentSize.width
         guard usesToolbar, isAskDrawerVisible else { return base }
         let page = BrowserToolbarState.minimumPageWidth(besideSidebar: false)
-        return max(base, page + 1 + Self.minimumAskWidth)
+        return max(base, page + Self.dividerWidth + Self.minimumAskWidth)
     }
 
     private func updateToolbar(_ state: BrowserToolbarState, _ actions: BrowserToolbarState.Actions) {
@@ -597,7 +613,7 @@ struct OrbitMacShellView: View {
             edge: .trailing, peek: Binding(get: { askPeek }, set: moveAskPeek), isAvailable: canPeekAsk,
             width: clampedAskDrawerWidth, paletteController: paletteController,
             closesOnClick: closesAskPeek,
-            keepsMounted: ohm?.intelligence?.ask != nil,
+            mountsEarly: ohm?.intelligence?.ask != nil,
             onApproach: prefetchAskDrawerChat
         ) {
             askPeekControls
@@ -642,7 +658,7 @@ struct OrbitMacShellView: View {
         let shellSpace = shellSpace
         return VStack(spacing: 0) {
             if !isReaderFocusMode && !layout.showsSidebar {
-                OrbitSeparateStripHost(model: model, layout: layout, usesToolbar: usesToolbar)
+                OrbitSeparateStripHost(model: model, detail: detail, layout: layout, usesToolbar: usesToolbar)
             }
             HStack(spacing: 0) {
                 OrbitWebContentSurface(
@@ -683,6 +699,7 @@ struct OrbitMacShellView: View {
             $0.frame(in: .named(shellSpace))
         } action: {
             if detail.frame != $0 { detail.frame = $0 }
+            if let width = detail.stripWidth, abs($0.width - width) < 1 { detail.stripWidth = nil }
             if waitsForDrawerToHide, $0.width >= windowWidth - 1 {
                 withAnimation(paneAnimation) { waitsForDrawerToHide = false }
             }
@@ -705,6 +722,12 @@ struct OrbitMacShellView: View {
         }
         .onChange(of: isAskDrawerVisible, initial: true) { _, isVisible in
             if isVisible { hasAskDrawer = true }
+        }
+        .task(id: canShowAskDrawer && ohm?.intelligence != nil) {
+            guard canShowAskDrawer, ohm?.intelligence != nil, !hasAskDrawer,
+                (try? await Task.sleep(for: Self.askDrawerDelay)) != nil
+            else { return }
+            hasAskDrawer = true
         }
         .inspector(isPresented: inspector) {
             Group {
@@ -908,7 +931,7 @@ struct OrbitMacShellView: View {
     private func scheduleSettleClear() {
         settleTask?.cancel()
         settleTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled else { return }
             clearSettling()
         }
@@ -918,6 +941,7 @@ struct OrbitMacShellView: View {
         settleTask?.cancel()
         settleTask = nil
         if settling != nil { settling = nil }
+        if detail.stripWidth != nil { detail.stripWidth = nil }
     }
 
     private func prefetchAskDrawerChat() {
@@ -962,15 +986,16 @@ struct OrbitMacShellView: View {
     private func moveAskDrawer(toShown shown: Bool) {
         guard showsAskDrawer != shown else { return }
         var change = cardChange(toSidebar: showsSidebar, ask: shown)
-        if shown {
-            change.trailing += min(
-                detail.frame.width - minimumPageWidth, clampedAskDrawerWidth + Self.dividerWidth)
-        } else {
-            let ask = askDrawerAnchor.view.map { Double($0.bounds.width) } ?? Double(clampedAskDrawerWidth)
-            change.trailing -= ask + Self.dividerWidth
-        }
+        let width = shown ? openingAskDrawerWidth : askDrawerAnchor.view?.bounds.width ?? clampedAskDrawerWidth
+        let taken = (width + Self.dividerWidth) * (shown ? 1 : -1)
+        change.trailing += shown ? min(detail.frame.width - minimumPageWidth, taken) : taken
         settlePages(insetBy: change)
         beginSettling(insetBy: change, alignment: .leading)
+        if !reduceMotion {
+            detail.stripWidth = (detail.stripWidth ?? detail.frame.width) - taken
+            scheduleSettleClear()
+        }
+        toolbarSplitAnchor.onAskSlide?(shown ? width : 0)
         showsAskDrawer = shown
     }
 
@@ -1168,6 +1193,7 @@ struct OrbitMacShellView: View {
             moveAskDrawer(toShown: false)
         } else {
             // Another surface takes the page's place at once.
+            toolbarSplitAnchor.onAskSlide?(0)
             showsAskDrawer = false
         }
         if shouldRestorePageFocus, let page = model.pages.activePage {
@@ -1798,6 +1824,7 @@ private struct OrbitDeviceDockHost: View {
 
 private struct OrbitSeparateStripHost: View {
     let model: BrowserRootModel
+    let detail: OrbitShellDetail
     let layout: BrowserTabLayout
     let usesToolbar: Bool
 
@@ -1809,7 +1836,12 @@ private struct OrbitSeparateStripHost: View {
                 OrbitToolbarAccentBackground.accent(in: model, enabled: usesToolbar && layout.inline)?.toolbarScheme
                 ?? colorScheme
             VStack(spacing: 0) {
-                OrbitTopbarView(model: model, compact: false, isCompactFallback: layout.inline)
+                OrbitTopbarView(
+                    model: model, compact: false, isCompactFallback: layout.inline, isSliding: detail.stripWidth != nil
+                )
+                .frame(width: detail.stripWidth)
+                // It may be wider than its place while Ask leaves, and asks no more room of the window for that.
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 Divider()
             }
             .environment(\.colorScheme, scheme)
@@ -1971,6 +2003,9 @@ private struct OrbitStartPageToolbarBackground: View {
 final class OrbitShellDetail {
     var frame = CGRect(x: 0, y: 0, width: 800, height: 600)
     @ObservationIgnored var paneWidth: CGFloat = 0
+    /// The width the separate strip ends up with while Ask slides. It takes that at once and its tabs glide there:
+    /// measuring them again for every width on the way falls behind the slide.
+    var stripWidth: CGFloat?
 }
 
 private struct OrbitShellSettling: Equatable {
@@ -2044,7 +2079,7 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
     }
 
     @MainActor
-    final class AnchorView: NSView {
+    final class AnchorView: OrbitEventMonitorView {
         /// Whether the split draws no line beside this pane. It can still be dragged there.
         var hidesDivider = false { didSet { if hidesDivider != oldValue { dressDivider() } } }
         /// Whether AppKit opens this pane for a pointer that rests at the window's edge, as it does from macOS 27.
@@ -2057,11 +2092,14 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
         private weak var observedSplit: NSSplitView?
         var wantedWidth: Double?
         private var pendingWidth: Double?
+        /// Whether the mouse went down on the line beside the pane, and hasn't since come up or gone down elsewhere.
+        private var isDividerPressed = false
+        override var events: NSEvent.EventTypeMask { [.leftMouseDown, .leftMouseUp] }
         /// The width last asked for and the room there was, so that one the window has no room for isn't asked again.
         private var asked: (width: Double, room: CGFloat)?
         private var commitTask: Task<Void, Never>?
 
-        deinit {
+        isolated deinit {
             commitTask?.cancel()
             NotificationCenter.default.removeObserver(self)
         }
@@ -2090,9 +2128,30 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             attachSplitObserver()
+            let center = NotificationCenter.default
+            for (name, sender) in [
+                (NSWindow.didResignKeyNotification, window as Any?), (NSApplication.didResignActiveNotification, NSApp),
+            ] {
+                center.removeObserver(self, name: name, object: nil)
+                guard window != nil else { continue }
+                center.addObserver(self, selector: #selector(releaseDivider), name: name, object: sender)
+            }
         }
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func handle(_ event: NSEvent) -> Bool {
+            isDividerPressed = event.type == .leftMouseDown && pressesDivider(event)
+            return false
+        }
+
+        /// The split takes a press on its line itself, or has a view of its own there, outside its panes.
+        private func pressesDivider(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window, let split = observedSplit,
+                let pressed = window.contentView?.superview?.hitTest(event.locationInWindow)
+            else { return false }
+            return pressed.isDescendant(of: split) && !split.arrangedSubviews.contains(where: pressed.isDescendant)
+        }
+
+        @objc private func releaseDivider() { isDividerPressed = false }
 
         func attachSplitObserver() {
             let split = onResize == nil ? nil : enclosingSplitView()
@@ -2155,8 +2214,10 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
         @objc private func splitDidResize() {
             dressDivider()
             guard onResize != nil, let window, !window.inLiveResize, let (_, pane, _) = openPane else { return }
-            // A button that opens or closes the pane acts once the mouse is up, so only a drag has it down.
-            if NSEvent.pressedMouseButtons & 1 != 0, pane.frame.width > 0 {
+            // A drag anywhere else can go on while the pane slides or the window takes its room.
+            if isDividerPressed, pane.frame.width > 0, let event = NSApp.currentEvent,
+                event.type == .leftMouseDragged, event.window === window
+            {
                 pendingWidth = Double(pane.frame.width)
             }
             scheduleCommit()
@@ -2186,6 +2247,7 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
                     self.scheduleCommit()
                     return
                 }
+                self.isDividerPressed = false
                 self.flushPendingWidth()
             }
         }
@@ -2303,8 +2365,9 @@ private struct EdgePeekHost<Panel: View>: View {
     var lightGround = Color(nsColor: .controlBackgroundColor)
     /// Whether a click outside the panel, at a point in the window, puts it away at once.
     var closesOnClick: (NSPoint) -> Bool = { _ in false }
-    /// Keeps the panel mounted (hidden and non-interactive) while available so the first peek does not hitch.
-    var keepsMounted = false
+    /// Mounts the panel, hidden and non-interactive, as the pointer comes near, so the peek does not hitch. Mounted any
+    /// sooner, it would be made again in the first frame of each slide of the pane it stands in for.
+    var mountsEarly = false
     /// Called when the pointer enters the trigger edge so content can prefetch before the dwell ends.
     var onApproach: () -> Void = {}
     @ViewBuilder let panel: () -> Panel
@@ -2312,6 +2375,7 @@ private struct EdgePeekHost<Panel: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
+    @State private var isNear = false
 
     /// How much solid ground lies on the material, which alone turns gray over a page of the other appearance.
     private var groundOpacity: Double { reduceTransparency ? 1 : 0.92 }
@@ -2322,7 +2386,7 @@ private struct EdgePeekHost<Panel: View>: View {
 
     var body: some View {
         let isShown = peek == .shown
-        let isMounted = peek != .away || (keepsMounted && isAvailable)
+        let isMounted = peek != .away || isNear
         let margin = isShown ? SidebarPageCard.margin : 0
         let shape = RoundedRectangle(cornerRadius: isShown ? 16 : 0, style: .continuous)
         let ground = colorScheme == .light ? lightGround : Color(nsColor: .controlBackgroundColor)
@@ -2368,7 +2432,7 @@ private struct EdgePeekHost<Panel: View>: View {
                 EdgePeekPointerArea(
                     isShown: isShown,
                     // A page's scroll bar is at its trailing edge, and a pointer on its way there is moving.
-                    waitsForStillness: edge == .trailing, closesOnClick: closesOnClick, onApproach: onApproach
+                    waitsForStillness: edge == .trailing, closesOnClick: closesOnClick, onApproach: approach
                 ) { peek = $0 ? .shown : .away }
                 .frame(width: isShown ? width + 2 * SidebarPageCard.margin : Self.edgeWidth)
                 .transaction { $0.animation = nil }
@@ -2378,11 +2442,25 @@ private struct EdgePeekHost<Panel: View>: View {
             if !canShow, peek == .shown { peek = .away }
         }
         .task(id: peek) {
-            guard peek == .pinning else { return }
-            // AppKit moves the split in its own time and doesn't say when it is done.
-            try? await Task.sleep(for: .milliseconds(400))
-            if !Task.isCancelled { peek = .away }
+            guard peek == .pinning, await outlastsSlide() else { return }
+            peek = .away
         }
+        .task(id: isAvailable) {
+            guard !isAvailable, isNear, await outlastsSlide() else { return }
+            isNear = false
+        }
+    }
+
+    // MARK: - Actions
+
+    private func approach() {
+        if mountsEarly { isNear = true }
+        onApproach()
+    }
+
+    /// AppKit moves the split in its own time and doesn't say when it is done.
+    private func outlastsSlide() async -> Bool {
+        (try? await Task.sleep(for: .milliseconds(400))) != nil
     }
 }
 

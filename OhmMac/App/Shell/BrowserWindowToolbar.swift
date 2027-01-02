@@ -7,9 +7,10 @@ import SwiftUI
 final class BrowserWindowToolbar: NSObject {
     // MARK: - Static Variables
 
-    private static let askItemsWidth: CGFloat = 216
     private static let spacePriority = NSToolbarItem.VisibilityPriority(rawValue: 1)
     private static let restlessFlips = 20
+    /// How long Ask's pane stands still before a slide that ended somewhere else is over.
+    private static let slideRest: Duration = .milliseconds(400)
     private static let itemsAfterTransient = [
         "downloads", "share", "activity", "newTab", BrowserToolbarArrangement.askToggle,
     ]
@@ -34,7 +35,15 @@ final class BrowserWindowToolbar: NSObject {
     private var isFollowing = false
     private var visibility: [NSToolbarItem.Identifier: NSKeyValueObservation] = [:]
     private var flips = 0
-    private var lastAskArrangementState: (besideAsk: Bool, showsAskItems: Bool)?
+    private var isArrangedBesideAsk = false
+    /// What the items were made from that a conversation fills in.
+    private var revisions: [NSToolbarItem.Identifier: Int] = [:]
+    /// The width Ask's pane slides to. The toolbar takes its place for it at once: AppKit would lay all of it out again
+    /// for each frame of the slide, and falls behind it.
+    private var askDestination: CGFloat?
+    private var slideEnd: Task<Void, Never>?
+    /// What the toolbar divides at above Ask, which is where its pane is, or is going.
+    let askEdge = BrowserToolbarAskEdge()
     private var lastDressedAskState: (width: CGFloat, appearance: NSAppearance.Name?)?
     private var lastMeasuredPage: ClosedRange<CGFloat>?
 
@@ -44,18 +53,24 @@ final class BrowserWindowToolbar: NSObject {
         return (widths.lowerBound - (flips < Self.restlessFlips ? 0 : 4))...widths.upperBound
     }
 
-    private var askWidth: CGFloat {
+    private var askWidth: CGFloat { askDestination ?? askPaneWidth }
+
+    private var askPaneWidth: CGFloat {
         guard let pane = askSplit?.arrangedSubviews.last, askSplit?.window != nil, !pane.isHidden else { return 0 }
         return pane.frame.width
     }
 
+    /// How much of the toolbar Ask lies under, or is about to. Glass that Ask leaves takes its tint from the page again
+    /// over many frames, each of which lays the toolbar out, so that waits for the end of the slide.
+    private var coveredWidth: CGFloat { max(askWidth, askPaneWidth).rounded(.up) }
+
     private var page: ClosedRange<CGFloat> {
-        guard let split = sidebarSplit, split.window != nil, let pane = split.arrangedSubviews.first else {
+        guard let split = sidebarSplit, split.window != nil else {
             let width = window?.contentLayoutRect.width ?? BrowserMacWindowKind.browserContentSize.width
             return 0...(width > 0 ? width : BrowserMacWindowKind.browserContentSize.width)
         }
-        let start = pane.isHidden ? 0 : max(0, pane.frame.maxX)
-        return start...max(start, split.bounds.width - askWidth)
+        askEdge.askWidth = askWidth
+        return askEdge.page(in: split)
     }
 
     private var leadingItems: [String] {
@@ -157,6 +172,38 @@ final class BrowserWindowToolbar: NSObject {
         measure(force: true)
     }
 
+    /// Makes room above Ask's pane for the `width` it starts to slide to.
+    func askSlides(to width: CGFloat) {
+        guard state.isShown, width != askWidth else { return }
+        askDestination = width
+        state.isAskSliding = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        takeAskWidth()
+        endSlide(after: Self.slideRest)
+    }
+
+    private func endSlide(after rest: Duration) {
+        slideEnd?.cancel()
+        slideEnd = Task {
+            guard (try? await Task.sleep(for: rest)) != nil else { return }
+            askDestination = nil
+            state.isAskSliding = false
+            takeAskWidth()
+            if lastDressedAskState?.width ?? 0 > 0, askWidth == 0 { dressAskItems() }
+        }
+    }
+
+    /// Divides the toolbar where Ask's pane is, or is going.
+    private func takeAskWidth() {
+        guard state.isShown, (askWidth > 0) != isArrangedBesideAsk else { return measure() }
+        if state.isAskSliding { glide(takePlace) } else { takePlace() }
+    }
+
+    private func takePlace() {
+        measure()
+        arrange()
+        dressAskItems()
+    }
+
     private func follow() {
         guard window != nil, !isFollowing else { return }
         isFollowing = true
@@ -186,8 +233,7 @@ final class BrowserWindowToolbar: NSObject {
             Task { items.forEach(fillOverflow) }
         }
         measure()
-        let roundedAskWidth = askWidth > 0 ? max(1, askWidth.rounded()) : 0
-        let nextDress = (width: roundedAskWidth, appearance: window?.effectiveAppearance.name)
+        let nextDress = (width: coveredWidth, appearance: window?.effectiveAppearance.name)
         let shouldDress =
             lastDressedAskState.map {
                 (nextDress.width > 0 && $0 != nextDress) || (nextDress.width == 0 && $0.width > 0)
@@ -211,11 +257,11 @@ final class BrowserWindowToolbar: NSObject {
 
     /// Keeps items above Ask in the window's appearance while the rest follow the page color.
     private func dressAskItems() {
-        guard let window, let bar = window.standardWindowButton(.closeButton)?.superview?.superview else { return }
-        let roundedAskWidth = askWidth > 0 ? max(1, askWidth.rounded()) : 0
-        lastDressedAskState = (width: roundedAskWidth, appearance: window.effectiveAppearance.name)
-        let page = page
-        let shouldReset = askWidth == 0
+        guard let window, let bar = titlebar else { return }
+        let width = coveredWidth
+        lastDressedAskState = (width: width, appearance: window.effectiveAppearance.name)
+        let ask = askEdge.ask(covering: width, beside: page)
+        let shouldReset = width == 0
         func dress(_ view: NSView) {
             for part in view.subviews {
                 if shouldReset {
@@ -224,10 +270,10 @@ final class BrowserWindowToolbar: NSObject {
                     continue
                 }
                 let place = part.convert(part.bounds, to: nil)
-                let isOverAsk = place.minX >= page.upperBound
+                let isOverAsk = place.minX >= ask.lowerBound && place.maxX <= ask.upperBound
                 let own = isOverAsk ? window.effectiveAppearance : nil
                 if part.appearance != own { part.appearance = own }
-                if !isOverAsk, place.maxX > page.upperBound { dress(part) }
+                if !isOverAsk, place.maxX > ask.lowerBound, place.minX < ask.upperBound { dress(part) }
             }
         }
         dress(bar)
@@ -246,6 +292,11 @@ final class BrowserWindowToolbar: NSObject {
             return
         }
         guard let kind = BrowserToolbarItem.named(item.itemIdentifier.rawValue, in: state) else { return }
+        let revision = kind.revision(state)
+        if revision != revisions[item.itemIdentifier, default: 0] {
+            revisions[item.itemIdentifier] = revision
+            kind.remake(item, in: state)
+        }
         kind.refreshTitle(of: item)
         // Observe action artwork here. The deferred overflow callback runs outside observation tracking.
         if kind.icon != nil, let row = item.menuFormRepresentation {
@@ -266,12 +317,8 @@ final class BrowserWindowToolbar: NSObject {
         let items = shownItems(of: next)
         guard !toolbar.customizationPaletteIsRunning, !isUnkept else { return }
         arrangement = next
-        let width = askWidth
-        let shown =
-            leadingItems
-            + BrowserToolbarArrangement.dividing(
-                items, besideAsk: width >= BrowserToolbarArrangement.dividingWidth(for: items),
-                showingAskItems: width >= Self.askItemsWidth)
+        isArrangedBesideAsk = askWidth > 0
+        let shown = leadingItems + BrowserToolbarArrangement.dividing(items, besideAsk: isArrangedBesideAsk)
         guard toolbar.itemIdentifiers.map(\.rawValue) != shown else { return }
         let wasArranging = isArranging
         isArranging = true
@@ -282,10 +329,25 @@ final class BrowserWindowToolbar: NSObject {
         isArranging = wasArranging
     }
 
-    /// Suppresses AppKit's insertion animations while panes slide without touching hosted SwiftUI views.
+    private var titlebar: NSView? { window?.standardWindowButton(.closeButton)?.superview?.superview }
+
+    /// Moves the items to where `change` has them along with Ask's pane, glass and all.
+    private func glide(_ change: () -> Void) {
+        toolbar.items.lazy.compactMap { $0.view as? BrowserToolbarLocationHost }.first?.startGlide()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = OhmMotion.paneDuration
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            context.allowsImplicitAnimation = true
+            change()
+            titlebar?.layoutSubtreeIfNeeded()
+        }
+    }
+
+    /// Suppresses AppKit's insertion animations without touching hosted SwiftUI views. What glides along with Ask's pane
+    /// goes on.
     private func withoutAnimation(_ change: () -> Void) {
         change()
-        guard let bar = window?.standardWindowButton(.closeButton)?.superview?.superview else { return }
+        guard !state.isAskSliding, let bar = titlebar else { return }
         bar.layoutSubtreeIfNeeded()
         func settle(_ view: NSView) {
             if view is any BrowserToolbarHostedView { return }
@@ -332,20 +394,11 @@ final class BrowserWindowToolbar: NSObject {
 
     @objc private func paneMoved() {
         guard state.isShown else { return }
-        measure()
-        let width = askWidth
-        let items = arrangement.items(showing: shownExtensions)
-        let nextState = (width >= BrowserToolbarArrangement.dividingWidth(for: items), width >= Self.askItemsWidth)
-        if lastAskArrangementState.map({ $0 != nextState }) ?? true {
-            lastAskArrangementState = nextState
-            Task {
-                guard state.isShown else { return }
-                arrange()
-                dressAskItems()
-            }
-        } else if width == 0, lastDressedAskState?.width ?? 0 > 0 {
-            dressAskItems()
+        if let askDestination {
+            return endSlide(after: abs(askPaneWidth - askDestination) < 1 ? .zero : Self.slideRest)
         }
+        measure()
+        if (askWidth > 0) != isArrangedBesideAsk { Task { takeAskWidth() } }
     }
 
     private func itemsChanged() {
@@ -414,22 +467,26 @@ extension BrowserWindowToolbar: NSToolbarDelegate {
         let names =
             [BrowserToolbarArrangement.location] + BrowserToolbarArrangement.askItems
             + BrowserToolbarArrangement.sidebarItems
-        return Set(names.map { .init($0) } + [.inspectorTrackingSeparator])
+        return Set((names + [BrowserToolbarArrangement.askDivider]).map { .init($0) })
     }
 
     func toolbar(_ toolbar: NSToolbar, itemIdentifier: NSToolbarItem.Identifier, canBeInsertedAt index: Int) -> Bool {
         guard index != NSNotFound else { return true }
         let ids = toolbar.itemIdentifiers
         let start = ids.firstIndex(of: .sidebarTrackingSeparator).map { $0 + 1 } ?? 0
-        return (start...(ids.firstIndex(of: .inspectorTrackingSeparator) ?? ids.count)).contains(index)
+        return (start...(ids.firstIndex(of: .init(BrowserToolbarArrangement.askDivider)) ?? ids.count)).contains(index)
     }
 
     func toolbar(
         _ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
         willBeInsertedIntoToolbar isInserted: Bool
     ) -> NSToolbarItem? {
+        if identifier.rawValue == BrowserToolbarArrangement.askDivider {
+            return NSTrackingSeparatorToolbarItem(identifier: identifier, splitView: askEdge, dividerIndex: 0)
+        }
         let item = BrowserToolbarItem.named(identifier.rawValue, in: state)?.make(for: self, inPalette: !isInserted)
         guard isInserted, let item else { return item }
+        revisions[identifier] = BrowserToolbarItem.named(identifier.rawValue, in: state)?.revision(state)
         refresh(item)
         visibility[identifier] = item.observe(\.isVisible) { [weak self] item, _ in
             MainActor.assumeIsolated { self?.itemFlipped(item) }

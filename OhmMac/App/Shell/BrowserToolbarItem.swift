@@ -119,6 +119,7 @@ struct BrowserToolbarItem {
     static let askHistory = BrowserToolbarItem(
         name: BrowserToolbarArrangement.askItems[0], title: String(localized: "Recent Chats"),
         symbol: "clock.arrow.circlepath", isShown: { $0.canShowAsk },
+        revision: { $0.askHeader.contentRevision },
         view: { $0.askHeader.content?.history() ?? NSView() },
         popover: Popover { state, _ in state.askHeader.content?.threads() ?? NSViewController() })
     static let askNew = BrowserToolbarItem(
@@ -131,6 +132,7 @@ struct BrowserToolbarItem {
     static let askMore = BrowserToolbarItem(
         name: BrowserToolbarArrangement.askItems[3], title: String(localized: "More actions"), symbol: "ellipsis",
         help: String(localized: "More actions"), isEnabled: { $0.activeDrawerThreadID != nil },
+        revision: { $0.askHeader.contentRevision },
         menu: { $0.askHeader.content?.actions() ?? NSMenu() })
 
     static let all = [
@@ -152,6 +154,8 @@ struct BrowserToolbarItem {
     var showsViewInPalette = false
     var isShown: @MainActor (BrowserToolbarState) -> Bool = { _ in true }
     var isEnabled: @MainActor (BrowserToolbarState) -> Bool = { _ in true }
+    /// Which state the view and the menu are made from, where that comes later than the item or is replaced.
+    var revision: @MainActor (BrowserToolbarState) -> Int = { _ in 0 }
     var view: (@MainActor (BrowserToolbarState) -> NSView)?
     var menu: (@MainActor (BrowserToolbarState) -> NSMenu)?
     var popover: Popover?
@@ -211,6 +215,16 @@ struct BrowserToolbarItem {
         // Last in line, it would be the first in the overflow menu, and it stays as Ask's pane moves.
         if name == BrowserToolbarArrangement.askToggle { item.visibilityPriority = .init(rawValue: 500) }
         return item
+    }
+
+    /// Makes what `item` shows again, from what `state` has by now.
+    func remake(_ item: NSToolbarItem, in state: BrowserToolbarState) {
+        if let view {
+            item.view = view(state)
+        } else if let menu {
+            (item as? NSMenuToolbarItem)?.menu = menu(state)
+        }
+        item.menuFormRepresentation?.submenu = nil
     }
 
     func refreshTitle(of item: NSToolbarItem) {
