@@ -365,7 +365,14 @@ struct OrbitAskComposerView: View {
         }
     }
     private func agentCommandRows(matching query: String) -> [OrbitAskSuggestion] {
-        let rows = HarnessCommand.matching(query, in: commands).map {
+        var rows: [OrbitAskSuggestion] = []
+        if !hostProviders.isEmpty, query.isEmpty || "model".localizedCaseInsensitiveContains(query) {
+            rows.append(
+                OrbitAskSuggestion(
+                    id: "/model", title: "/model", detail: String(localized: "Switch model"),
+                    symbol: "sparkles", action: .chooseModel))
+        }
+        rows += HarnessCommand.matching(query, in: commands).map {
             OrbitAskSuggestion(
                 id: "/" + $0.name, title: "/" + $0.name, detail: $0.summary, subtitle: $0.hint, symbol: "slash.circle",
                 action: .write("/" + $0.name))
@@ -1289,6 +1296,14 @@ struct OrbitAskComposerView: View {
             let written = mention.replaced(with: words, in: draftText)
             replaceDraft(written.text, caret: written.caret)
         case .chooseFolder: chooseOtherFolder()
+        case .chooseModel:
+            if let mention {
+                var text = draftText
+                let offset = text.utf16.distance(from: text.startIndex, to: mention.range.lowerBound)
+                text.removeSubrange(mention.range)
+                replaceDraft(text, caret: offset)
+            }
+            showsModels = true
         }
     }
 

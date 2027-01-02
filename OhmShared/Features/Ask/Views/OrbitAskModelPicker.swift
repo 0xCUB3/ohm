@@ -8,6 +8,25 @@ struct OrbitAskModelPicker: View {
     private enum Shelf: Hashable {
         case favorites
         case provider(String)
+
+        var rawValue: String {
+            switch self {
+            case .favorites: "favorites"
+            case .provider(let id): "provider:\(id)"
+            }
+        }
+
+        init?(rawValue: String) {
+            if rawValue == "favorites" {
+                self = .favorites
+            } else if rawValue.hasPrefix("provider:") {
+                let id = String(rawValue.dropFirst("provider:".count))
+                guard !id.isEmpty else { return nil }
+                self = .provider(id)
+            } else {
+                return nil
+            }
+        }
     }
 
     private struct Choice: Identifiable {
@@ -37,6 +56,7 @@ struct OrbitAskModelPicker: View {
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("ohm.ask.favoriteModels") private var favoriteIDs = ""
+    @AppStorage("ohm.ask.modelPickerShelf") private var savedShelf = ""
     @State private var shelf: Shelf?
     @State private var query = ""
     @State private var highlightedID: String?
@@ -56,8 +76,15 @@ struct OrbitAskModelPicker: View {
     private var favorites: [String] { favoriteIDs.split(separator: "\n").map(String.init) }
     private var selectedID: String? { selectedProviderID.flatMap { id in selectedModelID.map { "\(id)/\($0)" } } }
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
+    private var restoredShelf: Shelf? {
+        guard let parsed = Shelf(rawValue: savedShelf) else { return nil }
+        switch parsed {
+        case .favorites: return .favorites
+        case .provider(let id): return providers.contains(where: { $0.id == id }) ? .provider(id) : nil
+        }
+    }
     private var shownShelf: Shelf {
-        shelf ?? (selectedProviderID ?? providers.first?.id).map(Shelf.provider) ?? .favorites
+        shelf ?? restoredShelf ?? (selectedProviderID ?? providers.first?.id).map(Shelf.provider) ?? .favorites
     }
     private var shownProvider: BrowserAskProvider? {
         guard trimmedQuery.isEmpty, case .provider(let id) = shownShelf else { return nil }
@@ -111,12 +138,14 @@ struct OrbitAskModelPicker: View {
         OrbitFlyoutRail(
             isFavoritesSelected: trimmedQuery.isEmpty && shownShelf == .favorites,
             onSelectFavorites: { show(.favorites) },
+            onHoverFavorites: { preview(.favorites) },
             items: {
                 ForEach(providers) { provider in
                     OrbitFlyoutRailTile(
                         title: provider.title,
                         isSelected: trimmedQuery.isEmpty && shownShelf == .provider(provider.id),
-                        action: { show(.provider(provider.id)) }
+                        action: { show(.provider(provider.id)) },
+                        onHover: { preview(.provider(provider.id)) }
                     ) {
                         OrbitProviderIcon(
                             providerID: provider.id, fallbackSymbol: provider.symbol, size: 18,
@@ -296,13 +325,21 @@ struct OrbitAskModelPicker: View {
         return .handled
     }
 
+    private func preview(_ target: Shelf) {
+        guard trimmedQuery.isEmpty, shownShelf != target else { return }
+        shelf = target
+        highlightedID = nil
+    }
+
     private func show(_ target: Shelf) {
         shelf = target
+        savedShelf = target.rawValue
         query = ""
         highlightedID = nil
     }
 
     private func choose(_ choice: Choice) {
+        savedShelf = shownShelf.rawValue
         onSelect(choice.provider, choice.model)
         close()
     }

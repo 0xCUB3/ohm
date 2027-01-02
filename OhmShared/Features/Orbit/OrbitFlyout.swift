@@ -139,6 +139,7 @@ struct OrbitFlyoutRail<Items: View, Footer: View>: View {
 
     let isFavoritesSelected: Bool
     let onSelectFavorites: () -> Void
+    var onHoverFavorites: (() -> Void)? = nil
     @ViewBuilder let items: () -> Items
     @ViewBuilder let footer: () -> Footer
 
@@ -147,11 +148,13 @@ struct OrbitFlyoutRail<Items: View, Footer: View>: View {
     init(
         isFavoritesSelected: Bool,
         onSelectFavorites: @escaping () -> Void,
+        onHoverFavorites: (() -> Void)? = nil,
         @ViewBuilder items: @escaping () -> Items,
         @ViewBuilder footer: @escaping () -> Footer = { EmptyView() }
     ) {
         self.isFavoritesSelected = isFavoritesSelected
         self.onSelectFavorites = onSelectFavorites
+        self.onHoverFavorites = onHoverFavorites
         self.items = items
         self.footer = footer
     }
@@ -161,7 +164,8 @@ struct OrbitFlyoutRail<Items: View, Footer: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             OrbitFlyoutRailTile(
-                title: String(localized: "Favorites"), isSelected: isFavoritesSelected, action: onSelectFavorites
+                title: String(localized: "Favorites"), isSelected: isFavoritesSelected, action: onSelectFavorites,
+                onHover: onHoverFavorites
             ) {
                 Image(systemName: "star.fill")
                     .foregroundStyle(isFavoritesSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
@@ -187,6 +191,7 @@ struct OrbitFlyoutRailTile<Icon: View>: View {
     let title: String
     let isSelected: Bool
     let action: () -> Void
+    var onHover: (() -> Void)? = nil
     @ViewBuilder let icon: () -> Icon
 
     @Environment(\.ohmAccent) private var ohmAccent
@@ -216,6 +221,7 @@ struct OrbitFlyoutRailTile<Icon: View>: View {
             withAnimation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion)) {
                 isHovered = hovering
             }
+            if hovering { onHover?() }
         }
         .help(title)
         .accessibilityLabel(Text(verbatim: title))

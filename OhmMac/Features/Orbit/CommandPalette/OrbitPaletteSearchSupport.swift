@@ -136,6 +136,7 @@ struct OrbitAskSuggestion: Identifiable {
         case attachTab(UUID)
         case write(String)
         case chooseFolder
+        case chooseModel
     }
     // MARK: - Variables
     let id: String
