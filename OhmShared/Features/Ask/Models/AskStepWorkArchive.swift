@@ -18,6 +18,9 @@ actor AskStepWorkArchive {
 
     func read(_ id: UUID) -> AgentStepWork? { file(id).read() }
 
+    /// What step `id` did, or nil when nothing was kept of it. Throws when it can't be read.
+    func load(_ id: UUID) throws -> AgentStepWork? { try file(id).load() }
+
     func write(_ work: AgentStepWork, as id: UUID) { file(id).write(work) }
 
     /// Writes all of `works`, or throws when any of it couldn't be.

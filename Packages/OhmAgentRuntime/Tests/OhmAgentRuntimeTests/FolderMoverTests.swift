@@ -397,7 +397,7 @@ struct FolderMoverTests {
         #expect(whole.hasBundle != false && whole.checkout?.isPartial == false)
     }
 
-    @Test("A folder whose chat couldn't be kept goes again, and one that was there stays and can be used next time")
+    @Test("A folder whose chat couldn't be kept goes again, and a checkout that was there is put back as it was")
     func undone() async throws {
         let macs = try TwoMacs()
         defer { macs.remove() }
@@ -420,10 +420,36 @@ struct FolderMoverTests {
         let (beside, second) = try await move(isBusy: true)
         await mover.undo(second)
         #expect(beside != other && !FileManager.default.fileExists(atPath: beside))
+        // One that was there is as it was: first clean, then with the changes an earlier chat left with.
+        let clean = try await macs.state(other)
         let (reused, third) = try await move()
-        await mover.undo(third)
         #expect(reused == other)
-        #expect(try await move().0 == other)
+        #expect(try await macs.state(other) == macs.state(own))
+        await mover.undo(third)
+        #expect(try await macs.state(other) == clean)
+        #expect(try await macs.sh("git status --porcelain --ignored; git stash list", in: other).isEmpty)
+
+        try await macs.work(in: other)
+        try await macs.sh("git reset -q --soft HEAD~1 && git commit -qm two", in: other)
+        let changed = try await macs.state(other)
+        let away = try await macs.mover(macs.second).pack(
+            other, withWholeHistory: true, id: UUID(), to: macs.root.appending(path: "away.bundle"))
+        await mover.keep(away, in: other)
+        try await macs.sh("git fetch -q \(other) main && git reset -q --hard FETCH_HEAD && git clean -qfd", in: own)
+        try await macs.sh("echo new > fresh.txt && echo more >> a.txt && git add a.txt && rm App/b.txt", in: own)
+        let (again, fourth) = try await move()
+        #expect(again == other)
+        #expect(try await macs.state(other) == macs.state(own))
+        await mover.undo(fourth)
+        #expect(try await macs.state(other) == changed)
+        #expect(try String(contentsOfFile: other + "/.env", encoding: .utf8) == "SECRET=1")
+
+        // Whoever worked in it since keeps what they did.
+        let (_, fifth) = try await move()
+        try macs.write(["a.txt": "mine\n"], in: other)
+        let mine = try await macs.state(other)
+        await mover.undo(fifth)
+        #expect(try await macs.state(other) == mine)
     }
 
     @Test("An ignored file in the way of the work that comes is never written over")

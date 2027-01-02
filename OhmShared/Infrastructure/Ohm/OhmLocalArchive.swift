@@ -44,6 +44,15 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         return try? OhmLocalArchiveQueue.decoder.decode(Value.self, from: data)
     }
 
+    /// What is saved as `read()` answers it, for a caller that must tell a file that isn't there from one that can't be
+    /// read.
+    func load() throws -> Value? {
+        if OhmLocalArchiveQueue.hasPending(url) { flush() }
+        do {
+            return try OhmLocalArchiveQueue.decoder.decode(Value.self, from: Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile { return nil }
+    }
+
     /// Writes `value`, with any credential its strings hold replaced by `[REDACTED]`.
     func write(_ value: Value) {
         OhmLocalArchiveQueue.cancelPendingWrite(for: url)

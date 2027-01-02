@@ -462,29 +462,34 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let work = AgentStepWork(output: "All passed")
         var attempts: OhmLocalArchive<[OhmChatMover.Attempt]> { .init(url: root.appending(path: "moves.json")) }
         var store: URL { root.appending(path: "there") }
+        var source: URL { root.appending(path: "here") }
         let restore: () -> Void
     }
 
     private func movingFixture() async throws -> (MovingFixture, AskSessionStore) {
         let app = try BrowserMacApplication()
-        let ask = app.ohm.activate().ask
         let root = FileManager.default.temporaryDirectory.appending(path: "ohm-moving-\(UUID().uuidString)")
         let place = "trip-\(UUID().uuidString.prefix(8))"
         let folder = root.appending(path: place)
-        for path in [folder, root.appending(path: "there")] {
+        for path in [folder, root.appending(path: "there"), root.appending(path: "here")] {
             try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
         }
         try Data("plan".utf8).write(to: folder.appending(path: "plan.txt"))
         let (landed, restore) = try Self.isolateWorkspaces(landing: place)
-        var turn = BrowserAskTurn(id: UUID(), prompt: "Plan", reply: "Done", state: .done)
+        // Longer than what a list of chats says of it.
+        var turn = BrowserAskTurn(
+            id: UUID(), prompt: "Plan", reply: String(repeating: "Done. ", count: 200), state: .done)
         turn.attachments = [BrowserAskAttachment(fileURL: folder.appending(path: "plan.txt"))]
         var step = BrowserAskStep(id: "1", toolName: "shell")
         step.workID = UUID()
         turn.steps = [step]
         let chat = BrowserAskThread(id: UUID(), title: "Trip", workspacePath: folder.path, turns: [turn])
-        ask.threads = [chat]
         let fixture = MovingFixture(app: app, root: root, landed: landed, chat: chat, restore: restore)
+        let ask = otherMac(in: fixture.source)
+        ask.threads = [chat]
+        ask.markDirty(chat.id)
         try await ask.keep([XCTUnwrap(step.workID): fixture.work])
+        ask.saveNow()
         return (fixture, ask)
     }
 
@@ -534,6 +539,125 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
     }
 
+    /// Both Macs of `fixture` over a link that works, and what went over it.
+    @MainActor
+    private final class MovingLink {
+        private(set) var (pieces, asked, dropped) = (0, 0, 0)
+        private var taking: OhmChatMover?
+
+        func mover(_ fixture: MovingFixture, from here: AskSessionStore, to there: AskSessionStore) -> OhmChatMover {
+            let link = OhmChatMover.Link(
+                offerChat: { offer, _ in await self.taking?.weigh(offer) },
+                sendPiece: { piece, _, _ in
+                    self.pieces += 1
+                    XCTAssertTrue(OhmChatMover.take(piece))
+                },
+                takeChat: { arrival, _ in
+                    self.asked += 1
+                    return await self.taking?.take(arrival, from: nil) ?? .refused("Gone")
+                },
+                dropMove: { id, _ in
+                    self.dropped += 1
+                    self.taking?.drop(id)
+                }, deviceID: { UUID() })
+            taking = OhmChatMover(application: fixture.app, link: link, attempts: fixture.attempts, ask: { there })
+            return OhmChatMover(application: fixture.app, link: link, attempts: fixture.attempts, ask: { here })
+        }
+    }
+
+    /// A chat of which only the summary can be read stays, since the other Mac would get no more than that.
+    func testAChatWhoseHistoryCannotBeReadStays() async throws {
+        let (fixture, _) = try await movingFixture()
+        defer {
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let file = fixture.source.appending(path: "threads/\(fixture.chat.id.uuidString).json")
+        let saved = try Data(contentsOf: file)
+        try Data("{".utf8).write(to: file)
+        let (here, there, link) = (otherMac(in: fixture.source), otherMac(in: fixture.store), MovingLink())
+        let mover = link.mover(fixture, from: here, to: there)
+        let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: true)
+        guard case .refused = await mover.send(request) else { return XCTFail("Only its summary is there") }
+        XCTAssertEqual(link.pieces, 0)
+        XCTAssertEqual(here.threads.map(\.id), [fixture.chat.id])
+
+        // It is read again each time, as what kept it from being read may be over.
+        try saved.write(to: file)
+        guard case .moved(let id, _, _) = await mover.send(request) else { return XCTFail("It can be read") }
+        XCTAssertEqual(there.thread(id)?.turns.map(\.reply), fixture.chat.turns.map(\.reply))
+    }
+
+    /// Without a note of the move, a lost answer would end in a second chat, so the other Mac isn't asked to take it.
+    func testAMoveThatCannotBeWrittenDownIsNeverMade() async throws {
+        let (fixture, here) = try await movingFixture()
+        let journal = fixture.attempts.url
+        defer {
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let (there, link) = (otherMac(in: fixture.store), MovingLink())
+        let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: true)
+        // A folder in the file's place can neither be written over nor read.
+        try FileManager.default.createDirectory(
+            at: journal.appending(path: "in the way"), withIntermediateDirectories: true)
+        guard case .refused = await link.mover(fixture, from: here, to: there).send(request) else {
+            return XCTFail("It can't be read")
+        }
+        try FileManager.default.removeItem(at: journal)
+        // Read as empty, and in the way only once there is something to write.
+        let mover = link.mover(fixture, from: here, to: there)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: fixture.root.path)
+        let refusal = await mover.send(request)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.root.path)
+        guard case .refused = refusal else { return XCTFail("It can't be written") }
+        XCTAssertGreaterThan(link.pieces, 0)
+        XCTAssertEqual(link.asked, 0)
+        try await waitUntil("the other Mac to hear") { link.dropped == 1 }
+        XCTAssertTrue(there.threads.isEmpty)
+        XCTAssertEqual(here.threads.map(\.id), [fixture.chat.id])
+        guard case .moved = await mover.send(request) else { return XCTFail("It can be written") }
+        XCTAssertEqual(there.threads.count, 1)
+    }
+
+    /// What is there and can't be read keeps the chat here, where it would be deleted. What is gone is told of.
+    func testAChatLeavesNothingBehindUnsaid() async throws {
+        let (fixture, here) = try await movingFixture()
+        defer {
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let picture = fixture.root.appending(path: "picture.png")
+        try Data("PNG".utf8).write(to: picture)
+        here.threads[0].turns[0].attachments = [BrowserAskAttachment(fileURL: picture)]
+        here.saveNow()
+        let step = try XCTUnwrap(fixture.chat.turns.first?.steps.first?.workID)
+        let details = fixture.source.appending(path: "Work/\(step.uuidString).json")
+        let (there, link) = (otherMac(in: fixture.store), MovingLink())
+        let mover = link.mover(fixture, from: here, to: there)
+        let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: false)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: picture.path)
+        guard case .refused(let reason) = await mover.send(request) else { return XCTFail("It can't be read") }
+        XCTAssertTrue(reason.contains("picture.png"), reason)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: picture.path)
+
+        let saved = try Data(contentsOf: details)
+        try Data("{".utf8).write(to: details)
+        guard case .refused = await mover.send(request) else { return XCTFail("The details can't be read") }
+        XCTAssertEqual(link.pieces, 0)
+        XCTAssertEqual(here.threads.map(\.id), [fixture.chat.id])
+        XCTAssertTrue(there.threads.isEmpty)
+        try saved.write(to: details)
+
+        // Pasted pictures go after a while and not every step has details. Neither keeps a chat from moving.
+        try FileManager.default.removeItem(at: picture)
+        try FileManager.default.removeItem(at: details)
+        guard case .moved(let id, let leftBehind, _) = await mover.send(request) else { return XCTFail("It can go") }
+        XCTAssertEqual(leftBehind, ["picture.png"])
+        XCTAssertEqual(there.thread(id)?.turns.map(\.reply), fixture.chat.turns.map(\.reply))
+    }
+
     /// A Mac that took a chat and then went silent has it once, however often and after whatever restarts it is asked.
     func testALostAnswerNeverMakesASecondChat() async throws {
         let (fixture, ask) = try await movingFixture()
@@ -544,13 +668,13 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
         let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: true)
         var (lost, asked, pieces) = (0, 0, 0)
-        var (turnsOff, isOff) = (false, false)
+        var (turnsOff, isOff, isSilent) = (false, false, false)
         /// Both Macs just after Ohm opened on each.
         func macs(retries: Int) -> (mover: OhmChatMover, there: AskSessionStore) {
             let there = otherMac(in: fixture.store)
             var taking: OhmChatMover?
             let link = OhmChatMover.Link(
-                offerChat: { offer, _ in await taking?.weigh(offer) },
+                offerChat: { offer, _ in isSilent ? nil : await taking?.weigh(offer) },
                 sendPiece: { piece, _, _ in
                     pieces += 1
                     XCTAssertTrue(OhmChatMover.take(piece))
@@ -582,6 +706,20 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let session = try XCTUnwrap(there.threads.first?.id)
         XCTAssertEqual(there.threads.count, 1)
         XCTAssertEqual(ask.threads.map(\.id), [fixture.chat.id])
+
+        // While its file can't be read there, it is still that chat: neither taken for deleted nor for safely there.
+        let file = fixture.store.appending(path: "threads/\(session.uuidString).json")
+        let saved = try Data(contentsOf: file)
+        try Data("{".utf8).write(to: file)
+        for silence in [false, true] {
+            isSilent = silence
+            (mover, there) = macs(retries: 0)
+            guard case .refused = await mover.send(request) else { return XCTFail("It can't be read there") }
+            XCTAssertEqual(there.threads.map(\.id), [session])
+            XCTAssertEqual(ask.threads.map(\.id), [fixture.chat.id])
+        }
+        isSilent = false
+        try saved.write(to: file)
 
         // Asked again after both restarted, it says that it has the chat, and is sent nothing.
         pieces = 0

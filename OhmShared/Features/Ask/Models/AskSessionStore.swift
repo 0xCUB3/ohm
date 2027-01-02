@@ -1220,6 +1220,13 @@ final class AskSessionStore {
         return threadContentSnapshot(id)
     }
 
+    /// Chat `id` with all that was said in it, or nil when its file can't be read now. `thread(_:)` answers with only a
+    /// summary then, and doesn't look again.
+    func wholeThread(_ id: UUID) -> BrowserAskThread? {
+        if thread(id)?.isCold == true { clearHydrationFailure(id) }
+        return thread(id).flatMap { $0.isCold ? nil : $0 }
+    }
+
     func setPendingSecretPrompt(_ prompt: BrowserAskSecretPrompt?, for threadID: UUID) {
         if let prompt {
             pendingSecretPrompts[threadID] = prompt
@@ -4212,10 +4219,15 @@ final class AskSessionStore {
         return isCurrent(mac, generation) ? work : nil
     }
 
-    /// What the steps of `chat` did, for one that goes to another Mac.
-    func works(of chat: BrowserAskThread) async -> [UUID: AgentStepWork] {
+    /// What the steps of `chat` did, for one that goes to another Mac. Not every step has any, and one whose details are
+    /// there and can't be read throws.
+    func works(of chat: BrowserAskThread) async throws -> [UUID: AgentStepWork] {
         var found: [UUID: AgentStepWork] = [:]
-        for id in Set(chat.turns.flatMap(\.steps).compactMap(\.workID)) { found[id] = await works.read(id) }
+        for step in chat.turns.flatMap(\.steps) {
+            guard let id = step.workID, found[id] == nil else { continue }
+            // A step that just finished may not be written down yet.
+            if let work = step.work { found[id] = work } else { found[id] = try await works.load(id) }
+        }
         return found
     }
 

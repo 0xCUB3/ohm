@@ -1623,6 +1623,7 @@
     "90 Days": {},
     "90 days": {},
     "@ Filters": {},
+    "A file of the chat can’t be read right now.": {},
     "A Mac you connect to can also run Agents for this device.": {},
     "A Mac you connect to can also run Ask for this device.": {},
     "A Space can hold up to %lld pinned tabs. Unpin tabs or select fewer tabs.": {},
@@ -6190,6 +6191,9 @@
     "Stop Dictating": {},
     "The chat couldn’t be saved there. Check that the Mac has free space.": {},
     "The chat is still opening there.": {},
+    "The chat is there already, but what was said in it can’t be read right now.": {},
+    "The details of its steps can’t be read right now.": {},
+    "The move can’t be written down. Check that this Mac has free space.": {},
     "The move was canceled.": {},
     "The other Mac stopped answering before it said whether it has the chat. Move it again once it’s back.": {},
     "Touchpad": {},
@@ -12077,6 +12081,7 @@
     "What Agents remember": {},
     "What Ask remembers": {},
     "What a full swipe does, and the first button": {},
+    "What was said in the chat can’t be read right now.": {},
     "What went wrong?": {},
     "What you use next appears here.": {
       "extractionState": "manual"
@@ -12985,6 +12990,7 @@
       "extractionState": "manual"
     },
     "“%@” Added": {},
+    "“%@” can’t be read right now.": {},
     "“%@” Changed": {},
     "“%@” Couldn’t Be Brought Back": {},
     "“%@” Deleted": {},

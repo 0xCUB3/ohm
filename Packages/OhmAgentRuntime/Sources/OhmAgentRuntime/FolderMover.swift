@@ -42,7 +42,18 @@ public actor FolderMover {
     private enum Landing {
         case new(URL)
         case worktree(Git, String)
-        case reused(String)
+        case reused(Checkpoint)
+    }
+
+    /// A checkout as it was before the work that came went into it.
+    private struct Checkpoint {
+        let git: Git
+        let head: String
+        /// A commit with every file as it was, which is `head` itself where nothing had changed.
+        let snapshot: String
+        let index: String
+
+        var isClean: Bool { snapshot == head }
     }
 
     // MARK: - Static Variables
@@ -289,7 +300,7 @@ public actor FolderMover {
                 } else {
                     try await git("update-ref", "--no-deref", "HEAD", checkout.tip)
                 }
-                try await self.fill(git, with: moved, checkout)
+                try await self.fill(git, with: moved.snapshot, on: checkout.tip, staged: checkout.staged)
                 await self.forget(id, in: git)
             }
         }
@@ -300,13 +311,13 @@ public actor FolderMover {
         _ moved: MovedFolder, id: UUID, bundle: URL, _ body: (Git, URL) async throws -> Void
     ) async throws -> String {
         let folder = try newFolder(at: moved.place)
-        landing = .new(folder)
         do {
             let git = Git(folder.path)
             try await git("init", "--quiet")
             try await fetch(id, from: bundle, into: git)
             try await refuseOther(than: moved, id: id, in: git)
             try await body(git, folder)
+            landing = .new(folder)
             return folder.path
         } catch {
             try? FileManager.default.removeItem(at: folder)
@@ -361,11 +372,16 @@ public actor FolderMover {
         let worktrees = try await worktrees(of: repository)
         for own in worktrees where own.branch == checkout.branch {
             let git = Git(own.folder)
-            guard await !isBusy(own.folder), let now = try await takes(git, moved, checkout) else { continue }
-            landing = .reused(own.folder)
-            if now.isClean, now.head == moved.snapshot { return own.folder }
-            if !now.isClean { try await git("add", "--all", "--", ":/") }
-            try await fill(git, with: moved, checkout)
+            guard await !isBusy(own.folder), let before = try await takes(git, moved, checkout) else { continue }
+            if before.isClean, before.head == moved.snapshot { return own.folder }
+            do {
+                if !before.isClean { try await git("add", "--all", "--", ":/") }
+                try await fill(git, with: moved.snapshot, on: checkout.tip, staged: checkout.staged)
+            } catch {
+                try? await restore(before, from: moved)
+                throw error
+            }
+            landing = .reused(before)
             return own.folder
         }
         let branch: String? =
@@ -379,7 +395,7 @@ public actor FolderMover {
             try await repository(
                 ["worktree", "add", "--quiet", "--no-checkout"]
                     + (branch.map { ["-B", $0] } ?? ["--detach"]) + [folder.path, checkout.tip])
-            try await fill(Git(folder.path), with: moved, checkout)
+            try await fill(Git(folder.path), with: moved.snapshot, on: checkout.tip, staged: checkout.staged)
             if let branch, let wanted = checkout.branch, branch != wanted {
                 try await repository("config", Self.ownNameKey(branch), wanted)
             }
@@ -391,24 +407,24 @@ public actor FolderMover {
         return folder.path
     }
 
-    /// Where the checkout is, when it can become what `moved` is without losing anything. It can when it has no work of
+    /// How the checkout is now, when it can become what `moved` is without losing anything. It can when it has no work of
     /// its own, or only what left it with a chat.
     private func takes(
         _ git: Git, _ moved: MovedFolder, _ checkout: MovedFolder.Checkout
-    ) async throws -> (head: String, isClean: Bool)? {
+    ) async throws -> Checkpoint? {
         let head = try await git("rev-parse", "HEAD")
         guard await git.succeeds("merge-base", "--is-ancestor", head, checkout.tip),
             let status = try? await status(of: git), status.changedSubmodule == nil
         else { return nil }
         let kept = Self.keptRef(checkout.branch)
-        let now: String
+        let before: Checkpoint
         if status.isClean {
             // Any commit may be checked out without a branch, so only the one a chat left from is known to be free.
             if checkout.branch == nil {
                 let left = try? await git("rev-list", "--parents", "-n", "1", kept)
                 guard left?.split(separator: " ").contains(Substring(head)) == true else { return nil }
             }
-            now = head
+            before = Checkpoint(git: git, head: head, snapshot: head, index: head)
         } else {
             // What is staged may be nowhere else, even where the files are as they were.
             guard let snapshot = try? await snapshot(git, tip: head, id: UUID()),
@@ -416,14 +432,15 @@ public actor FolderMover {
                     "rev-parse", kept + "^{tree}", Self.keptIndexRef(checkout.branch) + "^{tree}"),
                 left == snapshot.tree + "\n" + snapshot.index
             else { return nil }
-            now = snapshot.commit
+            before = Checkpoint(git: git, head: head, snapshot: snapshot.commit, index: snapshot.index)
         }
-        if now == moved.snapshot { return (head, status.isClean) }
+        if before.snapshot == moved.snapshot { return before }
         // What is ignored here isn't in the way unless the work that came has a file in its place.
         let added = try await git(
-            "diff-tree", "-r", "-z", "--no-renames", "--diff-filter=A", "--name-only", now, moved.snapshot)
+            "diff-tree", "-r", "-z", "--no-renames", "--diff-filter=A", "--name-only", before.snapshot,
+            moved.snapshot)
         let isBlocked = added.split(separator: "\0").contains { isTaken(String($0), in: git.folder) }
-        return isBlocked ? nil : (head, status.isClean)
+        return isBlocked ? nil : before
     }
 
     /// Whether anything is where the new file `path` goes, or a file where one of its folders does.
@@ -453,12 +470,13 @@ public actor FolderMover {
         return branch
     }
 
-    private func fill(_ git: Git, with moved: MovedFolder, _ checkout: MovedFolder.Checkout) async throws {
-        try await git("reset", "--quiet", "--hard", moved.snapshot)
-        if moved.snapshot != checkout.tip {
-            try await git("reset", "--quiet", "--mixed", checkout.tip)
-            if let staged = checkout.staged { try await git("read-tree", staged) }
-            _ = try? await git("update-index", "--quiet", "--refresh")
+    /// Makes the checkout have the files of `snapshot` on top of `tip`, with `staged` in its index.
+    private func fill(_ git: Git, with snapshot: String, on tip: String, staged: String?) async throws {
+        try await git("reset", "--quiet", "--hard", snapshot)
+        if snapshot != tip {
+            try await git("reset", "--quiet", "--mixed", tip)
+            if let staged { try await git("read-tree", staged) }
+            _ = try? await git("update-index", "-q", "--refresh")
         }
         if FileManager.default.fileExists(atPath: git.folder + "/.gitmodules") {
             _ = try? await git("submodule", "update", "--quiet", "--init", "--recursive")
@@ -509,10 +527,35 @@ public actor FolderMover {
         case .new(let folder): try? FileManager.default.removeItem(at: folder)
         case .worktree(let repository, let folder):
             _ = try? await repository("worktree", "remove", "--force", folder)
-        case .reused(let folder): await keep(moved, in: folder)
+        case .reused(let before):
+            // Whoever changed anything since would lose it.
+            if await isAsItCame(before.git, moved) { try? await restore(before, from: moved) }
         case nil: break
         }
         landing = nil
+    }
+
+    /// Puts the checkout back to how it was before `moved`, or as much of it as got there, went into it.
+    private func restore(_ before: Checkpoint, from moved: MovedFolder) async throws {
+        // Git removes only files it knows of, which the ones that came are once the index has them.
+        try await before.git("read-tree", moved.snapshot)
+        try await fill(before.git, with: before.snapshot, on: before.head, staged: before.index)
+    }
+
+    /// Whether the last commit, what is staged and every file that came are still as `moved` has them.
+    private func isAsItCame(_ git: Git, _ moved: MovedFolder) async -> Bool {
+        guard let checkout = moved.checkout, let index = try? await git("write-tree"),
+            let said = try? await git("rev-parse", "HEAD", (checkout.staged ?? checkout.tip) + "^{tree}"),
+            said == checkout.tip + "\n" + index,
+            (try? await git("symbolic-ref", "--quiet", "--short", "HEAD")) == checkout.branch,
+            let directory = try? await git("rev-parse", "--absolute-git-dir")
+        else { return false }
+        let copy = directory + "/index-ohm-" + UUID().uuidString
+        defer { for file in [copy, copy + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
+        let own = git.with(["GIT_INDEX_FILE": copy])
+        guard (try? await own("read-tree", moved.snapshot)) != nil else { return false }
+        _ = try? await own("update-index", "-q", "--refresh")
+        return await own.succeeds("diff-files", "--quiet", "--ignore-submodules")
     }
 
     // MARK: - Actions - Worktrees

@@ -37,6 +37,28 @@ final class OhmChatMover {
         let name: String
     }
 
+    /// Why a chat can't leave whole, or can't be told apart from a second one.
+    private enum Obstacle: Error {
+        case chat, steps
+        case file(String)
+        case record
+
+        var reason: String {
+            switch self {
+            case .chat: String(localized: "What was said in the chat can’t be read right now.")
+            case .steps: String(localized: "The details of its steps can’t be read right now.")
+            case .file(let name): String(localized: "“\(name)” can’t be read right now.")
+            case .record: String(localized: "The move can’t be written down. Check that this Mac has free space.")
+            }
+        }
+    }
+
+    /// Every file a chat goes with, and the names of those it shows that are gone from this Mac.
+    private struct Baggage: Sendable {
+        var files: [String: URL] = [:]
+        var gone: [String] = []
+    }
+
     /// A chat another Mac was told to take. Until that Mac says how it went, it may have it.
     struct Attempt: Codable, Sendable {
         let moveID: UUID
@@ -45,6 +67,8 @@ final class OhmChatMover {
         /// What the chat was made of. One that went on since is another.
         let turns: [UUID]
         let folder: MovedFolder?
+        /// What the person hears wasn't copied, once it is known that the rest was.
+        let leftBehind: [String]
     }
 
     /// A chat on its way out, and how much of it arrived.
@@ -110,7 +134,8 @@ final class OhmChatMover {
     private let ask: @MainActor () -> AskSessionStore?
     private let archive: OhmLocalArchive<[Attempt]>
     private let retryDelays: [Duration]
-    private lazy var attempts = archive.read() ?? []
+    /// Nil until they were read.
+    private var attempts: [Attempt]?
     private var departures: [UUID: Departure] = [:]
     /// Chats that left, for a device that lost the answer and asks again.
     private var departed: [UUID: ChatMoveAnswer] = [:]
@@ -164,10 +189,12 @@ final class OhmChatMover {
     }
 
     private func depart(_ request: ChatMoveRequest, _ meter: Meter) async -> ChatMoveAnswer {
-        guard let ask = ask(), let mac = request.destination, let chat = ask.thread(request.sessionID),
-            chat.hostDeviceID == nil, !chat.isRunning
+        guard let ask = ask(), let mac = request.destination, let known = ask.threadMetadata(request.sessionID),
+            known.hostDeviceID == nil, !known.isRunning
         else { return .refused(String(localized: "The chat can’t move while its agent works.")) }
+        guard let chat = ask.wholeThread(known.id) else { return .refused(Obstacle.chat.reason) }
         let turns = chat.turns.map(\.id)
+        guard let attempts = try? recorded() else { return .refused(Obstacle.record.reason) }
         let earlier = attempts.first { $0.chat == chat.id && $0.destination == mac && $0.turns == turns }
         let id = earlier?.moveID ?? UUID()
         var terms: ChatMoveTerms?
@@ -184,12 +211,15 @@ final class OhmChatMover {
             if let arrived = terms?.arrived {
                 if let moved = earlier?.folder, let left = chat.workspacePath { await mover.keep(moved, in: left) }
                 return .moved(
-                    sessionID: arrived.sessionID, leftBehind: earlier?.folder?.leftBehind ?? [], chat: arrived.chat)
+                    sessionID: arrived.sessionID, leftBehind: earlier?.leftBehind ?? [], chat: arrived.chat)
             }
             if let refusal = terms?.refusal { return .refused(refusal) }
             // What is left there of the last try could be longer than what comes now.
             if earlier != nil { await link.dropMove(id, mac) }
-            let works = terms == nil ? nil : await ask.works(of: chat)
+            guard let works = try? await ask.works(of: chat) else { throw Obstacle.steps }
+            let baggage = try await Self.pack(
+                chat, works, pictures: ask.picturesDirectory(for: chat.id),
+                in: ChatMoveScratch.leaving.folder(for: id))
             var sent: [ChatMoveFile] = []
             for isWhole in [false, true] {
                 // A Mac that gave terms still has what was said, and only the folder goes again.
@@ -198,7 +228,8 @@ final class OhmChatMover {
                 let bundle = try ChatMoveScratch.leaving.folder(for: id).appending(path: Self.bundleName)
                 try? FileManager.default.removeItem(at: bundle)
                 meter.isPacking = folder != nil
-                async let words = sendsChat ? send(chat, works, as: id, to: mac, agreed, meter) : []
+                if sendsChat { meter.expect(baggage.files.values) }
+                async let words = sendsChat ? upload(baggage.files, as: id, to: mac, agreed, meter) : []
                 var moved: MovedFolder?
                 if let folder {
                     moved = try await mover.pack(
@@ -210,7 +241,8 @@ final class OhmChatMover {
                 if let moved, moved.hasBundle != false {
                     sent += try await upload([Self.bundleName: bundle], as: id, to: mac, terms, meter)
                 }
-                guard let now = ask.thread(chat.id), now.turns.count == chat.turns.count, !now.isRunning else {
+                guard let now = ask.wholeThread(chat.id) else { throw Obstacle.chat }
+                guard now.turns.count == chat.turns.count, !now.isRunning else {
                     drop(id, on: mac, terms)
                     return .refused(String(localized: "The chat went on while it was moving."))
                 }
@@ -220,7 +252,10 @@ final class OhmChatMover {
                 let arrival = ChatMoveArrival(
                     moveID: id, folder: moved, path: request.path, files: terms == nil ? nil : sent)
                 // From here on only the other Mac says how it ends.
-                note(.init(moveID: id, chat: chat.id, destination: mac, turns: turns, folder: moved))
+                try note(
+                    .init(
+                        moveID: id, chat: chat.id, destination: mac, turns: turns, folder: moved,
+                        leftBehind: baggage.gone + (moved?.leftBehind ?? [])))
                 guard let (answer, isFirst) = try await open(arrival, on: mac, asksAgain: terms != nil) else {
                     return .refused(
                         String(
@@ -235,10 +270,12 @@ final class OhmChatMover {
                     continue
                 }
                 if answer == .needsWholeHistory { break }
-                if case .moved = answer {
+                if case .moved(let session, let leftBehind, let chat) = answer {
                     // Without terms it may have been an earlier try that arrived, with the folder as it was then.
                     if let moved, let folder, terms != nil || earlier == nil { await mover.keep(moved, in: folder) }
-                } else if isSure {
+                    return .moved(sessionID: session, leftBehind: baggage.gone + leftBehind, chat: chat)
+                }
+                if isSure {
                     forget(id)
                 }
                 return answer
@@ -279,25 +316,41 @@ final class OhmChatMover {
 
     /// Writes down that the other Mac may have the chat from now on, for when Ohm quits before it hears. Chats that are
     /// gone from here need no answer.
-    private func note(_ attempt: Attempt) {
+    private func note(_ attempt: Attempt) throws {
+        var attempts = (try? recorded()) ?? []
         attempts.removeAll { other in
             other.chat == attempt.chat && other.destination == attempt.destination
                 || ask()?.threadMetadata(other.chat) == nil
         }
         attempts.append(attempt)
-        archive.write(attempts)
+        do { try archive.commit(attempts) } catch { throw Obstacle.record }
+        self.attempts = attempts
     }
 
     private func forget(_ moveID: UUID) {
-        guard attempts.contains(where: { $0.moveID == moveID }) else { return }
+        guard var attempts, attempts.contains(where: { $0.moveID == moveID }) else { return }
         attempts.removeAll { $0.moveID == moveID }
+        self.attempts = attempts
         archive.write(attempts)
+    }
+
+    /// The moves nobody answered for yet. Throws when their file is there and can't be read, as one of them may be this
+    /// very move. One that holds nothing readable never will again.
+    private func recorded() throws -> [Attempt] {
+        if let attempts { return attempts }
+        let read: [Attempt]
+        do { read = try archive.load() ?? [] } catch is DecodingError { read = [] }
+        attempts = read
+        return read
     }
 
     private static func reason(for error: any Error) -> String {
         switch error {
         case is CancellationError: String(localized: "The move was canceled.")
         case let failure as FolderMover.Failure: failure.localizedDescription
+        case let obstacle as Obstacle: obstacle.reason
+        // Files were all there when they were packed, so one went away or broke since.
+        case is CocoaError: String(localized: "A file of the chat can’t be read right now.")
         case _ where OhmDeviceLinkBridge.wasRefused(error): String(localized: "Update Ohm on the other Mac first.")
         case OhmDeviceLinkBridge.Failure.unknownDevice:
             String(localized: "The two Macs aren’t linked with each other.")
@@ -311,18 +364,6 @@ final class OhmChatMover {
         Task { [link] in await link.dropMove(id, mac) }
     }
 
-    /// Sends what was said and every file it shows.
-    private func send(
-        _ chat: BrowserAskThread, _ works: [UUID: AgentStepWork]?, as id: UUID, to mac: UUID, _ terms: ChatMoveTerms?,
-        _ meter: Meter
-    ) async throws -> [ChatMoveFile] {
-        let scratch = try ChatMoveScratch.leaving.folder(for: id)
-        guard let pictures = ask()?.picturesDirectory(for: chat.id) else { throw CancellationError() }
-        let files = try await Self.parcel(chat, works, pictures: pictures, in: scratch)
-        meter.expect(files.values)
-        return try await upload(files, as: id, to: mac, terms, meter)
-    }
-
     private func upload(
         _ files: [String: URL], as id: UUID, to mac: UUID, _ terms: ChatMoveTerms?, _ meter: Meter
     ) async throws -> [ChatMoveFile] {
@@ -332,27 +373,56 @@ final class OhmChatMover {
         return try await upload.send(files) { await meter.add($0) }
     }
 
-    /// Writes the chat to `scratch`, and answers it and every file it shows by the name each goes as.
+    /// Writes the chat to `scratch`, and answers it and every file it shows by the name each goes as. Throws for a file
+    /// that is there and can't be read, since the chat is deleted here once it moved.
     @concurrent
-    private static func parcel(
-        _ chat: BrowserAskThread, _ works: [UUID: AgentStepWork]?, pictures: URL, in scratch: URL
-    ) async throws -> [String: URL] {
-        var files: [String: URL] = [:]
-        for file in (try? FileManager.default.contentsOfDirectory(at: pictures, includingPropertiesForKeys: nil)) ?? []
-        {
-            files[file.lastPathComponent] = file
-        }
+    private static func pack(
+        _ chat: BrowserAskThread, _ works: [UUID: AgentStepWork], pictures: URL, in scratch: URL
+    ) async throws -> Baggage {
+        var baggage = Baggage()
+        let kept: [URL]
+        do {
+            kept = try FileManager.default.contentsOfDirectory(
+                at: pictures, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        } catch CocoaError.fileReadNoSuchFile { kept = [] }
+        for file in kept where try isThere(file) { baggage.files[file.lastPathComponent] = file }
         var parcel = Parcel(chat: chat, pictures: pictures.path, files: [:], works: works)
-        for attachment in chat.turns.flatMap(\.attachments)
-        where FileManager.default.fileExists(atPath: attachment.path) {
+        // One without a path was never on this Mac.
+        for attachment in chat.turns.flatMap(\.attachments) where !attachment.path.isEmpty {
+            let file = URL(filePath: attachment.path)
+            guard try isThere(file) else {
+                if !baggage.gone.contains(attachment.filename) { baggage.gone.append(attachment.filename) }
+                continue
+            }
             let name = "\(attachment.id.uuidString) \(attachment.filename)"
-            files[name] = URL(filePath: attachment.path)
+            baggage.files[name] = file
             parcel.files[name] = attachment.path
         }
         let written = scratch.appending(path: chatName)
         try JSONEncoder().encode(parcel).write(to: written)
-        files[chatName] = written
-        return files
+        baggage.files[chatName] = written
+        return baggage
+    }
+
+    /// Whether `file` can go along. Not when it was deleted, as pasted pictures are after a while, which costs the chat
+    /// nothing it still has. One that is there and can't be read throws, and so does one on a disk that isn't connected.
+    private nonisolated static func isThere(_ file: URL) throws -> Bool {
+        let opened = Darwin.open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard opened >= 0 else {
+            let isMissing = errno == ENOENT || errno == ENOTDIR
+            let volume = file.pathComponents.prefix(3)
+            let isAway =
+                volume.count == 3 && volume[1] == "Volumes"
+                && !FileManager.default.fileExists(atPath: "/Volumes/" + volume[2])
+            guard isMissing, !isAway else { throw Obstacle.file(file.lastPathComponent) }
+            return false
+        }
+        defer { Darwin.close(opened) }
+        var info = stat()
+        guard fstat(opened, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw Obstacle.file(file.lastPathComponent)
+        }
+        return true
     }
 
     // MARK: - Actions - Taking
@@ -364,6 +434,7 @@ final class OhmChatMover {
             return ChatMoveTerms(refusal: String(localized: "The chat is still opening there."))
         }
         if let (session, chat) = arrived(as: offer.moveID) {
+            guard let chat else { return ChatMoveTerms(refusal: Self.unreadable) }
             return ChatMoveTerms(arrived: .init(sessionID: session, chat: chat))
         }
         if let refusal = refusal(of: offer.spaceID) { return ChatMoveTerms(refusal: refusal) }
@@ -415,6 +486,7 @@ final class OhmChatMover {
         // The chat itself tells that it came, so one that was deleted here since never costs the other Mac its own.
         if let (session, chat) = arrived(as: id) {
             drop(id)
+            guard let chat else { return .refused(Self.unreadable) }
             return .moved(sessionID: session, leftBehind: arrival.folder?.leftBehind ?? [], chat: chat)
         }
         Self.opening.withLock { _ = $0.insert(id) }
@@ -426,9 +498,16 @@ final class OhmChatMover {
         return answer
     }
 
-    /// The chat that move `id` brought before, while this Mac still has it.
-    private func arrived(as id: UUID) -> (session: UUID, chat: MovedChat)? {
-        ask()?.movedChat(by: id).map { ($0.id, MovedChat(path: $0.workspacePath, turnIDs: $0.turns.map(\.id))) }
+    /// The chat that move `id` brought before, while this Mac still has it. It has no `chat` while its file can't be
+    /// read, when the other Mac does well to keep its own and nothing else may take its place here.
+    private func arrived(as id: UUID) -> (session: UUID, chat: MovedChat?)? {
+        guard let ask = ask(), let session = ask.movedChat(by: id) else { return nil }
+        let chat = ask.wholeThread(session)
+        return (session, chat.map { MovedChat(path: $0.workspacePath, turnIDs: $0.turns.map(\.id)) })
+    }
+
+    private static var unreadable: String {
+        String(localized: "The chat is there already, but what was said in it can’t be read right now.")
     }
 
     private func receive(_ arrival: ChatMoveArrival, from origin: Origin?) async -> ChatMoveAnswer {

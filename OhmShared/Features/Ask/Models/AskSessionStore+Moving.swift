@@ -199,10 +199,9 @@ extension AskSessionStore {
         }
     }
 
-    /// This Mac's own chat that move `id` brought, if it is still here.
-    func movedChat(by id: UUID) -> BrowserAskThread? {
-        threadsSnapshot.first { $0.movedFrom?.moveID == id && $0.hostDeviceID == nil && !$0.isArchived }
-            .flatMap { thread($0.id) }.flatMap { $0.isCold ? nil : $0 }
+    /// What this Mac's own chat that move `id` brought is called, as long as it is here. Its file needn't be readable.
+    func movedChat(by id: UUID) -> UUID? {
+        threadsSnapshot.first { $0.movedFrom?.moveID == id && $0.hostDeviceID == nil }?.id
     }
 
     /// Makes a chat that came from another Mac this one's, as `id`, with what its steps did. False when it couldn't all
