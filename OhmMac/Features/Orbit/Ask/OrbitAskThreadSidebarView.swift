@@ -9,6 +9,8 @@ final class OrbitAskChatState {
     // MARK: - Variables
 
     let header = OrbitAskHeader()
+    /// Only advancing past the chat just settled keeps the popover open.
+    @ObservationIgnored var settledSelection: UUID?
     var pendingDeletion: BrowserAskThread?
     var editedFolder: AskFolder?
     /// How wide the chat's title may be where the window's toolbar shows it.
@@ -75,7 +77,10 @@ struct OrbitAskChatActions {
         let next = ask.triageBuckets(in: spaceID, workingShelfEnabled: OrbitAskThreadSidebar.workingShelfIsOn)
             .next(after: chat.id)?.id
         guard ask.settleThread(chat.id) else { return }
-        if isOpen, let next { ask.show(next) }
+        if isOpen {
+            if state.header.showsThreadList { state.settledSelection = chat.id }
+            if let next { ask.show(next) }
+        }
         model?.chrome.notices.showSettlement(of: chat, in: ask) { [weak ask] in
             if isOpen { ask?.show(chat.id) }
         }
@@ -482,6 +487,7 @@ struct OrbitAskThreadSidebar: View {
         } else {
             let isHovered = item.id == hoveredThreadID && !rowsAreMoving
             let snapshot = snapshot(of: item, group: group)
+            let blocker = ask.settleBlocker(for: item.id, status: snapshot.status)
             OrbitAskSidebarRowContent(
                 snapshot: snapshot,
                 showHost: showHost,
@@ -498,7 +504,7 @@ struct OrbitAskThreadSidebar: View {
             // Over the time, which keeps its place, so nothing in the row moves under the pointer.
             .overlay(alignment: .topTrailing) {
                 if isHovered {
-                    AskChatActionButton.settle(item, status: snapshot.status, perform: actions.perform)
+                    AskChatActionButton.settle(item, settleBlocker: blocker, perform: actions.perform)
                         .padding(.top, -4)
                 }
             }
@@ -511,13 +517,13 @@ struct OrbitAskThreadSidebar: View {
                     hoveredThreadID = nil
                 }
             }
-            .askChatSwipes(for: item, status: snapshot.status, perform: actions.perform)
+            .askChatSwipes(for: item, settleBlocker: blocker, perform: actions.perform)
             .contextMenu {
                 Group {
                     ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
                         AskChatActionButton(
                             action: action, chat: item, perform: actions.perform,
-                            settleBlocker: snapshot.status.settleBlocker)
+                            settleBlocker: blocker)
                     }
                     Divider()
                     Button("Rename", systemImage: "pencil") {

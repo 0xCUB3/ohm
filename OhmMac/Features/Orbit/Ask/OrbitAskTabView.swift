@@ -600,7 +600,10 @@ private struct OrbitAskTabContent: View, Equatable {
                 requestComposerFocus()
             }
         }
+        .onChange(of: spaceID) { header.showsThreadList = false }
         .onChange(of: activeThreadID) { left, _ in
+            if left == nil || left != chats.settledSelection { header.showsThreadList = false }
+            chats.settledSelection = nil
             if let left { ask.discardIfBlank(left, leaving: surfaceID) }
         }
         .onChange(of: externalFocusRequest) { _, next in
@@ -1214,7 +1217,7 @@ private struct OrbitAskTabContent: View, Equatable {
             if let thread {
                 AskChatActionButton(
                     action: .settle, chat: thread, perform: actions.perform,
-                    settleBlocker: ask.effectiveLifecycleState(of: thread).settleBlocker)
+                    settleBlocker: ask.settleBlocker(for: thread))
                 AskChatActionButton(action: .pin, chat: thread, perform: actions.perform)
                 if thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
                     Button(

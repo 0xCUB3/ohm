@@ -3,10 +3,10 @@ import SwiftUI
 extension View {
     /// The swipe actions the person chose for `chat`, which VoiceOver offers too.
     func askChatSwipes(
-        for chat: BrowserAskThread, status: BrowserAskLifecycleState,
+        for chat: BrowserAskThread, settleBlocker: String?,
         perform: @escaping (AskChatAction, BrowserAskThread) -> Void
     ) -> some View {
-        modifier(AskChatSwipeActions(chat: chat, status: status, perform: perform))
+        modifier(AskChatSwipeActions(chat: chat, settleBlocker: settleBlocker, perform: perform))
     }
 }
 
@@ -14,7 +14,7 @@ private struct AskChatSwipeActions: ViewModifier {
     // MARK: - Variables
 
     let chat: BrowserAskThread
-    let status: BrowserAskLifecycleState
+    let settleBlocker: String?
     let perform: (AskChatAction, BrowserAskThread) -> Void
     @Environment(\.ohmAccent) private var ohmAccent
     @AppStorage(AskChatSwipes.storageKey) private var swipes = AskChatSwipes.standard
@@ -22,7 +22,7 @@ private struct AskChatSwipeActions: ViewModifier {
     // MARK: - Body
 
     func body(content: Content) -> some View {
-        let actions = swipes.buttons(for: chat, status: status)
+        let actions = swipes.buttons(for: chat, settleBlocker: settleBlocker)
         content.swipeActions(edge: .trailing, allowsFullSwipe: actions.first == swipes.full) {
             ForEach(actions) { action in
                 // The role is what takes the row off to the side, as in Mail. Delete asks first, so its row stays.
@@ -71,10 +71,10 @@ struct AskChatActionButton: View {
         // MARK: - Actions - Hover
 
         static func settle(
-            _ chat: BrowserAskThread, status: BrowserAskLifecycleState,
+            _ chat: BrowserAskThread, settleBlocker: String?,
             perform: @escaping (AskChatAction, BrowserAskThread) -> Void
         ) -> some View {
-            Self(action: .settle, chat: chat, perform: perform, settleBlocker: status.settleBlocker)
+            Self(action: .settle, chat: chat, perform: perform, settleBlocker: settleBlocker)
                 .labelStyle(.iconOnly)
                 .buttonStyle(BrowserFieldButtonStyle())
                 .transition(OhmMotion.inPlaceTransition)

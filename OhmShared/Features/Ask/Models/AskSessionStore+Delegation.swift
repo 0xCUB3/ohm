@@ -628,9 +628,6 @@ extension AskSessionStore {
     func effectiveLifecycleState(
         of thread: BrowserAskThread, subagents summary: AskSubagentSummary
     ) -> BrowserAskLifecycleState {
-        if let move = transit(of: thread.id) {
-            return .init(id: "moving", title: move.label, symbol: "arrow.right", settleBlocker: move.label)
-        }
         if thread.hostDeviceID != nil, thread.runningTurn?.isReconnecting == true { return .unreachable }
         if thread.pendingApproval != nil || thread.hasPendingPrompt || summary.hasChildPendingApproval
             || thread.leftToPerson != nil
@@ -642,8 +639,17 @@ extension AskSessionStore {
         return thread.lifecycleState
     }
 
+    /// Moving a chat blocks settling it without changing its run or unread status.
+    func settleBlocker(for id: UUID, status: BrowserAskLifecycleState) -> String? {
+        transit(of: id)?.label ?? status.settleBlocker
+    }
+
+    func settleBlocker(for thread: BrowserAskThread) -> String? {
+        settleBlocker(for: thread.id, status: effectiveLifecycleState(of: thread))
+    }
+
     func canSettle(_ thread: BrowserAskThread) -> Bool {
-        !thread.isSettled && effectiveLifecycleState(of: thread).settleBlocker == nil
+        !thread.isSettled && settleBlocker(for: thread) == nil
     }
 
     /// The subagents of `threadID`, those that need the person first and then those at work.

@@ -3,14 +3,14 @@
     {
       "id": "clean-sidebar-settle",
       "category": "improved",
-      "platforms": ["mac", "ios"],
-      "message": "On Mac, you can now hover over a chat in the sidebar to settle or reopen it. On Mac, iPhone and iPad, you can still use 'Undo' after a linked Mac has settled a chat."
+      "platforms": ["mac"],
+      "message": "In the sidebar with your chats, you will now see either 'Settle' or 'Reopen' when you hover over a chat. You will also see 'Undo' at the top of the window."
     },
     {
       "id": "settle-blank-chat",
       "category": "fixed",
       "platforms": ["ios"],
-      "message": "Fixed a crash that could occur when settling an empty chat."
+      "message": "You will now be returned to Agents after you settle an empty chat and the Undo button from the last chat will be cleared."
     }
   ]
 }

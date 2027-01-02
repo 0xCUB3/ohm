@@ -215,6 +215,7 @@ struct OrbitSidebarAgents: View {
 
     private func row(_ chat: BrowserAskThread) -> some View {
         let status = ask.shellSummary(for: chat.id)?.lifecycleState ?? chat.lifecycleState
+        let blocker = ask.settleBlocker(for: chat.id, status: status)
         let selected = selectedID == chat.id
         let hovered = hoveredID == chat.id
         return Button {
@@ -270,7 +271,7 @@ struct OrbitSidebarAgents: View {
         #if os(macOS)
             .overlay(alignment: .trailing) {
                 if hovered {
-                    AskChatActionButton.settle(chat, status: status, perform: act).frame(width: height)
+                    AskChatActionButton.settle(chat, settleBlocker: blocker, perform: act).frame(width: height)
                 }
             }
             .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: hovered)
@@ -279,13 +280,13 @@ struct OrbitSidebarAgents: View {
             if over { hoveredID = chat.id } else if hoveredID == chat.id { hoveredID = nil }
         }
         #if os(iOS)
-            .askChatSwipes(for: chat, status: status, perform: act)
+            .askChatSwipes(for: chat, settleBlocker: blocker, perform: act)
         #endif
         .contextMenu {
             Group {
                 ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
                     AskChatActionButton(
-                        action: action, chat: chat, perform: act, settleBlocker: status.settleBlocker)
+                        action: action, chat: chat, perform: act, settleBlocker: blocker)
                 }
                 Divider()
                 Button(String(localized: "Rename"), systemImage: "pencil") {

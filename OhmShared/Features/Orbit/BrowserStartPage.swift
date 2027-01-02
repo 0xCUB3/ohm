@@ -345,7 +345,8 @@ private struct BrowserStartChatCard: View {
 
     var body: some View {
         let snapshot = OrbitAskSidebarRowSnapshot.from(thread: thread, ask: ask)
-        let canSettle = perform != nil && ask.canSettle(thread)
+        let blocker = ask.settleBlocker(for: thread.id, status: snapshot.status)
+        let canSettle = perform != nil && !thread.isSettled && blocker == nil
         let card = Button {
             if let current { open(current) }
         } label: {
@@ -361,14 +362,14 @@ private struct BrowserStartChatCard: View {
                 Section {
                     ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
                         AskChatActionButton(
-                            action: action, chat: thread, perform: act, settleBlocker: snapshot.status.settleBlocker)
+                            action: action, chat: thread, perform: act, settleBlocker: blocker)
                     }
                     Button("Rename", systemImage: "pencil") {
                         renameDraft = thread.title
                         isRenaming = true
                     }
                 } header: {
-                    if let blocker = snapshot.status.settleBlocker { Text(verbatim: blocker) }
+                    if let blocker { Text(verbatim: blocker) }
                 }
                 .labelStyle(.titleAndIcon)
             }
@@ -384,7 +385,7 @@ private struct BrowserStartChatCard: View {
         #if os(macOS)
             card.overlay(alignment: .topTrailing) {
                 if canSettle, isHovered {
-                    AskChatActionButton.settle(thread, status: snapshot.status, perform: act)
+                    AskChatActionButton.settle(thread, settleBlocker: blocker, perform: act)
                         .padding(.trailing, 12).padding(.top, 4)
                 }
             }
@@ -402,7 +403,7 @@ private struct BrowserStartChatCard: View {
                         .tint(ohmAccent)
                     }
                 } else {
-                    card.askChatSwipes(for: thread, status: snapshot.status, perform: act)
+                    card.askChatSwipes(for: thread, settleBlocker: blocker, perform: act)
                 }
             } else {
                 HStack(spacing: 0) {

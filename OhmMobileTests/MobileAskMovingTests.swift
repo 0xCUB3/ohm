@@ -55,7 +55,7 @@ final class MobileAskMovingTests: XCTestCase {
         let turn = BrowserAskTurn(
             id: UUID(), prompt: "Plan", reply: "Done", state: .done, host: .init(deviceID: book))
         let chat = BrowserAskThread(
-            id: session, title: "Trip", hostDeviceID: book, remoteSessionID: session, turns: [turn])
+            id: session, title: "Trip", hostDeviceID: book, remoteSessionID: session, turns: [turn], hasUnread: true)
         store.threads = [chat]
         return (store, chat)
     }
@@ -94,10 +94,12 @@ final class MobileAskMovingTests: XCTestCase {
         let (store, chat) = makeStore()
         store.move(chat.id, to: .init(id: mini, name: "Mini", symbol: "macmini", isReachable: true))
         await settle { backend.tell != nil }
+        XCTAssertEqual(AgentRun(chat, in: store, isHidden: false)?.state, .finished)
+        XCTAssertEqual(store.shellSummary(for: chat.id)?.canSettle, false)
         XCTAssertFalse(store.canSettle(chat))
         XCTAssertFalse(store.settleThread(chat.id))
         XCTAssertFalse(
-            AskChatSwipes.standard.buttons(for: chat, status: store.effectiveLifecycleState(of: chat)).contains(.settle)
+            AskChatSwipes.standard.buttons(for: chat, settleBlocker: store.settleBlocker(for: chat)).contains(.settle)
         )
         store.stopMove(of: chat.id)
         XCTAssertTrue(backend.stopped.isEmpty)
