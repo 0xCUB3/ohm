@@ -1873,17 +1873,29 @@ struct OhmCLI {
 
     /// What the person should know of the folder before the agent starts, or nil when it gets all of it.
     private static func folderWarning(for request: HarnessRequest) -> String? {
-        guard let folder = request.folderInstructions else {
+        var warnings: [String] = []
+        if let folder = request.folderInstructions {
+            if request.policyContext.isPrivateSpace {
+                warnings.append("with --incognito the agent has this folder's instructions but can't open its files.")
+            } else if !folder.leftOut.isEmpty {
+                warnings.append(
+                    "the agent doesn't get \(folder.leftOut.joined(separator: ", ")): secret, not text or too long.")
+            }
+        } else {
             let here = URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory)
-            return FolderInstructions(of: here).isEmpty
-                ? nil
-                : "the agent isn't working in this folder and doesn't have its instructions. Add --folder . for that."
+            if !FolderInstructions(of: here).isEmpty {
+                warnings.append(
+                    "the agent isn't working in this folder and doesn't have its instructions. Add --folder . for that."
+                )
+            }
         }
-        if request.policyContext.isPrivateSpace {
-            return "with --incognito the agent has this folder's instructions but can't open its files."
+        if !request.policyContext.isPrivateSpace, request.hasOrchestrationTools,
+            let workingDirectory = request.workingDirectory,
+            let blockedReason = OhmWorkspaceService.workspaceIneligibilityReason(for: workingDirectory.path)
+        {
+            warnings.append(blockedReason)
         }
-        return folder.leftOut.isEmpty
-            ? nil : "the agent doesn't get \(folder.leftOut.joined(separator: ", ")): secret, not text or too long."
+        return warnings.isEmpty ? nil : warnings.joined(separator: " ")
     }
 
     private static func printPageHeader(_ obj: [String: Any], suffix: String = "") {

@@ -25,7 +25,7 @@ extension AgentToolCatalog {
         askQuestionToolName: Terms(primary: "question ask"),
         visualsGuideToolName: Terms(primary: "visual visuals chart diagram"),
         "delegate_task": Terms(primary: "subagent delegate parallel"),
-        "task_status": Terms(secondary: "subagent"),
+        "task_status": Terms(primary: "list delegated tasks", secondary: "subagent"),
         "task_cancel": Terms(tertiary: "subagent"),
         "orchestrator_capabilities": Terms(secondary: "delegate"),
         "thread": Terms(primary: "thread"),

@@ -158,6 +158,7 @@ public struct AgentOrchestratorCapabilities: Codable, Sendable, Equatable {
     public let delegationDepth: Int
     public let maxDelegationDepth: Int
     public let macs: [AgentOrchestratorMacInfo]
+    public let delegationBlockedReason: String?
 
     public init(
         currentProvider: String?,
@@ -166,7 +167,8 @@ public struct AgentOrchestratorCapabilities: Codable, Sendable, Equatable {
         trustDial: String,
         delegationDepth: Int,
         maxDelegationDepth: Int = AgentDelegationLimits.maxDepth,
-        macs: [AgentOrchestratorMacInfo]
+        macs: [AgentOrchestratorMacInfo],
+        delegationBlockedReason: String? = nil
     ) {
         self.currentProvider = currentProvider
         self.currentModel = currentModel
@@ -175,6 +177,7 @@ public struct AgentOrchestratorCapabilities: Codable, Sendable, Equatable {
         self.delegationDepth = delegationDepth
         self.maxDelegationDepth = maxDelegationDepth
         self.macs = macs
+        self.delegationBlockedReason = delegationBlockedReason
     }
 }
 
@@ -229,6 +232,7 @@ public struct AgentDelegateTaskRequest: Sendable, Equatable {
 public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
     public let taskId: String
     public let childThreadId: String
+    public let title: String?
     public let provider: String?
     public let model: String?
     public let mac: String?
@@ -246,6 +250,7 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
     public init(
         taskId: String,
         childThreadId: String,
+        title: String? = nil,
         provider: String?,
         model: String?,
         mac: String? = nil,
@@ -256,6 +261,7 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
     ) {
         self.taskId = taskId
         self.childThreadId = childThreadId
+        self.title = title
         self.provider = provider
         self.model = model
         self.mac = mac
@@ -264,6 +270,12 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
         self.summary = summary
         self.worktreePath = worktreePath
     }
+}
+
+public struct AgentDelegatedTaskList: Codable, Sendable, Equatable {
+    public let tasks: [AgentDelegatedTaskStatus]
+
+    public init(tasks: [AgentDelegatedTaskStatus]) { self.tasks = tasks }
 }
 
 /// What `delegate_task` answers is how the task stands.
@@ -478,6 +490,7 @@ public protocol AgentOrchestrationHost: Sendable {
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities
     func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus
+    func listTasks() async throws -> [AgentDelegatedTaskStatus]
     func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult
     func threadList(_ request: AgentThreadListRequest) async throws -> AgentThreadListResult
     func threadRead(threadID: UUID, maxTurns: Int?) async throws -> AgentThreadReadResult
@@ -487,6 +500,7 @@ public protocol AgentOrchestrationHost: Sendable {
 
 extension AgentOrchestrationHost {
     public var canDelegate: Bool { false }
+    public func listTasks() async throws -> [AgentDelegatedTaskStatus] { [] }
 }
 
 // MARK: - Worktree Helper

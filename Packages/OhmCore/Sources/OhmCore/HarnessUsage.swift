@@ -12,6 +12,14 @@ public struct HarnessUsage: Sendable, Hashable, Codable, ExpressibleByDictionary
         case reasoningTokens, costMicros
     }
 
+    // MARK: - Static Variables
+
+    /// Zero usage across all counts, used for dispatches refused before starting any agent turn.
+    public static let zero: Self = [
+        .inputTokens: 0, .cacheReadTokens: 0, .cacheWriteTokens: 0,
+        .outputTokens: 0, .reasoningTokens: 0, .costMicros: 0,
+    ]
+
     // MARK: - Variables
 
     private var counts: [Count: Int] = [:]

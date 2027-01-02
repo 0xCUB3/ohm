@@ -3,6 +3,8 @@ import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 
+// MARK: - Types
+
 /// Exact-commit Git sync state tracked by the coordinator for a remote delegated task.
 struct DelegatedGitRecord: Sendable, Equatable {
     let taskID: UUID
@@ -12,11 +14,21 @@ struct DelegatedGitRecord: Sendable, Equatable {
     let baseCommit: String
 }
 
+/// One `ohm exec` subagent dispatch that failed before a child chat could start.
+struct FailedRunDispatch: Sendable, Equatable {
+    let title: String?
+    let providerID: String?
+    let modelID: String?
+    let macName: String?
+    let summary: String
+}
+
 /// Cross-provider, multi-Mac subagent delegation and thread orchestration backed by `AskSessionStore`.
 extension AskSessionStore {
     // MARK: - Static Variables
 
     private nonisolated(unsafe) static let isoFormatter = ISO8601DateFormatter()
+    private static let maxTrackedFailedRuns = 32
 
     // MARK: - Actions - Host Factory
 
@@ -29,7 +41,7 @@ extension AskSessionStore {
     func orchestrationHost(
         for run: MCPAgentRun, in spaceID: UUID?, mayStart: @escaping @MainActor ([String]) async -> Bool
     ) -> any AgentOrchestrationHost {
-        StoreOrchestrationHost(store: self, parentThreadID: run.id, parentTurnID: run.id) { [weak self] in
+        StoreOrchestrationHost(store: self, parentThreadID: run.id, parentTurnID: run.id, run: run) { [weak self] in
             guard let self else { throw AgentDelegationError.unavailable }
             try await startChat(for: run, in: spaceID, mayStart: mayStart)
         }
@@ -46,7 +58,9 @@ extension AskSessionStore {
             .map(AgentWorktreeManager.canonicalPath)
         if let asked = run.folder {
             guard let folder else {
-                throw AgentDelegationError.invalidTarget("Subagents can't work in \(asked). Do the work yourself.")
+                throw AgentDelegationError.invalidTarget(
+                    OhmWorkspaceService.workspaceIneligibilityReason(for: asked)
+                        ?? "Subagents can't work in \(asked). Do the work yourself.")
             }
             guard await mayStart([folder] + grant.skillFolders) else {
                 throw AgentDelegationError.invalidTarget(
@@ -89,25 +103,71 @@ extension AskSessionStore {
         return Task { for end in ends { await end.value } }
     }
 
+    fileprivate func recordFailedRunDispatch(
+        for runID: UUID, request: AgentDelegateTaskRequest, error: any Error
+    ) {
+        let reason = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        let record = FailedRunDispatch(
+            title: Self.nonEmpty(request.title),
+            providerID: Self.nonEmpty(request.target?.provider),
+            modelID: Self.nonEmpty(request.target?.model),
+            macName: Self.nonEmpty(request.target?.mac),
+            summary: reason)
+        if orchestration.failedRunDispatches[runID] == nil {
+            orchestration.failedRunDispatchOrder.append(runID)
+            while orchestration.failedRunDispatchOrder.count > Self.maxTrackedFailedRuns {
+                let oldest = orchestration.failedRunDispatchOrder.removeFirst()
+                orchestration.failedRunDispatches.removeValue(forKey: oldest)
+            }
+        }
+        orchestration.failedRunDispatches[runID, default: []].append(record)
+    }
+
+    private static func status(for failed: FailedRunDispatch) -> AgentDelegatedTaskStatus {
+        var entry = AgentDelegatedTaskStatus(
+            taskId: "", childThreadId: "", title: failed.title, provider: failed.providerID, model: failed.modelID,
+            mac: failed.macName, workState: DelegatedTaskProgress.resultAvailable.rawValue, status: "failed",
+            summary: failed.summary)
+        entry.usage = .zero
+        return entry
+    }
+
+    private func takeFailedRunDispatches(for runID: UUID) -> [AgentDelegatedTaskStatus] {
+        orchestration.failedRunDispatchOrder.removeAll { $0 == runID }
+        return (orchestration.failedRunDispatches.removeValue(forKey: runID) ?? []).map(Self.status(for:))
+    }
+
     /// How run `id` stands with every task it gave, once `ohm exec` asks at its end.
     fileprivate func finishedRun(_ id: UUID) async throws -> AgentDelegatedTaskStatus {
         await runEnded(id).value
         // One that gave nothing away has no chat.
         let chat = threadMetadata(id)
-        let tasks = try tasks(of: id) { $0 == id }.map { try delegatedTaskStatus(taskID: $0.id) }
+        let started = try tasks(of: id) { $0 == id }.map { try delegatedTaskStatus(taskID: $0.id) }
+        let failed = takeFailedRunDispatches(for: id)
+        let all = started + failed
         var status = AgentDelegatedTaskStatus(
             taskId: id.uuidString, childThreadId: id.uuidString, provider: chat?.providerID, model: chat?.modelID,
             workState: DelegatedTaskProgress.resultAvailable.rawValue, status: "done")
-        (status.usage, status.tasks) = (.total(tasks.map(\.usage)), tasks)
+        (status.usage, status.tasks) = (.total(all.map(\.usage)), all)
         return status
     }
 
     // MARK: - Actions - Capabilities
 
-    func orchestratorCapabilities(for parentThreadID: UUID, search: String?) -> AgentOrchestratorCapabilities {
+    func orchestratorCapabilities(
+        for parentThreadID: UUID, search: String?, delegationBlockedReason: String? = nil
+    ) -> AgentOrchestratorCapabilities {
         let parent = thread(parentThreadID)
         let selection = parent.map(self.selection(of:)) ?? defaultSelection(for: parent?.hostDeviceID)
         let needle = search?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let blockedReason: String? =
+            delegationBlockedReason
+            ?? (parent.flatMap {
+                $0.delegatedDepth >= AgentDelegationLimits.maxDepth
+                    ? AgentDelegationError.depthExceeded(maxDepth: AgentDelegationLimits.maxDepth).errorDescription
+                    : nil
+            })
+            ?? parent?.workspacePath.flatMap { OhmWorkspaceService.workspaceIneligibilityReason(for: $0) }
 
         let macs = hosts.sorted { lhs, rhs in
             let lHere = lhs.id == parent?.hostDeviceID
@@ -144,7 +204,7 @@ extension AskSessionStore {
         return .init(
             currentProvider: selection.providerID, currentModel: selection.modelID, currentEffort: selection.effortID,
             trustDial: dial(of: parentThreadID).rawValue, delegationDepth: parent?.delegatedDepth ?? 0,
-            maxDelegationDepth: AgentDelegationLimits.maxDepth, macs: macs)
+            maxDelegationDepth: AgentDelegationLimits.maxDepth, macs: macs, delegationBlockedReason: blockedReason)
     }
 
     // MARK: - Actions - Target Resolution
@@ -600,11 +660,25 @@ extension AskSessionStore {
                 (.resultAvailable, task.result?.status, fullSummary(of: task))
             }
         var answer = AgentDelegatedTaskStatus(
-            taskId: taskID.uuidString, childThreadId: task.childThreadID.uuidString,
+            taskId: taskID.uuidString, childThreadId: task.childThreadID.uuidString, title: task.title,
             provider: task.providerID, model: task.modelID, mac: task.macName, workState: progress.rawValue,
             status: status ?? "failed", summary: summary, worktreePath: task.worktreePath)
         answer.usage = usage(of: task)
         return answer
+    }
+
+    /// Non-destructive snapshot of every delegated task already launched from `parentThreadID` (plus any failed
+    /// `ohm exec` dispatch attempts when `includeFailedRunDispatches` is true), so callers can inspect live tasks
+    /// before retrying without waiting or ending the run.
+    func delegatedTaskStatuses(
+        for parentThreadID: UUID, includeFailedRunDispatches: Bool = false
+    ) throws -> [AgentDelegatedTaskStatus] {
+        let started = try tasks(of: parentThreadID) { _ in true }.map {
+            try delegatedTaskStatus(taskID: $0.id, readBy: nil)
+        }
+        guard includeFailedRunDispatches else { return started }
+        let failed = (orchestration.failedRunDispatches[parentThreadID] ?? []).map(Self.status(for:))
+        return started + failed
     }
 
     /// Cancels a task for the agent that gave it, unless a chat below it may by now do more than the agent's own.
@@ -1027,6 +1101,7 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost {
     private weak var store: AskSessionStore?
     private let parentThreadID: UUID
     private let parentTurnID: UUID
+    private let run: MCPAgentRun?
     /// Makes the chat of a run outside Ohm, which no result can wake. Nil for one of Ohm's own chats.
     private let startChat: (@MainActor () async throws -> Void)?
     /// Tasks given at once share one chat, and one question to the person.
@@ -1046,11 +1121,13 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost {
 
     init(
         store: AskSessionStore, parentThreadID: UUID, parentTurnID: UUID,
+        run: MCPAgentRun? = nil,
         startChat: (@MainActor () async throws -> Void)? = nil
     ) {
         self.store = store
         self.parentThreadID = parentThreadID
         self.parentTurnID = parentTurnID
+        self.run = run
         self.startChat = startChat
     }
 
@@ -1058,7 +1135,7 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost {
         guard let startChat else { return }
         let start = starting ?? Task { try await startChat() }
         starting = start
-        defer { starting = nil }
+        defer { if starting == start { starting = nil } }
         // A run that ends while the person decides takes its question along, and starts nothing.
         try await withTaskCancellationHandler {
             try await start.value
@@ -1069,14 +1146,23 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost {
     }
 
     func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
-        try activeStore.orchestratorCapabilities(for: parentThreadID, search: search)
+        let blockedReason = run?.folder.flatMap { OhmWorkspaceService.workspaceIneligibilityReason(for: $0) }
+        return try activeStore.orchestratorCapabilities(
+            for: parentThreadID, search: search, delegationBlockedReason: blockedReason)
     }
 
     func delegateTask(_ request: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
         let store = try activeStore
-        try await prepareChat()
-        return try await store.delegateTask(
-            request, from: parentThreadID, turn: parentTurnID, wakesParent: startChat == nil)
+        do {
+            try await prepareChat()
+            return try await store.delegateTask(
+                request, from: parentThreadID, turn: parentTurnID, wakesParent: startChat == nil)
+        } catch {
+            if startChat != nil {
+                store.recordFailedRunDispatch(for: parentThreadID, request: request, error: error)
+            }
+            throw error
+        }
     }
 
     func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
@@ -1086,6 +1172,10 @@ private final class StoreOrchestrationHost: AgentOrchestrationHost {
             await store.waitForDelegatedTask(taskID)
         }
         return try store.delegatedTaskStatus(taskID: taskID, readBy: parentThreadID)
+    }
+
+    func listTasks() async throws -> [AgentDelegatedTaskStatus] {
+        try activeStore.delegatedTaskStatuses(for: parentThreadID, includeFailedRunDispatches: startChat != nil)
     }
 
     func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult {

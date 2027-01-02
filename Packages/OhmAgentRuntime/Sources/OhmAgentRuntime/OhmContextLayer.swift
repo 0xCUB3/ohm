@@ -81,7 +81,10 @@ public enum OhmContextLayer {
 
     /// The instructions `ohm exec` starts an agent with.
     public static func execPrompt(
-        isPrivateSpace: Bool, trustDialMode: TrustDialMode, workingDirectory: URL?
+        isPrivateSpace: Bool,
+        trustDialMode: TrustDialMode,
+        workingDirectory: URL?,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> String {
         let pack = AskPack.current
         if isPrivateSpace {
@@ -90,6 +93,12 @@ public enum OhmContextLayer {
         var parts = [pack[.exec], pack[.execTools]]
         if trustDialMode == .handsFree, let workingDirectory {
             parts.append(pack[.execWorkspace].replacingOccurrences(of: "{{workspace}}", with: workingDirectory.path))
+        }
+        if let workingDirectory,
+            let blockedReason = OhmWorkspaceService.workspaceIneligibilityReason(
+                for: workingDirectory.path, homeDirectory: homeDirectory)
+        {
+            parts.append("## Subagent Delegation\n\(blockedReason)")
         }
         return parts.joined(separator: "\n\n")
     }

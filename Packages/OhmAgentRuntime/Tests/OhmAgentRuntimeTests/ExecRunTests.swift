@@ -624,6 +624,114 @@ final class ExecRunTests {
         #expect((line["usage"] as? [String: Any])?["inputTokens"] as? Int == 10)
     }
 
+    @Test("Hidden folders report eligibility upfront and keep failed dispatches in solo results")
+    func hiddenFolderEligibilityAndFailedSubagentResult() async throws {
+        let fakeHome = root.appending(path: "home", directoryHint: .isDirectory)
+        let hidden = fakeHome.appending(path: ".t3/scratch/fixture", directoryHint: .isDirectory)
+        let visible = fakeHome.appending(path: "projects/fixture", directoryHint: .isDirectory)
+        for dir in [hidden, visible] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        // Single source of truth: .t3 stays ineligible while non-hidden project folders stay eligible.
+        #expect(OhmWorkspaceService.validatedWorkspaceDirectory(hidden.path, homeDirectory: fakeHome) == nil)
+        #expect(OhmWorkspaceService.validatedWorkspaceDirectory(visible.path, homeDirectory: fakeHome) != nil)
+        let reason = try #require(
+            OhmWorkspaceService.workspaceIneligibilityReason(for: hidden.path, homeDirectory: fakeHome))
+        #expect(reason.contains(".t3"))
+        #expect(reason.contains("non-hidden"))
+        #expect(OhmWorkspaceService.workspaceIneligibilityReason(for: visible.path, homeDirectory: fakeHome) == nil)
+
+        // Exec prompt surfaces the actionable reason upfront before any delegation call, and stays quiet for eligible
+        // or private runs.
+        let hiddenPrompt = OhmContextLayer.execPrompt(
+            isPrivateSpace: false, trustDialMode: .ask, workingDirectory: hidden, homeDirectory: fakeHome)
+        #expect(hiddenPrompt.contains(reason))
+        let visiblePrompt = OhmContextLayer.execPrompt(
+            isPrivateSpace: false, trustDialMode: .ask, workingDirectory: visible, homeDirectory: fakeHome)
+        #expect(!visiblePrompt.contains("Subagent Delegation"))
+        let privatePrompt = OhmContextLayer.execPrompt(
+            isPrivateSpace: true, trustDialMode: .ask, workingDirectory: hidden, homeDirectory: fakeHome)
+        #expect(!privatePrompt.contains(reason))
+
+        // Solo fallback after failed subagent starts preserves failed entries in result.subagents while keeping
+        // outcome == .completed and preserving parent token totals.
+        struct FailedDispatchRun: AgentOrchestrationHost {
+            let run: UUID
+            let reason: String
+
+            func taskStatus(taskID: UUID) async throws -> AgentDelegatedTaskStatus {
+                guard taskID == run else { throw AgentDelegationError.taskNotFound(taskID) }
+                var failed = AgentDelegatedTaskStatus(
+                    taskId: "", childThreadId: "", title: "Arena A", provider: "claude", model: "opus",
+                    workState: "result_available", status: "failed", summary: reason)
+                failed.usage = .zero
+                var status = AgentDelegatedTaskStatus(
+                    taskId: run.uuidString, childThreadId: run.uuidString, provider: "codex", model: "gpt-6.3-astra",
+                    workState: "result_available", status: "done")
+                status.usage = .zero
+                status.tasks = [failed]
+                return status
+            }
+            func capabilities(search: String?) async throws -> AgentOrchestratorCapabilities {
+                throw CancellationError()
+            }
+            func delegateTask(_: AgentDelegateTaskRequest) async throws -> AgentDelegatedTaskStatus {
+                throw CancellationError()
+            }
+            func taskCancel(taskID: UUID) async throws -> AgentDelegatedTaskCancelResult { throw CancellationError() }
+            func threadList(_: AgentThreadListRequest) async throws -> AgentThreadListResult {
+                throw CancellationError()
+            }
+            func threadRead(threadID: UUID, maxTurns: Int?) async throws -> AgentThreadReadResult {
+                throw CancellationError()
+            }
+            func threadLaunch(_: AgentThreadLaunchRequest) async throws -> AgentThreadLaunchResult {
+                throw CancellationError()
+            }
+            func threadSend(_: AgentThreadSendRequest) async throws -> AgentThreadSendResult {
+                throw CancellationError()
+            }
+        }
+
+        let claude = try script(
+            """
+            for raw in sys.stdin:
+                message = json.loads(raw)
+                if message["type"] != "user": continue
+                say({"type": "user", "uuid": message["uuid"]})
+                say({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "c", "name": "mcp__ohm__delegate_task", "input": {"task": "Look"}}]}})
+                say({"type": "result", "result": "Finished solo after delegation failed.", "usage": {"input_tokens": 80, "output_tokens": 12}})
+            """)
+        let (socket, nonce) = (
+            URL(filePath: "/tmp/ohm-exec-\(UUID().uuidString.prefix(8))/mcp.sock"), String(repeating: "b", count: 64)
+        )
+        defer { try? FileManager.default.removeItem(at: socket.deletingLastPathComponent()) }
+        let run = MCPAgentRun(title: "Solo fallback", providerID: "claude", effortID: nil, request: request())
+        let server = OhmUnixMCPServer(
+            socketURL: socket, sessionNonce: nonce,
+            dispatcherFactory: { _ in
+                let dispatcher = AgentToolDispatcher()
+                await dispatcher.setOrchestrationHost(FailedDispatchRun(run: run.id, reason: reason))
+                return dispatcher
+            })
+        try await server.start()
+        defer { Task { await server.stop() } }
+
+        var result = await exec(ClaudeCodeHarness(executablePath: claude))
+        result.addSubagents(of: run, target: OhmLiveTarget(socketPath: socket.path, nonce: nonce))
+        #expect(result.outcome == .completed)
+        #expect(result.text == "Finished solo after delegation failed.")
+        #expect(result.subagents?.count == 1)
+        #expect(result.subagents?.first?.status == "failed")
+        #expect(result.subagents?.first?.summary == reason)
+        #expect(result.subagents?.first?.provider == "claude")
+        #expect(result.subagents?.first?.model == "opus")
+        #expect(result.totalUsage?[.inputTokens] == 80)
+        #expect(result.totalUsage?[.outputTokens] == 12)
+        #expect(result.totalUsage?[.costMicros] == nil)
+    }
+
     // MARK: - Helpers
 
     private func request(
