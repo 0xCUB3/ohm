@@ -1760,7 +1760,7 @@ final class AskSessionStore {
             isReconnecting: thread.runningTurn?.isReconnecting == true,
             leaseHeldByUser: thread.leaseHeldByUser,
             lifecycleState: state,
-            canSettle: !thread.isSettled && state.settleBlocker == nil,
+            canSettle: !thread.isSettled && settleBlocker(for: thread.id, status: state) == nil,
             updatedAt: thread.updatedAt,
             lastTurnState: thread.activeColdSummary?.lastTurnState ?? lastTurn?.state,
             hasPendingBackgroundWork: subagents.isWaitingForBackground,

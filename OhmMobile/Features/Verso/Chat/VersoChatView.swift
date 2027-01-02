@@ -114,10 +114,12 @@ struct VersoRunMenu: View {
 
     var body: some View {
         if let ask = model.askStore, ask.isVisible(chat) {
+            let blocker = ask.settleBlocker(for: chat)
             Group {
                 if isOpen { Button("Find in Chat", systemImage: "magnifyingglass") { model.askFinder.isShown = true } }
                 ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
-                    AskChatActionButton(action: action, chat: chat, perform: perform)
+                    AskChatActionButton(
+                        action: action, chat: chat, perform: perform, settleBlocker: blocker)
                 }
                 if isOpen, chat.boundTabID != nil, chat.isRunning || chat.leaseHeldByUser {
                     let held = chat.leaseHeldByUser
@@ -183,7 +185,7 @@ struct VersoRunActions: ViewModifier {
                 Button("Stop", systemImage: "stop.fill", action: stop).tint(OhmStatusTone.danger.color)
             }
         } else {
-            content.askChatSwipes(for: run, perform: perform)
+            content.askChatSwipes(for: run, settleBlocker: ask.settleBlocker(for: run), perform: perform)
         }
     }
 

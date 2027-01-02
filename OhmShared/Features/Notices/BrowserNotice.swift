@@ -16,6 +16,7 @@ struct BrowserNotice: Equatable, Hashable {
     let message: String
     let systemImage: String
     var action: BrowserNoticeAction?
+    var settledChatID: UUID?
     /// What VoiceOver reads when the words alone would leave out what they
     /// report, as a bare zoom percentage does; nil reads the message.
     var accessibilityLabel: String?

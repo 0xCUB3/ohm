@@ -184,7 +184,6 @@ private struct OrbitAskTabContent: View, Equatable {
         let width: CGFloat?
         let most: Double
         let selectedThreadID: UUID?
-        let isUndoOffered: Bool
         let spaceID: UUID?
     }
 
@@ -492,7 +491,7 @@ private struct OrbitAskTabContent: View, Equatable {
                 let width = showsChatList == true ? liveChatListWidth ?? restingChatListWidth(in: widths) : nil
                 let chatListKey = ChatListKey(
                     width: width.map { CGFloat($0) }, most: widths.upperBound, selectedThreadID: activeThreadID,
-                    isUndoOffered: header.recentlySettled != nil, spaceID: spaceID)
+                    spaceID: spaceID)
                 OrbitAskKept(key: chatListKey) { if let width { chatList(width: width, in: widths) } }
                     .equatable().zIndex(1)
                 GeometryReader { pane in
@@ -601,8 +600,10 @@ private struct OrbitAskTabContent: View, Equatable {
                 requestComposerFocus()
             }
         }
+        .onChange(of: spaceID) { header.showsThreadList = false }
         .onChange(of: activeThreadID) { left, _ in
-            if header.recentlySettled?.chat.id != left { header.showsThreadList = false }
+            if left == nil || left != chats.settledSelection { header.showsThreadList = false }
+            chats.settledSelection = nil
             if let left { ask.discardIfBlank(left, leaving: surfaceID) }
         }
         .onChange(of: externalFocusRequest) { _, next in
@@ -647,9 +648,6 @@ private struct OrbitAskTabContent: View, Equatable {
             lastObservedTurnState = next
         }
         .onChange(of: model?.lockedSpaceIDs) {
-            if let settled = header.recentlySettled, ask.visibleThreadMetadata(settled.chat.id) == nil {
-                chats.offerUndo(of: nil)
-            }
             if let pending = chats.pendingDeletion, !ask.isVisible(pending) { chats.pendingDeletion = nil }
         }
         .task(id: thread?.id) { if let id = thread?.id { await ask.refreshMemoryReceipts(in: id) } }
@@ -1219,7 +1217,7 @@ private struct OrbitAskTabContent: View, Equatable {
             if let thread {
                 AskChatActionButton(
                     action: .settle, chat: thread, perform: actions.perform,
-                    settleBlocker: ask.effectiveLifecycleState(of: thread).settleBlocker)
+                    settleBlocker: ask.settleBlocker(for: thread))
                 AskChatActionButton(action: .pin, chat: thread, perform: actions.perform)
                 if thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
                     Button(

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "clean-sidebar-settle",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "In the sidebar with your chats, you will now see either 'Settle' or 'Reopen' when you hover over a chat. You will also see 'Undo' at the top of the window."
+    },
+    {
+      "id": "settle-blank-chat",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "You will now be returned to Agents after you settle an empty chat and the Undo button from the last chat will be cleared."
+    }
+  ]
+}

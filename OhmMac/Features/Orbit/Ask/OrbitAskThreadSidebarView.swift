@@ -9,28 +9,18 @@ final class OrbitAskChatState {
     // MARK: - Variables
 
     let header = OrbitAskHeader()
+    /// Only advancing past the chat just settled keeps the popover open.
+    @ObservationIgnored var settledSelection: UUID?
     var pendingDeletion: BrowserAskThread?
     var editedFolder: AskFolder?
     /// How wide the chat's title may be where the window's toolbar shows it.
     var titleRoom: CGFloat = 120
     /// Counts the times something outside the message field sent the keyboard there.
     private(set) var focusRequests = 0
-    @ObservationIgnored private var undoClearTask: Task<Void, Never>?
 
     // MARK: - Mutators
 
     func requestFocus() { focusRequests &+= 1 }
-
-    /// Offers to undo settling `chat` for a moment, or no longer offers it.
-    func offerUndo(of settled: OrbitAskHeader.Settled?) {
-        undoClearTask?.cancel()
-        header.recentlySettled = settled
-        guard settled != nil else { return }
-        undoClearTask = Task {
-            try? await Task.sleep(for: .seconds(4))
-            if !Task.isCancelled { header.recentlySettled = nil }
-        }
-    }
 }
 
 /// What the person does to chats, wherever they are listed.
@@ -87,16 +77,13 @@ struct OrbitAskChatActions {
         let next = ask.triageBuckets(in: spaceID, workingShelfEnabled: OrbitAskThreadSidebar.workingShelfIsOn)
             .next(after: chat.id)?.id
         guard ask.settleThread(chat.id) else { return }
-        // A blank chat is gone rather than settled.
-        state.offerUndo(of: ask.thread(chat.id) == nil ? nil : .init(chat: chat, wasOpen: isOpen))
-        if isOpen, let next { ask.show(next) }
-    }
-
-    func undoSettle() {
-        guard let settled = state.header.recentlySettled, ask.visibleThread(settled.chat.id) != nil else { return }
-        ask.undoSettle(of: settled.chat)
-        if settled.wasOpen { ask.show(settled.chat.id) }
-        state.offerUndo(of: nil)
+        if isOpen {
+            if state.header.showsThreadList { state.settledSelection = chat.id }
+            if let next { ask.show(next) }
+        }
+        model?.chrome.notices.showSettlement(of: chat, in: ask) { [weak ask] in
+            if isOpen { ask?.show(chat.id) }
+        }
     }
 }
 
@@ -142,7 +129,6 @@ struct OrbitAskThreadSidebar: View {
         let marked: [UUID?]
         let rename: String
         let isRenaming: Bool
-        let isUndoOffered: Bool
         let showsHost: Bool
         let chatRowStyle: AskChatRowStyle
     }
@@ -265,7 +251,6 @@ struct OrbitAskThreadSidebar: View {
 
     private var ask: AskSessionStore { actions.ask }
     private var browser: BrowserStore? { actions.model?.browser }
-    private var isUndoOffered: Bool { actions.state.header.recentlySettled != nil }
     private var isPopover: Bool { if case .popover = place { true } else { false } }
     private var showHost: Bool { ask.hosts.count > 1 }
 
@@ -295,7 +280,6 @@ struct OrbitAskThreadSidebar: View {
         // What the person types filters at once. A chat that leaves a shelf goes as the others close the gap.
         .transaction(value: searchText) { $0.animation = nil }
         .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: currentBuckets.ids)
-        .animation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion), value: isUndoOffered)
         .onChange(of: currentBuckets.ids) { rowsAreMoving = true }
         .task { await ask.readFolders() }
         .task(id: currentBuckets.ids) {
@@ -328,6 +312,12 @@ struct OrbitAskThreadSidebar: View {
                 SearchField(text: $searchText) {
                     actions.state.header.showsThreadList = false
                     actions.state.requestFocus()
+                }
+                // The popover can cover the window's notice. Offer its same action beside Search.
+                if isPopover, let notice = actions.model?.chrome.notices.shown,
+                    notice.settledChatID != nil, let undo = notice.action
+                {
+                    Button(undo.title, action: undo.perform).buttonStyle(.bordered).buttonBorderShape(.capsule)
                 }
                 if !folders.isEmpty && (!isPopover || folders.count > 1) {
                     HStack(spacing: 0) { OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button) }
@@ -406,8 +396,7 @@ struct OrbitAskThreadSidebar: View {
             isExpanded: [pinnedExpanded, activeExpanded, workingExpanded, elsewhereExpanded, settledExpanded]
                 + folders.map { closedFolders.isExpanded($0.id).wrappedValue } + [groupsByFolder, searchText.isEmpty],
             marked: [selectedThreadID, rowsAreMoving ? nil : hoveredThreadID, renamingThreadID], rename: renameDraft,
-            isRenaming: renamingFieldFocused, isUndoOffered: isUndoOffered, showsHost: showHost,
-            chatRowStyle: chatRowStyle)
+            isRenaming: renamingFieldFocused, showsHost: showHost, chatRowStyle: chatRowStyle)
     }
 
     private func snapshot(
@@ -424,7 +413,7 @@ struct OrbitAskThreadSidebar: View {
     /// A shelf of chats, which says how many it holds while it is closed.
     @ViewBuilder
     private func threadSection(
-        _ title: LocalizedStringKey, isExpanded: Binding<Bool>, items: [BrowserAskThread], offersUndo: Bool = false
+        _ title: LocalizedStringKey, isExpanded: Binding<Bool>, items: [BrowserAskThread]
     ) -> some View {
         if !items.isEmpty {
             let isExpanded = shown(isExpanded)
@@ -432,28 +421,16 @@ struct OrbitAskThreadSidebar: View {
                 ForEach(items) { threadRow($0).tag($0.id) }
             } header: {
                 HStack(spacing: 5) {
-                    HStack(spacing: 5) {
-                        Text(title).foregroundStyle(.secondary)
-                        if !isExpanded.wrappedValue {
-                            Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
-                        }
+                    Text(title).foregroundStyle(.secondary)
+                    if !isExpanded.wrappedValue {
+                        Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        guard searchText.isEmpty else { return }
-                        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
-                            isExpanded.wrappedValue.toggle()
-                        }
-                    }
-                    if offersUndo {
-                        Spacer(minLength: 4)
-                        // Only words, no taller than the title's, so the rows stay where they are as it comes and goes.
-                        Button("Undo", action: actions.undoSettle)
-                            .buttonStyle(.borderless)
-                            .fontWeight(.regular)
-                            .foregroundStyle(.tint)
-                            // The list shows its own arrow there under the pointer.
-                            .padding(.trailing, 16)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard searchText.isEmpty else { return }
+                    withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                        isExpanded.wrappedValue.toggle()
                     }
                 }
             }
@@ -468,7 +445,7 @@ struct OrbitAskThreadSidebar: View {
     /// The settled chats, last in the list. Closed, the section still shows the chat that is open.
     @ViewBuilder
     private func settledSection(_ items: [BrowserAskThread]) -> some View {
-        threadSection("Settled", isExpanded: $settledExpanded, items: items, offersUndo: isUndoOffered)
+        threadSection("Settled", isExpanded: $settledExpanded, items: items)
         if !shown($settledExpanded).wrappedValue, let open = items.first(where: { $0.id == selectedThreadID }) {
             threadRow(open).tag(open.id)
         }
@@ -509,9 +486,10 @@ struct OrbitAskThreadSidebar: View {
                 }
         } else {
             let isHovered = item.id == hoveredThreadID && !rowsAreMoving
-            let settleBlocker = isHovered ? ask.effectiveLifecycleState(of: item).settleBlocker : nil
+            let snapshot = snapshot(of: item, group: group)
+            let blocker = ask.settleBlocker(for: item.id, status: snapshot.status)
             OrbitAskSidebarRowContent(
-                snapshot: snapshot(of: item, group: group),
+                snapshot: snapshot,
                 showHost: showHost,
                 isSelected: item.id == selectedThreadID,
                 hidesRelativeTime: isHovered,
@@ -526,14 +504,8 @@ struct OrbitAskThreadSidebar: View {
             // Over the time, which keeps its place, so nothing in the row moves under the pointer.
             .overlay(alignment: .topTrailing) {
                 if isHovered {
-                    AskChatActionButton(
-                        action: .settle, chat: item, perform: actions.perform,
-                        settleBlocker: settleBlocker
-                    )
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .frame(height: 16)
-                    .foregroundStyle(settleBlocker == nil ? .primary : .tertiary)
+                    AskChatActionButton.settle(item, settleBlocker: blocker, perform: actions.perform)
+                        .padding(.top, -4)
                 }
             }
             .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isHovered)
@@ -545,14 +517,13 @@ struct OrbitAskThreadSidebar: View {
                     hoveredThreadID = nil
                 }
             }
-            .askChatSwipes(for: item, perform: actions.perform)
+            .askChatSwipes(for: item, settleBlocker: blocker, perform: actions.perform)
             .contextMenu {
                 Group {
                     ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
                         AskChatActionButton(
                             action: action, chat: item, perform: actions.perform,
-                            settleBlocker: action == .settle
-                                ? ask.effectiveLifecycleState(of: item).settleBlocker : nil)
+                            settleBlocker: blocker)
                     }
                     Divider()
                     Button("Rename", systemImage: "pencil") {

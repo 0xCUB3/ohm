@@ -35,6 +35,30 @@ final class BrowserNotices {
         }
     }
 
+    /// A blank chat disappears. Only a notice for an earlier settlement should go with it.
+    func showSettlement(
+        of chat: BrowserAskThread, in ask: AskSessionStore, onUndo: @escaping @MainActor () -> Void = {}
+    ) {
+        guard let receipt = ask.threadMetadata(chat.id)?.settledAt else {
+            if let shown, shown.settledChatID != nil { dismiss(shown) }
+            return
+        }
+        let spaceID = ask.spaceID(of: chat)
+        let undo = BrowserNoticeAction(title: String(localized: "Undo")) { [weak self, weak ask] in
+            guard let ask, let current = ask.visibleThreadMetadata(chat.id), !current.isArchived,
+                ask.spaceID(of: current) == spaceID, current.settledAt == receipt,
+                ask.effectiveLifecycleState(of: current) == .settled
+            else { return }
+            if let shown = self?.shown, shown.settledChatID == chat.id { self?.dismiss(shown) }
+            ask.undoSettle(of: chat)
+            onUndo()
+        }
+        show(
+            BrowserNotice(
+                message: String(localized: "Settled"), systemImage: "checkmark.circle",
+                action: undo, settledChatID: chat.id))
+    }
+
     /// Puts `notice` away early, if it is the one showing, once what it
     /// reports no longer holds.
     func dismiss(_ notice: BrowserNotice) {
