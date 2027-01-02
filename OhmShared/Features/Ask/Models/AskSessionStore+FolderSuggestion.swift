@@ -103,10 +103,15 @@ extension AskSessionStore {
 
     // MARK: - Actions
 
+    /// The folder to offer for composer `id`, once it is known how far agents may go there.
+    func suggestedFolder(for id: UUID?, page: URL? = nil, on hostID: UUID? = nil) -> AskFolderSuggestion? {
+        foundFolder(for: id, page: page, on: hostID).flatMap { shownDial(in: $0.folder) == nil ? nil : $0 }
+    }
+
     /// The folder that what composer `id` holds and `page`, the one beside it, are about. Nil once the person said where
     /// the chat works, and where nothing or more than one repository fits. For a chat under way it is only where
     /// a passage asked about belongs elsewhere. `hostID` is the Mac the chat would run on.
-    func suggestedFolder(for id: UUID?, page: URL? = nil, on hostID: UUID? = nil) -> AskFolderSuggestion? {
+    func foundFolder(for id: UUID?, page: URL? = nil, on hostID: UUID? = nil) -> AskFolderSuggestion? {
         let chat = id.flatMap(threadMetadata)
         guard takesSuggestion(id, chat: chat) else { return nil }
         let (draft, attached) = (draft(for: id), attachedPage(for: id))
@@ -142,12 +147,18 @@ extension AskSessionStore {
     }
 
     /// The folders of chats that may say where others go, on the Macs there are now. What a linked Mac said of its folders
-    /// doesn't count, since it doesn't say whose Space they are of.
+    /// doesn't count, since it doesn't say whose Space they are of. One on this Mac waits for where its path leads, since
+    /// what agents may do goes by that.
     private func suggestionCandidates(on hostID: UUID?) -> [AskFolderSuggestion.Candidate] {
         let hosts = Dictionary(
             hosts.filter { $0.isReachable && $0.access != .tabsOnly }.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first })
-        return folders(used: folderUses(by: routingThreads), on: Set(hosts.keys)).enumerated().map { age, folder in
+        let uses = folderUses(by: routingThreads)
+        let unresolved = Set(uses.filter { $0.folder.hostID == nil }.compactMap(\.folder.path))
+            .subtracting(resolvedPaths.keys)
+        if !unresolved.isEmpty { scheduleFolderRefresh(for: Array(unresolved)) }
+        let known = uses.filter { use in use.folder.hostID != nil || use.folder.path.map(unresolved.contains) == false }
+        return folders(used: known, on: Set(hosts.keys)).enumerated().map { age, folder in
             AskFolderSuggestion.Candidate(
                 folder: folder, name: name(of: folder), webRepository: entry(of: folder).webRepository,
                 repository: repositoryKey(of: folder),

@@ -461,7 +461,7 @@ final class AskSessionStore {
     @ObservationIgnored private let macArchive: OhmLocalArchive<[UUID: AskMacModels]>
     @ObservationIgnored let lastFolders: AskLastFolders
     var folders: [String: ChatFolder] = [:]
-    @ObservationIgnored var resolvedPaths: [String: String] = [:]
+    var resolvedPaths: [String: String] = [:]
     @ObservationIgnored var readFolder: ((String) async -> ChatFolder)?
     @ObservationIgnored let folderArchive: OhmLocalArchive<[String: ChatFolderSettings]>
     @ObservationIgnored private var concealed: [UUID: [Int: BrowserAskMemoryReceipt]] = [:]
@@ -2046,6 +2046,7 @@ final class AskSessionStore {
             if $0.hostDeviceID != hostDeviceID { $0.forkedFromRemoteSessionID = nil }
             $0.hostDeviceID = hostDeviceID
             $0.remoteSessionID = nil
+            $0.isWithheld = false
         }
         if let hostDeviceID, macModels[hostDeviceID]?.snapshot == nil {
             Task { [weak self] in await self?.refreshRemoteProviders(for: hostDeviceID) }

@@ -92,6 +92,11 @@ struct VersoComposer: View {
                     pageChip
                 }
             }
+            .task(id: scenePhase == .active ? model.suggestedMac : nil) {
+                if scenePhase == .active, let mac = model.suggestedMac {
+                    await model.askStore?.keepRemoteProvidersFresh(for: mac)
+                }
+            }
         }
         HStack(alignment: .bottom, spacing: 8) {
             OrbitMobileAskAddButton(model: model).padding(.bottom, 9)
@@ -164,10 +169,6 @@ struct VersoComposer: View {
                 model.chooseFolder(suggestion.folder)
             }
             .accessibilityHint(Text(verbatim: suggestion.reason.label))
-            .task(id: suggestion.folder.hostID) {
-                // That Mac's permissions may have changed since it was last asked.
-                if let mac = suggestion.folder.hostID { await ask.refreshRemoteProviders(for: mac) }
-            }
         }
     }
 

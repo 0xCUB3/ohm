@@ -23,7 +23,9 @@ final class AskFolderSuggestionTests: XCTestCase {
 
     override func tearDown() async throws { try? FileManager.default.removeItem(at: dir) }
 
-    private func makeStore(macs: [UUID] = []) -> AskSessionStore {
+    private func makeStore(
+        macs: [UUID] = [], remote: TestBrowserAskBackend = TestBrowserAskBackend()
+    ) -> AskSessionStore {
         let bridge = OhmDeviceLinkBridge(
             archive: .init(url: dir.appending(path: "paired.json")), lanTransport: DeadTransport())
         for id in macs {
@@ -34,12 +36,19 @@ final class AskFolderSuggestionTests: XCTestCase {
                     publicKeyData: identity.publicKeyData, grantedScope: .approve))
         }
         let store = AskSessionStore(
-            local: TestBrowserAskBackend(takesAnswers: true), remote: TestBrowserAskBackend(),
+            local: TestBrowserAskBackend(takesAnswers: true), remote: remote,
             deviceLink: DeviceLinkSessionStore(bridge: bridge, hosting: nil),
             archive: OhmLocalArchive(url: dir.appending(path: "threads.json")))
         store.isSpaceLocked = { _ in false }
         store.localHostLoadProvider = { DeviceHostLoad(loadRatio: 0.1) }
+        for id in macs { tell(.ask, of: id, in: store) }
         return store
+    }
+
+    /// Has Mac `mac` say how far agents may go there.
+    private func tell(_ dial: TrustDialMode, of mac: UUID, in store: AskSessionStore) {
+        store.macModels[mac, default: .init()].snapshot = RemoteProviderSettingsSnapshot()
+            .with(AskPermissions(dial: dial, editsFiles: true))
     }
 
     /// Has a chat work in `path`, later than the ones before it.
@@ -199,6 +208,41 @@ final class AskFolderSuggestionTests: XCTestCase {
         XCTAssertNil(store.suggestedFolder(for: space, page: pull))
     }
 
+    /// A chat its Mac says nothing more of can still be read, and tells of neither its folder nor its Mac, even after Ohm
+    /// opens again.
+    func testAChatItsMacWithholdsSaysNothingOfWhereTheNextOneGoes() async throws {
+        let remote = TestBrowserAskBackend()
+        let store = makeStore(macs: [mini, studio], remote: remote)
+        store.homeSpaceID = { [space] in $0 ?? space }
+        func listed(on mac: UUID, at time: Double, isWithheld: Bool = false) -> BrowserAskHostedChat {
+            BrowserAskHostedChat(
+                thread: BrowserAskThread(
+                    id: mac, title: isWithheld ? "" : "Plan", hostDeviceID: mac, remoteSessionID: mac,
+                    remoteVersion: "1", workspacePath: isWithheld ? nil : "/work/confidential",
+                    updatedAt: isWithheld ? .distantPast : Date(timeIntervalSinceReferenceDate: time)),
+                isWithheld: isWithheld)
+        }
+        remote.hosted = [mini: [listed(on: mini, at: 2)], studio: [listed(on: studio, at: 1)]]
+        for mac in [mini, studio] { await store.syncChats(with: mac) }
+        let draft = "Look at /work/confidential/a.swift"
+        XCTAssertNil(suggestion(for: draft, in: store), "Each Mac has one, and nothing says they are the same.")
+        XCTAssertEqual(store.macForNewChat(in: nil)?.id, mini)
+
+        remote.hosted = [mini: [listed(on: mini, at: 2, isWithheld: true)], studio: [listed(on: studio, at: 1)]]
+        await store.syncChats(with: mini)
+        XCTAssertEqual(store.macForNewChat(in: nil)?.id, studio)
+        XCTAssertEqual(suggestion(for: draft, in: store)?.folder.hostID, studio)
+        let kept = try XCTUnwrap(store.threads.first { $0.id == mini })
+        XCTAssertEqual(kept.title, "Plan")
+        XCTAssertTrue(kept.hasTurns)
+        XCTAssertTrue(
+            try JSONDecoder().decode(BrowserAskThread.self, from: JSONEncoder().encode(kept)).isWithheld)
+
+        remote.hosted = [mini: [listed(on: mini, at: 2)]]
+        await store.syncChats(with: mini)
+        XCTAssertEqual(store.macForNewChat(in: nil)?.id, mini)
+    }
+
     func testAFolderTakenOffTheListOrOutOfReachIsNotOffered() async {
         let store = makeStore(macs: [mini])
         use("/work/ohm-browser", of: "Team/ohm-browser", for: store)
@@ -244,10 +288,14 @@ final class AskFolderSuggestionTests: XCTestCase {
         defer { store.trust = before }
         store.trust.dial = .look
         let there = AskFolder(hostID: mini, path: "/Users/them/app")
+        use("/Users/them/app", of: "Team/ohm-browser", on: mini, for: store)
+        store.macModels[mini]?.snapshot = nil
         XCTAssertNil(store.shownDial(in: there), "This Mac's own setting says nothing of another.")
-        store.macModels[mini, default: .init()].snapshot = RemoteProviderSettingsSnapshot()
-            .with(AskPermissions(dial: .handsFree, editsFiles: true))
+        XCTAssertNil(store.suggestedFolder(for: space, page: pull))
+        XCTAssertEqual(store.foundFolder(for: space, page: pull)?.folder, there, "Its Mac is asked meanwhile.")
+        tell(.handsFree, of: mini, in: store)
         XCTAssertEqual(store.shownDial(in: there), .handsFree)
+        XCTAssertEqual(store.suggestedFolder(for: space, page: pull)?.folder, there)
         XCTAssertEqual(store.shownDial(in: AskFolder(path: "/work/app")), .look)
         var settings = ChatFolderSettings()
         settings.dial = .ask
@@ -265,6 +313,31 @@ final class AskFolderSuggestionTests: XCTestCase {
         store.folders[real.path]?.settings.dial = .handsFree
         store.setFolder(AskFolder(path: link.path), for: space)
         XCTAssertEqual(store.shownDial(of: store.unsavedChat(in: space)), .handsFree)
+    }
+
+    /// One only known by a link waits for the folder it leads to, whose permissions it has.
+    func testAFolderKnownByALinkIsOfferedAsTheFolderItLeadsTo() async throws {
+        let store = makeStore()
+        let before = store.trust
+        defer { store.trust = before }
+        store.trust.dial = .look
+        let (real, link) = (dir.appending(path: "app").resolvingSymlinksInPath(), dir.appending(path: "link"))
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        use(link.path, of: "Team/ohm-browser", for: store)
+        let entry = try XCTUnwrap(store.folders.removeValue(forKey: link.path))
+        store.folders[real.path] = ChatFolder(path: real.path, webRepository: entry.webRepository)
+        store.folders[real.path]?.settings.dial = .handsFree
+        (store.resolvedPaths, store.folderAvailability) = ([:], [:])
+
+        store.setDraft("Fix \(link.path)/a.swift in \(real.path)/a.swift", for: space)
+        XCTAssertNil(store.suggestedFolder(for: space))
+        for _ in 0..<100 where store.suggestedFolder(for: space) == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let folder = try XCTUnwrap(store.suggestedFolder(for: space)?.folder)
+        XCTAssertEqual(folder.path, real.path)
+        XCTAssertEqual(store.shownDial(in: folder), .handsFree)
     }
 
     func testAChosenModelStaysWhereTheFoldersMacHasIt() {

@@ -390,14 +390,21 @@ extension MobileBrowserRootModel {
         let held = holds ? found : .usual
         if composer?.heldHost ?? .usual != held { askStore.composers[key, default: .init()].heldHost = held }
     }
+    private var takesFolder: Bool { !browser.isPrivateBrowsing && shownChatSummary?.hasTurns != true }
+    private var suggestingPage: URL? { attachesPage ? askPageTab?.address : nil }
     /// The folder the new chat seems to be about, until the person says where it goes.
     var folderSuggestion: AskFolderSuggestion? {
-        guard !browser.isPrivateBrowsing, shownChatSummary?.hasTurns != true, let askDraftKey else { return nil }
-        return askStore?.suggestedFolder(
-            for: askDraftKey, page: attachesPage ? askPageTab?.address : nil, on: askMac?.id)
+        guard takesFolder, let askDraftKey else { return nil }
+        return askStore?.suggestedFolder(for: askDraftKey, page: suggestingPage, on: askFolder.hostID)
     }
+    /// The Mac of that folder, which says what agents may do there before it is offered.
+    var suggestedMac: UUID? {
+        guard takesFolder, let askDraftKey else { return nil }
+        return askStore?.foundFolder(for: askDraftKey, page: suggestingPage, on: askFolder.hostID)?.folder.hostID
+    }
+    /// Leaves the new chat in no folder, on the device it was for even if that is gone.
     func dismissFolderSuggestion() {
-        if let askDraftKey { askStore?.setFolder(AskFolder(hostID: askMac?.id), for: askDraftKey) }
+        if let askDraftKey { askStore?.setFolder(AskFolder(hostID: askFolder.hostID), for: askDraftKey) }
     }
     func chooseModel(providerID: String, modelID: String, effortID: String?) {
         guard let askStore, let askDraftKey, shownChat?.isRunning != true else { return }

@@ -591,6 +591,9 @@ struct OrbitAskComposerView: View {
         .task(id: isFullTab || isVisible ? targetHostID : nil) {
             if let targetHostID { await ask.keepRemoteProvidersFresh(for: targetHostID) }
         }
+        .task(id: suggestedMac) {
+            if let suggestedMac { await ask.keepRemoteProvidersFresh(for: suggestedMac) }
+        }
         .task(id: thread?.runningTurn?.id) {
             takesStop = false
             guard thread?.isRunning == true else { return }
@@ -758,6 +761,12 @@ struct OrbitAskComposerView: View {
 
     private func choose(_ chosen: AskFolder) {
         approve(chosen) { ask.setFolder($0, for: $1) }
+    }
+
+    /// The Mac of the folder this message seems to be about, which says what agents may do there before it is offered.
+    private var suggestedMac: UUID? {
+        guard !isShutOut, isFullTab || isVisible else { return nil }
+        return ask.foundFolder(for: chatID, page: pageTab?.address, on: chat.hostDeviceID)?.folder.hostID
     }
 
     /// The folder this message seems to be about, until the person says where it goes.
@@ -986,11 +995,6 @@ struct OrbitAskComposerView: View {
             if let remove = chip.remove {
                 Button("Remove", systemImage: "xmark.circle", action: remove).labelStyle(.titleAndIcon)
             }
-        }
-        .task(id: chip.isOffer ? chip.title : nil) {
-            // Another Mac's permissions may have changed since it was last asked.
-            guard chip.isOffer, let mac = folderSuggestion?.folder.hostID else { return }
-            await ask.refreshRemoteProviders(for: mac)
         }
         .layoutValue(key: OrbitAskChipFlow.MaxWidthKey.self, value: chip.maximumWidth + 36)
         .id(chip.id)

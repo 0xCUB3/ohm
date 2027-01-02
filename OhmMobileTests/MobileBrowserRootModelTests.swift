@@ -475,6 +475,32 @@ final class MobileBrowserRootModelTests: XCTestCase {
         }
     }
 
+    /// A folder on another Mac is offered once that Mac says what agents may do there, and turning it down leaves the
+    /// message with the Mac it was written for, even one that is gone.
+    func testTurningDownAFolderKeepsTheMacTheMessageWasFor() throws {
+        let space = SpaceState.Seed.mobile(99)
+        let (model, ask, first) = makeLinked(in: space, local: CapturingAskBackend())
+        model.compose(to: nil)
+        model.askDraft = "Water the garden"
+        ask.deviceLink.bridge.detach(first)
+        let second = link(to: ask)
+        ask.threads = [
+            BrowserAskThread(
+                id: UUID(), title: "A", hostDeviceID: second, remoteSessionID: UUID(), workspacePath: "/work/garden",
+                turns: [BrowserAskTurn(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)], spaceID: space.id)
+        ]
+        XCTAssertNil(model.folderSuggestion)
+        XCTAssertEqual(model.suggestedMac, second)
+        ask.macModels[second, default: .init()].snapshot = RemoteProviderSettingsSnapshot()
+            .with(AskPermissions(dial: .handsFree, editsFiles: true))
+        XCTAssertEqual(model.folderSuggestion?.folder.hostID, second)
+
+        model.dismissFolderSuggestion()
+        XCTAssertNil(model.folderSuggestion)
+        XCTAssertEqual(model.askFolder, AskFolder(hostID: first))
+        XCTAssertFalse(model.askTargetIsReachable)
+    }
+
     func testWordsNothingCouldAnswerGoToTheFirstMacLinked() {
         let space = SpaceState.Seed.mobile(98)
         let (model, ask, old) = makeLinked(in: space)

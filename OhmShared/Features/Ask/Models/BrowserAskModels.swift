@@ -966,6 +966,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var hostDeviceID: UUID?
     var remoteSessionID: UUID?
     var remoteVersion: String?
+    /// Whether its Mac no longer says anything of it, as when its Space there is locked. What was said stays here.
+    var isWithheld = false
     var takesUnlocking = false
     var isFolderAgents = false
     var workspacePath: String?
@@ -1252,8 +1254,9 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, hostDeviceID, remoteSessionID, remoteVersion, takesUnlocking, isFolderAgents, workspacePath,
-            providerID, modelID, effortID, turns, updatedAt, boundTabID, spaceID, isArchived, isEphemeralOffload,
+        case id, title, hostDeviceID, remoteSessionID, remoteVersion, isWithheld, takesUnlocking,
+            isFolderAgents, workspacePath, providerID, modelID, effortID, turns, updatedAt, boundTabID, spaceID,
+            isArchived, isEphemeralOffload,
             isPinned, settledAt, hasUnread, leaseHeldByUser, awaitsTitle, omitsPage, takenOut, queue, isQueuePaused,
             parentThreadID, delegatedFrom, delegatedTaskID, delegatedRole, delegatedDepth, delegatedWorktreePath,
             delegatedBranch, delegatedTrustCeiling, delegatedTasks, wakes, settledOverride, lastVisitedAt,
@@ -1270,6 +1273,7 @@ extension BrowserAskThread {
         hostDeviceID = try c.opt(.hostDeviceID)
         remoteSessionID = try c.opt(.remoteSessionID)
         remoteVersion = try c.opt(.remoteVersion)
+        isWithheld = try c.val(.isWithheld, false)
         takesUnlocking = try c.val(.takesUnlocking, false)
         isFolderAgents = try c.val(.isFolderAgents, false)
         workspacePath = try c.opt(.workspacePath)
@@ -1318,6 +1322,7 @@ extension BrowserAskThread {
         try c.encodeIfPresent(hostDeviceID, forKey: .hostDeviceID)
         try c.encodeIfPresent(remoteSessionID, forKey: .remoteSessionID)
         try c.encodeIfPresent(remoteVersion, forKey: .remoteVersion)
+        if isWithheld { try c.encode(true, forKey: .isWithheld) }
         try c.encode(takesUnlocking, forKey: .takesUnlocking)
         try c.encode(isFolderAgents, forKey: .isFolderAgents)
         try c.encodeIfPresent(workspacePath, forKey: .workspacePath)

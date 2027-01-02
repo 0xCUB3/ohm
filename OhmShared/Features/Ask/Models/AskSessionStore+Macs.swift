@@ -505,11 +505,16 @@ extension AskSessionStore {
         let listed = Set(chats.map(\.thread.id))
         let listedWorking = Set(chats.filter { !$0.isWithheld && $0.thread.remoteIsWorking }.map(\.thread.id))
         let hasListedChats = chats.contains(where: { !$0.isWithheld })
+        let withheld = Set(chats.filter(\.isWithheld).map(\.thread.id))
         let snapshot = threadsSnapshot
         var removedIDs = Set<UUID>()
         var removedTurns: [BrowserAskTurn] = []
         var idleIDs = Set<UUID>()
+        var withheldIDs = Set<UUID>()
         for thread in snapshot where thread.hostDeviceID == mac {
+            if !thread.isWithheld, thread.remoteSessionID.map(withheld.contains) == true {
+                withheldIDs.insert(thread.id)
+            }
             if let session = thread.remoteSessionID, thread.remoteVersion != nil,
                 !listed.contains(session), !isFollowing(thread)
             {
@@ -579,13 +584,18 @@ extension AskSessionStore {
                 }
             }
         }
-        let didMutate = !removedIDs.isEmpty || !idleIDs.isEmpty || !updates.isEmpty || !additions.isEmpty
+        dirty += withheldIDs.map { ($0, false) }
+        let didMutate =
+            !removedIDs.isEmpty || !idleIDs.isEmpty || !withheldIDs.isEmpty || !updates.isEmpty || !additions.isEmpty
         if didMutate {
             for id in removedIDs { markDeleted(id) }
             mutateThreads { threads in
                 for item in updates { threads[item.index] = item.thread }
                 for index in threads.indices where idleIDs.contains(threads[index].id) {
                     threads[index].remoteIsWorking = false
+                }
+                for index in threads.indices where withheldIDs.contains(threads[index].id) {
+                    threads[index].isWithheld = true
                 }
                 if !removedIDs.isEmpty { threads.removeAll { removedIDs.contains($0.id) } }
                 if !additions.isEmpty { threads.append(contentsOf: additions) }
@@ -680,6 +690,7 @@ extension BrowserAskThread {
 
     /// Takes what the chat's Mac says of it, except where `change` is still on its way there.
     fileprivate mutating func adopt(_ chat: BrowserAskThread, under change: ChatChange?) {
+        isWithheld = false
         title = change?.title ?? chat.title
         isPinned = change?.isPinned ?? chat.isPinned
         // The Mac records its own time for the same settlement. Keep the one Undo was offered for.
