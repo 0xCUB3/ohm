@@ -46,6 +46,7 @@
 #include "content/public/browser/navigation_throttle_registry.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/spare_render_process_host_manager.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
@@ -64,6 +65,8 @@ constexpr base::TimeDelta kStagedLinkLifetime = base::Seconds(30);
 // How long a window a link opened waits for the core before it loads anyway,
 // as it would without waiting, so one the core never hears of isn't left blank.
 constexpr base::TimeDelta kHeldWindowLifetime = base::Seconds(5);
+// How long the engine shows no page before it gives back what only pages need.
+constexpr base::TimeDelta kRestDelay = base::Seconds(10);
 // The modifier bits Blink records for a trusted click on a link. Any of them
 // makes it a modified click for the core to decide, Shift included, since it
 // can be the key that opens Peek.
@@ -271,6 +274,7 @@ void EngineBinding::SetShell(Shell* shell) {
 
 void EngineBinding::Dispose() {
   disposing_ = true;
+  rest_.Stop();
   queue_.clear();
   due_.clear();
   if (tab_groups_) {
@@ -563,6 +567,7 @@ void EngineBinding::Handle(const engine::ReadSiteCookies& command) {
                          [](base::WeakPtr<EngineBinding> binding, engine::Guid id, std::vector<engine::SiteCookie> cookies) {
                            if (binding) {
                              binding->Report(engine::SiteCookiesRead{.reading_id = id, .cookies = std::move(cookies)});
+                             binding->RestSoon();
                            }
                          },
                          weak_factory_.GetWeakPtr(), command.reading_id)));
@@ -586,6 +591,7 @@ void EngineBinding::Handle(const engine::WriteSiteCookies& command) {
               [](base::WeakPtr<EngineBinding> binding, engine::Guid id) {
                 if (binding) {
                   binding->Report(engine::SiteCookiesWritten{.writing_id = id});
+                  binding->RestSoon();
                 }
               },
               weak_factory_.GetWeakPtr(), command.writing_id)));
@@ -822,20 +828,24 @@ void EngineBinding::Forget(const std::string& key) {
 }
 
 // Chromium stays loaded until Ohm quits. Once it has shown no page for a
-// while it gives back what only pages need: its caches, the renderer it keeps
-// ready and the GPU process, which the next page starts again.
+// while, after its last one closed or a command that only needed a profile's
+// data started it, it gives back what only pages need: its caches, any renderer
+// kept ready and the GPU process, which the next page starts again. Profiles
+// stay loaded: Chromium drops a profile's session cookies when it loads it
+// again, which would sign the person out of sites.
 void EngineBinding::RestSoon() {
   if (!pages_.empty() || disposing_) {
     return;
   }
-  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-      FROM_HERE, base::BindOnce(&EngineBinding::Rest, weak_factory_.GetWeakPtr()), base::Seconds(30));
+  rest_.Start(FROM_HERE, kRestDelay, base::BindOnce(&EngineBinding::Rest, base::Unretained(this)));
 }
 
 void EngineBinding::Rest() {
   if (!pages_.empty() || disposing_) {
     return;
   }
+  // The one public call that drops spare renderers, whatever its name.
+  content::SpareRenderProcessHostManager::Get().CleanupSparesForTesting();
   base::MemoryPressureListenerRegistry::NotifyMemoryPressure(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
   base::MemoryPressureListenerRegistry::NotifyMemoryPressure(base::MEMORY_PRESSURE_LEVEL_NONE);
   content::KillGpuProcess();
@@ -1500,6 +1510,7 @@ void EngineBinding::Erase(const engine::EraseProfileData& erasing) {
                         [](base::WeakPtr<EngineBinding> binding, engine::Guid erasure, bool erased) {
                           if (binding) {
                             binding->Report(engine::DataErased{.erasure_id = erasure, .erased = erased});
+                            binding->RestSoon();
                           }
                         },
                         weak_factory_.GetWeakPtr(), erasing.erasure_id));
@@ -1547,6 +1558,7 @@ void EngineBinding::Read(const engine::ReadSiteData& reading) {
       [](base::WeakPtr<EngineBinding> binding, engine::Guid id, bool read, std::vector<engine::StoredSite> sites) {
         if (binding) {
           binding->Report(engine::SiteDataRead{.reading_id = id, .sites = std::move(sites), .read = read});
+          binding->RestSoon();
         }
       },
       weak_factory_.GetWeakPtr(), reading.reading_id);
@@ -1585,6 +1597,7 @@ base::OnceCallback<void(bool)> EngineBinding::ErasureAnswer(const engine::Guid& 
       [](base::WeakPtr<EngineBinding> binding, engine::Guid erasure, bool erased) {
         if (binding) {
           binding->Report(engine::DataErased{.erasure_id = erasure, .erased = erased});
+          binding->RestSoon();
         }
       },
       weak_factory_.GetWeakPtr(), erasure);

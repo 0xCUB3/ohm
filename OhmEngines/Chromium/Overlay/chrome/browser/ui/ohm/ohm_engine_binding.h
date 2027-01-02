@@ -18,6 +18,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/ui/ohm/ohm_engine.h"
 #include "chrome/browser/ui/ohm/ohm_engine_contract.h"
 #include "components/permissions/permission_prompt.h"
@@ -381,6 +382,8 @@ class EngineBinding {
   // Answers erasure `erasure` with whether it erased all it covers.
   base::OnceCallback<void(bool)> ErasureAnswer(const engine::Guid& erasure);
   void Forget(const std::string& page);
+  // Rests once the engine has shown no page for a while, counted anew from
+  // each call.
   void RestSoon();
   void Rest();
   // Destroys `contents`, the WebContents of `page`, after the shell drops
@@ -431,6 +434,7 @@ class EngineBinding {
   std::vector<std::string> due_;
   bool flush_posted_ = false;
   bool flushing_ = false;
+  base::OneShotTimer rest_;
   base::WeakPtrFactory<EngineBinding> weak_factory_{this};
 };
 

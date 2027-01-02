@@ -342,7 +342,11 @@ a WebKit-only session never loads the Chromium framework or its services.
 Until then its runtime answers for it what it can tell without it: that it
 keeps nothing for a private profile, or for one it has no folder for, so closing
 a private window or listing website data starts nothing.
-Once requested, Chromium stays initialized until Ohm quits. Its
+Once requested, Chromium stays initialized until Ohm quits. Ten seconds after
+its last page closes, or after a command that only needed a profile's data, it
+gives back its caches, any spare renderer and the GPU process. Its profiles stay
+loaded, because Chromium drops a profile's session cookies when it loads it
+again. Its
 `ohm_chromium_ui_start` callback attaches `ChromiumMacUI` and supplies the
 engine binding and page-request table to the application's existing core.
 A local key monitor runs Ohm's shortcuts before Chromium's content view takes them.
