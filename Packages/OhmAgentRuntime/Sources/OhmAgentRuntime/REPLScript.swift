@@ -6,7 +6,6 @@ struct REPLScript {
     // MARK: - Static Variables
 
     private static let newline = UInt16(UInt8(ascii: "\n"))
-    private static let declarationPrefixes = ["function", "async function", "class", "{"]
     private static let regexPrefixKeywords: Set<String> = [
         "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else",
         "yield", "await",
@@ -36,15 +35,15 @@ struct REPLScript {
     private let splits: [Int]
     private let end: Int
 
-    /// Try the whole expression, then the last statement and the last line.
-    var returningExpressions: [String] {
+    /// Try each depth-0 statement start after the last semicolon, earliest first so multi-line expressions stay intact.
+    var returningExpressions: [(head: String, wrapped: String)] {
         let units = Array(body.utf16)
         return splits.compactMap { split in
             let tail = String(decoding: units[split..<end], as: UTF16.self).trimmingCharacters(
                 in: .whitespacesAndNewlines)
-            guard !tail.isEmpty, !Self.declarationPrefixes.contains(where: { tail.hasPrefix($0) }) else { return nil }
+            guard !tail.isEmpty else { return nil }
             let head = String(decoding: units[..<split], as: UTF16.self)
-            return "\(head)\nreturn (\(tail)\n);"
+            return (head, "\(head)\nreturn (\(tail)\n);")
         }
     }
 
@@ -56,15 +55,18 @@ struct REPLScript {
         hasTopLevelAwait = Self.detectAwait(in: tokens)
         var rewritten: [UInt16] = []
         var cursor = 0
-        var lastStatement = 0
-        var lastLine = 0
+        var candidates: [Int] = []
         var expressionEnd = 0
         for (index, token) in tokens.enumerated() where token.depth == 0 && token.text != ";" {
             let previous = index > 0 ? tokens[index - 1].text : nil
             let start = token.range.lowerBound
             let offset = rewritten.count + start - cursor
-            if previous == ";", !token.closes { lastStatement = offset }
-            if token.afterNewline, !token.closes { lastLine = offset }
+            if previous == ";", !token.closes { candidates.removeAll(keepingCapacity: true) }
+            if index == 0 || previous == ";" || previous == "}" || token.afterNewline, !token.closes,
+                !Self.startsDeclaration(at: index, in: tokens)
+            {
+                candidates.append(offset)
+            }
             if previous == nil || previous == ";" || token.afterNewline, previous != ".",
                 ["const", "let", "var"].contains(token.text),
                 index + 2 < tokens.count, tokens[index + 1].identifier, tokens[index + 2].text == "="
@@ -78,7 +80,13 @@ struct REPLScript {
         rewritten += units[cursor...]
         body = String(decoding: rewritten, as: UTF16.self)
         end = expressionEnd
-        splits = Set([0, lastStatement, lastLine]).sorted()
+        splits = candidates
+    }
+
+    private static func startsDeclaration(at index: Int, in tokens: [Token]) -> Bool {
+        let text = tokens[index].text
+        if text == "{" || text == "function" || text == "class" { return true }
+        return text == "async" && index + 1 < tokens.count && tokens[index + 1].text == "function"
     }
 
     // MARK: - Actions - Scopes

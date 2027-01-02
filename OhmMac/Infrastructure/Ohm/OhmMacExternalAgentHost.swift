@@ -578,7 +578,7 @@ final class OhmMacExternalAgentHost {
         _ params: [String: Any], existing: OhmScheduledTask? = nil
     ) async throws -> OhmScheduledTask.ModelSelection {
         let ask = application.ohm.activate().ask
-        if ask.runsLocally, ask.providers.isEmpty { await ask.refreshProviders() }
+        await ask.ensureLocalProvidersLoaded()
         let macs = ask.orchestratorCapabilities(for: UUID(), search: nil).macs
         return try OhmScheduledTask.resolveModel(
             provider: params["provider"] as? String, model: params["model"] as? String,

@@ -41,6 +41,7 @@ struct DelegatedTask: Identifiable, Hashable, Sendable, Codable {
     let title: String
     let providerID: String?
     let modelID: String?
+    var effortID: String?
     /// The other Mac it runs on.
     let hostDeviceID: UUID?
     let macName: String?
@@ -429,7 +430,16 @@ extension AskSessionStore {
             clipText(text.trimmingCharacters(in: .whitespacesAndNewlines), maxLength: limit)
         }
         switch turn.state {
-        case .running: return (.running, child.shortLiveSummary)
+        case .running:
+            var details: [String] = []
+            let completedSteps = turn.steps.count(where: \.isFinished)
+            if completedSteps > 0 { details.append("\(completedSteps) \(completedSteps == 1 ? "step" : "steps")") }
+            if !turn.reasoning.isEmpty { details.append("\(turn.reasoning.count) reasoning chars") }
+            if !turn.reply.isEmpty { details.append("\(turn.reply.count) reply chars") }
+            let elapsed = Int(max(0, Date().timeIntervalSince(turn.startedAt)))
+            if elapsed > 0 { details.append("\(elapsed)s") }
+            let base = child.shortLiveSummary
+            return (.running, details.isEmpty ? base : "\(base) (\(details.joined(separator: ", ")))")
         case .done:
             let reply = clipped(turn.reply, to: 12_000)
             return (.done, reply.isEmpty ? String(localized: "Finished.") : reply)

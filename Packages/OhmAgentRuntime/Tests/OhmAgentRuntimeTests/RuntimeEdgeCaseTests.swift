@@ -664,6 +664,62 @@ struct OhmJSREPLTopLevelAwaitTests {
         #expect(try await repl.evaluate(#"const awaitFn = (x) => x + 1; awaitFn(10)"#).valueJSON == "11")
         #expect(try await repl.evaluate("const await = (x) => x + 1; await(10)").valueJSON == "11")
     }
+
+    @Test("prepareScript preserves unbraced loops, multi-line expressions, identifier prefixes, and bound await")
+    func prepareScriptHandlesControlFlowAndMultilineExpressions() async throws {
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
+
+        // Unbraced for-of loop with awaited body must not inject `return` into the loop body.
+        _ = try await repl.evaluate(
+            "globalThis.seen = []; for (const v of [1, 2, 3])\nawait (async () => seen.push(v))()")
+        #expect(try await repl.evaluate("seen.join(',')").valueJSON == #""1,2,3""#)
+
+        // Unbraced while and if/else with awaited bodies.
+        _ = try await repl.evaluate(
+            "globalThis.w = []; let i = 0; while (i < 3)\nawait (async () => w.push(i++))()")
+        #expect(try await repl.evaluate("w.join(',')").valueJSON == #""0,1,2""#)
+        _ = try await repl.evaluate(
+            "globalThis.branch = ''; if (false)\nawait (async () => { branch = 'if'; })()\nelse\nawait (async () => { branch = 'else'; })()"
+        )
+        #expect(try await repl.evaluate("branch").valueJSON == #""else""#)
+
+        // Braced loops followed by a trailing expression still return that expression.
+        #expect(
+            try await repl.evaluate(
+                "globalThis.b = []; for (const v of [1, 2, 3]) { await (async () => b.push(v))(); }\nb.join(',')"
+            ).valueJSON == #""1,2,3""#)
+        #expect(
+            try await repl.evaluate(
+                "globalThis.b2 = []; for (const v of [4, 5]) { await (async () => b2.push(v))(); } b2.join(',')"
+            ).valueJSON == #""4,5""#)
+
+        // Multi-line call and binary expressions stay intact instead of splitting onto the continuation line.
+        #expect(
+            try await repl.evaluate(
+                "globalThis.foo = x => x + 1; const q = await (async () => 41)()\nfoo\n(q)"
+            ).valueJSON == "42")
+        #expect(
+            try await repl.evaluate("const base = await (async () => 41)()\nbase\n+ 1").valueJSON == "42")
+        #expect(try await repl.evaluate("await (0)\n10\n- 3").valueJSON == "7")
+
+        // Identifiers prefixed with `function` or `class` are returned as expressions, while declarations are not.
+        #expect(
+            try await repl.evaluate("const functionResult = 42; await (async () => 1)(); functionResult").valueJSON
+                == "42")
+        #expect(
+            try await repl.evaluate("const classes = [1, 2]; await (async () => 1)(); classes.length").valueJSON
+                == "2")
+        #expect(
+            try await repl.evaluate("await (async () => 1)();\nfunction declaredFn() { return 9; }").valueJSON
+                == "null")
+
+        // A previously bound synchronous `await` function stays synchronous on `await(1)`, while true `await` still works.
+        let boundREPL = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
+        _ = try await boundREPL.evaluate("let await = x => x + 1")
+        #expect(try await boundREPL.evaluate("await(1)").valueJSON == "2")
+        let slept = try await boundREPL.evaluate("await sleep(1)")
+        #expect(slept.valueJSON.contains("sleptMs"))
+    }
 }
 
 /// Answers like the live probe: a full snapshot mints generation 1, and a `rootRef` read stays in that generation

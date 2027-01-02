@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "exec-preflight-capabilities-and-task-progress",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Fixed ohm exec preflight capabilities to load local providers read-only and report the run's model, effort, and permission ceiling, while showing child effort and live progress in task_status."
+    },
+    {
+      "id": "js-repl-control-flow-and-multiline-splits",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Fixed browser_repl script wrapping so unbraced loops, conditionals, multi-line expressions, function- or class-prefixed identifiers, and user-bound await functions execute without premature returns."
+    }
+  ]
+}

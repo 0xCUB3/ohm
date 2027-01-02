@@ -803,6 +803,15 @@ final class AskSessionStore {
         #endif
     }
 
+    func ensureLocalProvidersLoaded() async {
+        guard runsLocally else { return }
+        if !hasFoundProviders || providers.isEmpty { await refreshProviders() }
+        if providers.isEmpty, local != nil {
+            try? await Task.sleep(for: .milliseconds(50))
+            if !Task.isCancelled { await refreshProviders() }
+        }
+    }
+
     func refreshProviders() async {
         guard let local else { return }
         providerRefreshGeneration += 1
