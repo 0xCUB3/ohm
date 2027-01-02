@@ -7,8 +7,8 @@ struct VersoChatView: View {
     let model: MobileBrowserRootModel
     let run: UUID
     var showsPageButton = true
-    /// The run the message field speaks to. Set once this is on screen, as a change made while it draws can go unseen.
-    @State private var composing: UUID?
+    var isFront = true
+    @State private var didAppear = false
 
     private var chat: BrowserAskThread? { model.askStore?.visibleThreadMetadata(run) }
     /// The screen asked for here, by a tap on its picture, an approval or Take Over.
@@ -22,26 +22,28 @@ struct VersoChatView: View {
             .safeAreaInset(edge: .top, spacing: 0) { topBar }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // Never for a moment the field of another run.
-                if composing == run, model.canChat, model.shownChatID == run { VersoComposer(model: model, run: run) }
+                if isFront, model.canChat, model.shownChatID == run { VersoComposer(model: model, run: run) }
             }
             .scrollEdgeEffectHidden(true, for: [.top, .bottom])
             .clipped()
+            .geometryGroup()
+            .transaction { if !didAppear { $0.disablesAnimations = true } }
+            .onAppear { DispatchQueue.main.async { didAppear = true } }
             .modifier(OrbitMobilePicturePresenter())
-            .modifier(VersoEdgeSwipe(back: leave))
             .accessibilityAction(.escape, leave)
-            .task(id: [run, model.shownSpaceID, model.presentation.threadID]) {
+            .task(id: [isFront ? run : nil, model.shownSpaceID, model.presentation.threadID]) {
+                guard isFront else { return }
                 if model.presentation.threadID != run { model.compose(to: run) }
-                composing = run
             }
-            .onChange(of: model.movedChatID) { _, moved in if let moved { model.go(.chat(moved)) } }
-            .onChange(of: takeoverID) { _, id in if id != nil { model.go(.drive(run)) } }
+            .onChange(of: model.movedChatID) { _, moved in if isFront, let moved { model.go(.chat(moved)) } }
+            .onChange(of: takeoverID) { _, id in if isFront, id != nil { model.go(.drive(run)) } }
     }
 
     // MARK: - Actions
 
     /// An open book shows a page's run without the stage being at it, which then goes back from it all the same.
     private func leave() {
-        if model.stage != .chat(run) { model.go(.chat(run)) }
+        if model.stage != .chat(run) { model.go(.chat(run), animated: false) }
         model.go(.back)
     }
 

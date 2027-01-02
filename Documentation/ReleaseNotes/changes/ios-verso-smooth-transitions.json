@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ios-verso-smooth-transitions",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Smoother, continuous transitions between browsing, Agents, and chats on iPhone and iPad, with interactive swipe-back revealing the live page or Agents list underneath and no delayed bar or composer pop-in."
+    }
+  ]
+}

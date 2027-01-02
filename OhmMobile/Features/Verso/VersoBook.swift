@@ -51,18 +51,26 @@ struct VersoBook: View {
             .frame(maxWidth: .infinity)
             .overlay(alignment: .bottom) { VersoApprovalLip(model: model).padding(18) }
             if isOpen {
-                spine
-                rightLeaf.frame(width: availableWidth * (1 - shownShare))
-                    .opacity(willClose ? 0.5 : 1)
-                    .sensoryFeedback(.alignment, trigger: willClose) { !$0 && $1 }
+                HStack(spacing: 0) {
+                    spine
+                    rightLeaf.frame(width: availableWidth * (1 - shownShare))
+                        .opacity(willClose ? 0.5 : 1)
+                        .sensoryFeedback(.alignment, trigger: willClose) { !$0 && $1 }
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
             }
         }
+        .clipped()
         .background(Color(uiColor: OrbitMobileTokens.canvas).ignoresSafeArea())
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
         .onChange(of: showsAgents, initial: true) { _, shown in model.isAgentsPaneCollapsed = !shown }
         // A request from the address field, a notification or a compact window must reveal its destination.
         .onChange(of: model.isAtAgents, initial: true) { _, requested in
-            if requested { showsAgents = true }
+            if requested, !showsAgents {
+                withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+                    showsAgents = true
+                }
+            }
         }
     }
 
@@ -70,20 +78,18 @@ struct VersoBook: View {
 
     private func toggleAgents() {
         guard model.offersAgents else { return }
-        withAnimation(OhmMotion.resolved(OhmMotion.tabs, reduceMotion: reduceMotion)) {
-            if showsAgents, model.isAtAgents { model.go(.page) }
+        withAnimation(OhmMotion.resolved(OhmMotion.chrome, reduceMotion: reduceMotion)) {
+            if showsAgents, model.isAtAgents { model.go(.page, animated: false) }
             showsAgents.toggle()
         }
     }
 
     private var rightLeaf: some View {
-        Group {
-            if case .chat(let run) = model.agentsLeaf {
-                VersoChatView(model: model, run: run, showsPageButton: false)
-            } else {
-                VersoAgentsView(model: model)
-            }
-        }
+        VersoAgentsDeck(
+            model: model, activeStage: model.agentsLeaf, showsPageButton: false,
+            deckSwipeProgress: .constant(0)
+        )
+        .clipped()
         .background(OrbitMobileAskConversation.ground.ignoresSafeArea())
     }
 

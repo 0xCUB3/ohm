@@ -43,8 +43,8 @@ struct VersoWebView: View {
         ZStack(alignment: barIsOnTop ? .top : .bottom) {
             Color(uiColor: OrbitMobileTokens.canvas).ignoresSafeArea()
             pages
+            if !model.showsTabs, showsBar { bar }
             if isInFront {
-                if showsBar { bar }
                 VersoApprovalLip(model: model) { scroll.staysFull = $0 }
                     .padding(.horizontal, 18).padding(.bottom, barIsOnTop ? 8 : pageBottomInset - 10)
                     .frame(maxHeight: .infinity, alignment: .bottom)

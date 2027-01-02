@@ -74,9 +74,39 @@ final class MobileBrowserRootModel {
 
 extension MobileBrowserRootModel {
     /// Moves the window. A move to another tab or Space changes the core first, and the stage follows it.
-    func go(_ move: VersoStage.Move) {
-        let next = stage.after(move, in: self)
-        if next != lastStage { lastStage = next }
+    func go(_ move: VersoStage.Move, animated: Bool? = nil) {
+        let previous = stage
+        let next = previous.after(move, in: self)
+        guard next != lastStage else { return }
+        prepareStage(next, leaving: previous)
+        if animated == false {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { lastStage = next }
+        } else if animated == true || (animated == nil && (previous.isAgentsStage || next.isAgentsStage)) {
+            let motion = UIAccessibility.isReduceMotionEnabled ? OhmMotion.hoverFade : OhmMotion.chrome
+            withAnimation(motion) { lastStage = next }
+        } else {
+            lastStage = next
+        }
+    }
+
+    private func prepareStage(_ next: VersoStage, leaving previous: VersoStage) {
+        switch next {
+        case .agents:
+            _ = ohm?.activate()
+            if presentation.threadID != nil || presentation.conversation == nil { compose(to: nil) }
+        case .chat(let run):
+            _ = ohm?.activate()
+            if presentation.threadID != run { compose(to: run) }
+        case .web, .tabs:
+            if previous.isAgentsStage, presentation.isKeyboardShown {
+                UIApplication.shared.sendAction(
+                    #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
+        case .drive:
+            break
+        }
     }
 
     var showsTabs: Bool { if case .tabs = stage { true } else { false } }
@@ -100,12 +130,7 @@ extension MobileBrowserRootModel {
     }
 
     /// Whether the window turned from the page to its agents.
-    var isAtAgents: Bool {
-        switch stage {
-        case .agents, .chat, .drive: true
-        case .web, .tabs: false
-        }
-    }
+    var isAtAgents: Bool { stage.isAgentsStage }
 }
 
 // MARK: - Presentation

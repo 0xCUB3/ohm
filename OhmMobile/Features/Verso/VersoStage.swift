@@ -53,6 +53,14 @@ enum VersoStage: Hashable, Sendable {
         case back
     }
 
+    /// Whether this stage shows Agents, a chat, or a live Mac screen rather than web tabs.
+    var isAgentsStage: Bool {
+        switch self {
+        case .agents, .chat, .drive: true
+        case .web, .tabs: false
+        }
+    }
+
     // MARK: - Actions - Moves
 
     /// Where `move` takes the window.
