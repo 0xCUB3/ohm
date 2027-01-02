@@ -23,7 +23,7 @@ extension AskSessionStore {
     /// Every folder a chat used on `macs`, this one being nil, the one used last first. None is of a locked Space's
     /// chat, or gone from this Mac.
     func recentFolders(on macs: Set<UUID?>) -> [AskFolder] {
-        folders(used: folderUses(by: threads.filter(isVisible)), on: macs)
+        folders(used: folderUses(by: routingThreads), on: macs)
     }
 
     /// The folder of each of `chats` that was sent, and when.

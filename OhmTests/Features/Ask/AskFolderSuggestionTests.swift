@@ -218,6 +218,7 @@ final class AskFolderSuggestionTests: XCTestCase {
         await store.hearFolders()
         XCTAssertEqual(store.macForNewChat(in: nil)?.id, studio)
         XCTAssertEqual(suggestion(for: confidential, in: store)?.folder.hostID, studio)
+        XCTAssertTrue(store.recentFolders(on: [mini]).isEmpty)
         let kept = try XCTUnwrap(store.threads.first { $0.id == mini })
         XCTAssertEqual(kept.title, "Plan")
         XCTAssertTrue(kept.hasTurns)
@@ -246,6 +247,7 @@ final class AskFolderSuggestionTests: XCTestCase {
                 await store.hearFolders()
                 XCTAssertEqual(store.macForNewChat(in: nil)?.id, studio)
                 XCTAssertEqual(suggestion(for: confidential, in: store)?.folder.hostID, studio)
+                XCTAssertTrue(store.recentFolders(on: [mini]).isEmpty)
             }
         }
     }
