@@ -135,19 +135,23 @@ struct VersoTargetChip: View {
         if let ask = model.askStore {
             let mac = model.askMac
             let isOffline = mac?.isReachable == false
-            let name = mac?.name ?? String(localized: "On-Device")
+            let folder = model.askFolder
+            let name = folder.path == nil ? mac?.name ?? String(localized: "On-Device") : ask.label(of: folder)
+            let dial = model.askChat.flatMap(ask.shownDial)
             Menu {
                 items(ask, mac: mac).labelStyle(.titleAndIcon)
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: isOffline ? "wifi.slash" : mac?.symbol ?? localSymbol).imageScale(.small)
                     Text(verbatim: name).lineLimit(1)
+                    if let dial { OrbitAskDialMark(dial: dial).foregroundStyle(.secondary) }
                     Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
                 }
                 .font(.subheadline).padding(.horizontal, 12).frame(height: 34).contentShape(.capsule)
             }
-            .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule).layoutPriority(1)
-            .accessibilityLabel(Text("Runs On")).accessibilityValue(Text(verbatim: name))
+            .buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule)
+            .accessibilityLabel(Text("Runs On"))
+            .accessibilityValue(Text(verbatim: [name, dial?.title].compactMap(\.self).joined(separator: ", ")))
             .ohmPopover(isPresented: shows(.folders), arrowEdge: .bottom) { folders(ask) }
             .ohmPopover(isPresented: shows(.models), arrowEdge: .bottom) { models(ask, mac: mac) }
             .sheet(item: $sheet) { sheet in

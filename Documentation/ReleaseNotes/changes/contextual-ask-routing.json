@@ -1,0 +1,30 @@
+{
+  "entries": [
+    {
+      "id": "ask-suggests-the-right-folder",
+      "category": "new",
+      "message": "Ask suggests the folder your message is about, such as the checkout of the pull request on screen. Click it or press Tab on the Mac, or tap it on iPhone and iPad.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "ask-shows-where-a-message-goes",
+      "category": "improved",
+      "message": "The message field shows the folder, the Mac and how much agents may do there before you send.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "ask-draft-keeps-its-mac",
+      "category": "fixed",
+      "message": "A message you are writing on iPhone or iPad stays with its Mac when another Mac becomes less busy.",
+      "platforms": [
+        "ios"
+      ]
+    }
+  ]
+}

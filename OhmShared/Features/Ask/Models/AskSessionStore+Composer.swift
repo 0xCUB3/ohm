@@ -24,7 +24,11 @@ extension AskSessionStore {
     func newChatHostID(_ hostDeviceID: UUID?, from composer: AskComposer?) -> UUID? {
         if let hostDeviceID { return hostDeviceID }
         if let folder = composer?.destination.folder { return folder.hostID }
-        return runsLocally ? nil : deviceLink.pairedMacs.first?.id
+        return switch composer?.heldHost ?? .usual {
+        case .usual: runsLocally ? nil : deviceLink.pairedMacs.first?.id
+        case .thisDevice: nil
+        case .mac(let id): id
+        }
     }
 
     /// Whether `chat` isn't saved yet and was to start on a device that no longer can. It never starts on another one
@@ -65,6 +69,19 @@ extension AskSessionStore {
         }
         guard folder != nil || composers[spaceID] != nil else { return }
         composers[spaceID, default: .init()].destination = .init(folder: folder)
+    }
+
+    /// Shows a new chat in `folder` with the passage and words of chat `id`'s field, after any words already there.
+    func startNew(in folder: AskFolder, from id: UUID) {
+        guard let chat = visibleThreadMetadata(id), let composer = composers[id] else { return }
+        let spaceID = spaceID(of: chat)
+        prepareNew(in: spaceID, folder: folder)
+        composers[spaceID]?.page = composer.page
+        let words = [draft(for: spaceID), composer.draft].filter { !$0.allSatisfy(\.isWhitespace) }
+        setDraft(words.joined(separator: "\n\n"), for: spaceID)
+        composers[id]?.page = nil
+        setDraft("", for: id)
+        showNew(in: spaceID)
     }
 
     // MARK: - Actions - Sending

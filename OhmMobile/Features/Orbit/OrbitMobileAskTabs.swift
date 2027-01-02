@@ -157,14 +157,19 @@ struct OrbitMobileAskTabs: View {
 
 struct VersoAttachmentChip<Icon: View>: View {
     let title: String
+    var dial: TrustDialMode?
     @ViewBuilder let icon: () -> Icon
     let onRemove: () -> Void
+    /// Takes what is only offered so far, which a dashed edge shows.
+    var onTake: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 6) {
-            icon()
-            Text(verbatim: title).lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: 160).fixedSize(horizontal: true, vertical: false)
+            if let onTake {
+                Button(action: onTake) { label.frame(height: 34).contentShape(.rect) }.buttonStyle(.plain)
+            } else {
+                label
+            }
             Button("Remove \(title)", systemImage: "xmark", action: onRemove)
                 .labelStyle(.iconOnly)
                 .font(.caption.weight(.semibold))
@@ -176,7 +181,22 @@ struct VersoAttachmentChip<Icon: View>: View {
         .padding(.leading, 12)
         .padding(.trailing, 4)
         .frame(minHeight: 34)
+        .overlay {
+            if onTake != nil {
+                Capsule().strokeBorder(.secondary, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .allowsHitTesting(false)
+            }
+        }
         .glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityElement(children: .contain)
+    }
+
+    private var label: some View {
+        HStack(spacing: 6) {
+            icon()
+            Text(verbatim: title).lineLimit(1).truncationMode(onTake == nil ? .middle : .tail)
+                .frame(maxWidth: 160).fixedSize(horizontal: true, vertical: false)
+            if let dial { OrbitAskDialMark(dial: dial).foregroundStyle(.secondary) }
+        }
     }
 }

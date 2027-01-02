@@ -805,7 +805,8 @@ private struct OrbitAskTabContent: View, Equatable {
             presentsCommandListBelow: presentsCommandListBelow, focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused, onEditFolder: { chats.editedFolder = $0 },
             onOpenSettings: onOpenSettings, onCloseDrawer: onCloseDrawer, chatID: thread?.id ?? spaceID,
-            composerID: { current?.id ?? spaceID }, ensureActiveThread: { current ?? startFreshThread() })
+            composerID: { current?.id ?? spaceID }, ensureActiveThread: { current ?? startFreshThread() },
+            onNewChat: { actions.start() })
     }
 
     private func itemKey(_ item: OrbitAskPageCards.Item) -> ConversationItemKey {

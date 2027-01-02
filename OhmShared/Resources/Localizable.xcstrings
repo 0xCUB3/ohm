@@ -5185,6 +5185,7 @@
     "Gules": {},
     "Gunmetal": {},
     "Hand Back": {},
+    "Has a file mentioned here": {},
     "Headers": {},
     "HTTP": {},
     "HTTP Basic": {},
@@ -6120,6 +6121,7 @@
     },
     "Matches the address": {},
     "Matches the title": {},
+    "Matches this repository": {},
     "Matches your question": {},
     "Material": {},
     "Material color": {},
@@ -6178,6 +6180,8 @@
         }
       }
     },
+    "Named in your message": {},
+    "New Chat in %@": {},
     "New Line": {},
     "No Agents": {},
     "No Clankers": {},

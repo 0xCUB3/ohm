@@ -218,11 +218,9 @@ extension AskSessionStore {
     static func autoRouteSortKey(
         for host: BrowserAskHost, hasDelegatedGit: Bool
     ) -> (overloadedRank: Int, routingScore: Double, remoteBonus: Int, name: String) {
-        let load = host.load
-        let overloadedRank = (load?.isOverloaded == true) ? 1 : 0
-        let score = load?.routingScore ?? (host.isLocal ? 0.5 : 0.75)
+        let overloadedRank = (host.load?.isOverloaded == true) ? 1 : 0
         let remoteBonus = (!host.isLocal && hasDelegatedGit) ? 0 : 1
-        return (overloadedRank, score, remoteBonus, host.name.lowercased())
+        return (overloadedRank, host.routingScore, remoteBonus, host.name.lowercased())
     }
 
     /// Resolves `mac: "auto"` to the least-loaded reachable Mac with a unique matching checkout (or local fallback).

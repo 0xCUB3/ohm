@@ -25,7 +25,6 @@ struct AskMacModels: Codable, Sendable {
     var effortID: String?
     var changes: [UUID: ChatChange]?
     var spaceIDs: [UUID]?
-    var folders: [String: Date]?
     var entries: [ChatFolder]?
     var hostLoad: DeviceHostLoad?
 }
@@ -56,7 +55,8 @@ enum AskTurnsLoad {
 
 /// What a chat's next prompt carries, the same in every field that shows the chat. Only its words and files are saved.
 struct AskComposer: Equatable {
-    /// Where a chat that isn't saved yet starts, and what answers there. Nil leaves it to what Ask would choose.
+    /// Where a chat that isn't saved yet starts, and what the person had answer one nothing was said in. Nil leaves it to
+    /// what Ask would choose.
     struct Destination: Equatable {
         /// One without a path is the person's choice of no folder.
         var folder: AskFolder?
@@ -66,6 +66,8 @@ struct AskComposer: Equatable {
     }
 
     var destination = Destination()
+    /// The device Ask found for what was written, which goes on running it whatever other Macs there are.
+    var heldHost = BrowserConversation.Host.usual
     var draft = ""
     var page: BrowserAskPageContext?
     var tabs: [UUID] = []
@@ -458,7 +460,7 @@ final class AskSessionStore {
     @ObservationIgnored private let macArchive: OhmLocalArchive<[UUID: AskMacModels]>
     @ObservationIgnored let lastFolders: AskLastFolders
     var folders: [String: ChatFolder] = [:]
-    @ObservationIgnored var resolvedPaths: [String: String] = [:]
+    var resolvedPaths: [String: String] = [:]
     @ObservationIgnored var readFolder: ((String) async -> ChatFolder)?
     @ObservationIgnored let folderArchive: OhmLocalArchive<[String: ChatFolderSettings]>
     @ObservationIgnored private var concealed: [UUID: [Int: BrowserAskMemoryReceipt]] = [:]
@@ -493,7 +495,7 @@ final class AskSessionStore {
     @ObservationIgnored private var providerRefreshGeneration = 0
     @ObservationIgnored private var providerRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var activeDeltaBatchers: [UUID: AskDeltaBatcher] = [:]
-    @ObservationIgnored private var clearedWorkspaces: Set<UUID> = []
+    @ObservationIgnored private(set) var clearedWorkspaces: Set<UUID> = []
     @ObservationIgnored private var leaseGates: [UUID: OhmHandLeaseGate] = [:]
     @ObservationIgnored private var lastPlacementByThreadID: [UUID: AskSurfacePlacement] = [:]
     @ObservationIgnored private var lastSurfacePlacement: AskSurfacePlacement?
@@ -1319,7 +1321,8 @@ final class AskSessionStore {
             clearedWorkspaces.insert(threadID)
         }
         if composer != nil {
-            composer?.destination = .init()
+            composer?.destination.folder = nil
+            composer?.heldHost = .usual
             composers[threadID] = composer
             persistDrafts(for: [spaceID, threadID])
         }
@@ -2042,6 +2045,7 @@ final class AskSessionStore {
             if $0.hostDeviceID != hostDeviceID { $0.forkedFromRemoteSessionID = nil }
             $0.hostDeviceID = hostDeviceID
             $0.remoteSessionID = nil
+            $0.isWithheld = false
         }
         if let hostDeviceID, macModels[hostDeviceID]?.snapshot == nil {
             Task { [weak self] in await self?.refreshRemoteProviders(for: hostDeviceID) }
@@ -2051,11 +2055,13 @@ final class AskSessionStore {
     /// Has chat `id`, or the new one of Space `id`, answered by this model.
     func setModel(providerID: String?, modelID: String?, effortID: String?, for id: UUID?) {
         let targetHostID = (id.flatMap(threadMetadata) ?? unsavedChat(in: id)).hostDeviceID
-        if let id, threadMetadata(id) != nil {
-            update(id, content: false) {
+        let chat = id.flatMap(threadMetadata)
+        if let chat {
+            update(chat.id, content: false) {
                 ($0.providerID, $0.modelID, $0.effortID) = (providerID, modelID, effortID)
             }
-        } else {
+        }
+        if chat?.hasTurns != true {
             let folder = composers[id]?.destination.folder
             composers[id, default: .init()].destination = .init(
                 folder: folder, providerID: providerID, modelID: modelID, effortID: effortID)

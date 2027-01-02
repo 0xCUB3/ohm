@@ -429,6 +429,88 @@ final class MobileBrowserRootModelTests: XCTestCase {
         XCTAssertEqual(model.askProblems.count, 1)
     }
 
+    /// The Mac with the least to do changes while a person writes, and what they wrote goes where the field said it would.
+    func testAMessageBeingWrittenStaysOnItsMac() {
+        let space = SpaceState.Seed.mobile(95)
+        let (model, ask, first) = makeLinked(in: space)
+        let second = link(to: ask)
+        func setLoad(_ ratio: Double, of mac: UUID) {
+            ask.macModels[mac, default: .init()].snapshot = RemoteProviderSettingsSnapshot()
+                .with(hostLoad: DeviceHostLoad(loadRatio: ratio))
+        }
+        setLoad(0.1, of: first)
+        setLoad(0.5, of: second)
+        model.compose(to: nil)
+        XCTAssertEqual(model.askMac?.id, first)
+        model.askDraft = "Fix the build"
+        setLoad(0.9, of: first)
+        XCTAssertEqual(model.askMac?.id, first)
+        XCTAssertEqual(model.askFolder.hostID, first)
+        XCTAssertNil(ask.composers[space.id]?.destination.folder, "Nobody chose where it goes.")
+        model.askDraft = ""
+        XCTAssertEqual(model.askMac?.id, second)
+    }
+
+    /// A Mac linked meanwhile takes nothing that was written for this device, or for a model of it.
+    func testAMessageBeingWrittenStaysOnThisDevice() async {
+        let space = SpaceState.Seed.mobile(97)
+        let (model, ask, old) = makeLinked(in: space, local: CapturingAskBackend())
+        await ask.refreshProviders()
+        ask.deviceLink.bridge.detach(old)
+        let writes: [() -> Void] = [
+            { model.askDraft = "Fix the build" },
+            { model.chooseModel(providerID: "test", modelID: "default", effortID: nil) },
+        ]
+        for write in writes {
+            ask.composers[space.id] = nil
+            model.compose(to: nil)
+            write()
+            let mac = link(to: ask)
+            XCTAssertNil(model.askMac)
+            XCTAssertNil(model.askFolder.hostID)
+            XCTAssertTrue(model.askTargetIsReachable)
+            ask.composers[space.id] = nil
+            XCTAssertEqual(model.askMac?.id, mac, "Nothing holds the next one.")
+            ask.deviceLink.bridge.detach(mac)
+        }
+    }
+
+    /// A folder on another Mac is offered once that Mac says what agents may do there, and turning it down leaves the
+    /// message with the Mac it was written for, even one that is gone.
+    func testTurningDownAFolderKeepsTheMacTheMessageWasFor() throws {
+        let space = SpaceState.Seed.mobile(99)
+        let (model, ask, first) = makeLinked(in: space, local: CapturingAskBackend())
+        model.compose(to: nil)
+        model.askDraft = "Water the garden"
+        ask.deviceLink.bridge.detach(first)
+        let second = link(to: ask)
+        ask.threads = [
+            BrowserAskThread(
+                id: UUID(), title: "A", hostDeviceID: second, remoteSessionID: UUID(), workspacePath: "/work/garden",
+                turns: [BrowserAskTurn(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)], spaceID: space.id)
+        ]
+        XCTAssertNil(model.folderSuggestion)
+        XCTAssertEqual(model.suggestedMac, second)
+        ask.macModels[second, default: .init()].snapshot = RemoteProviderSettingsSnapshot()
+            .with(AskPermissions(dial: .handsFree, editsFiles: true))
+        XCTAssertEqual(model.folderSuggestion?.folder.hostID, second)
+
+        model.dismissFolderSuggestion()
+        XCTAssertNil(model.folderSuggestion)
+        XCTAssertEqual(model.askFolder, AskFolder(hostID: first))
+        XCTAssertFalse(model.askTargetIsReachable)
+    }
+
+    func testWordsNothingCouldAnswerGoToTheFirstMacLinked() {
+        let space = SpaceState.Seed.mobile(98)
+        let (model, ask, old) = makeLinked(in: space)
+        ask.deviceLink.bridge.detach(old)
+        model.compose(to: nil)
+        model.askDraft = "Fix the build"
+        let mac = link(to: ask)
+        XCTAssertEqual(model.askMac?.id, mac)
+    }
+
     func testAScratchPadGoesOnlyWhereItWasDrawn() throws {
         let (home, away) = (SpaceState.Seed.mobile(92), SpaceState.Seed.mobile(93))
         let (model, ask, mac) = makeLinked(in: home, others: [away])
@@ -492,15 +574,19 @@ final class MobileBrowserRootModelTests: XCTestCase {
     ) -> (MobileBrowserRootModel, AskSessionStore, UUID) {
         let (model, ask) = asking(in: space, others: others, local: local)
         for id in ask.composers.keys { ask.composers[id] = nil }
+        for old in ask.deviceLink.pairedMacs { ask.deviceLink.bridge.detach(old.id) }
+        return (model, ask, link(to: ask))
+    }
+
+    private func link(to ask: AskSessionStore) -> UUID {
         let bridge = ask.deviceLink.bridge
         let mac = DeviceIdentity(name: "Mac", kind: .macDesktop)
-        for old in ask.deviceLink.pairedMacs { bridge.detach(old.id) }
         XCTAssertTrue(
             bridge.remember(
                 LinkedDevice(
                     id: mac.deviceID, name: mac.name, kind: mac.kind, publicKeyFingerprint: mac.fingerprint,
                     publicKeyData: mac.publicKeyData, grantedScope: .approve)))
         addTeardownBlock { @MainActor in bridge.detach(mac.deviceID) }
-        return (model, ask, mac.deviceID)
+        return mac.deviceID
     }
 }

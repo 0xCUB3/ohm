@@ -468,7 +468,7 @@ extension AskSessionStore {
         let online = macs.filter(\.isReachable)
         let able = online.filter { mac in spaceID.map { macModels[mac.id]?.spaceIDs?.contains($0) == true } ?? true }
         let suited = able.isEmpty ? online : able
-        let recent = threads.filter { $0.remoteSessionID != nil }.sorted { $0.updatedAt > $1.updatedAt }
+        let recent = routingThreads.filter { $0.remoteSessionID != nil }.sorted { $0.updatedAt > $1.updatedAt }
         let recentIDs = (recent.filter { $0.spaceID == spaceID } + recent).compactMap(\.hostDeviceID)
         let recentOrder = Dictionary(
             recentIDs.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
@@ -499,8 +499,24 @@ extension AskSessionStore {
         thread.turns.last.map { running[$0.id] != nil } ?? false
     }
 
+    /// Notes which of `mac`'s chats it says nothing of any more: the ones its list withholds or leaves out.
+    private func noteWithheld(in chats: [BrowserAskHostedChat], from mac: UUID) {
+        let listed = Dictionary(chats.map { ($0.thread.id, $0.isWithheld) }, uniquingKeysWith: { $0 || $1 })
+        let changed = threadsSnapshot.filter { thread in
+            guard thread.hostDeviceID == mac, let session = thread.remoteSessionID else { return false }
+            return listed[session] ?? true != thread.isWithheld
+        }
+        guard !changed.isEmpty else { return }
+        let ids = Set(changed.map(\.id))
+        mutateThreads { threads in
+            for index in threads.indices where ids.contains(threads[index].id) { threads[index].isWithheld.toggle() }
+        }
+        for id in ids { markDirty(id, content: false) }
+    }
+
     /// Makes `mac`'s part of the list what the Mac says it is, with what it hasn't heard yet on top.
     private func take(_ chats: [BrowserAskHostedChat], from mac: UUID) {
+        noteWithheld(in: chats, from: mac)
         let changes = macModels[mac]?.changes ?? [:]
         let listed = Set(chats.map(\.thread.id))
         let listedWorking = Set(chats.filter { !$0.isWithheld && $0.thread.remoteIsWorking }.map(\.thread.id))

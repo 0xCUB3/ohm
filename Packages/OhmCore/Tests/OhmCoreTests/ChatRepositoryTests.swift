@@ -75,6 +75,30 @@ struct ChatRepositoryTests {
         #expect(ChatRepository(remoteURL: address) == nil)
     }
 
+    // MARK: - Actions - Pages
+
+    @Test(
+        "A repository has its own pages and none of a project with a longer name or path",
+        arguments: [
+            ("https://github.com/Team/ohm", "https://github.com/team/Ohm/pull/12/files#diff", true),
+            ("https://github.com/Team/ohm", "https://github.com/Team/ohm/issues/3?q=a", true),
+            ("https://github.com/Team/ohm", "https://github.com/Team/ohm/blob/main/a/b.swift", true),
+            ("https://github.com/Team/ohm", "https://github.com/Team/ohm", true),
+            ("https://github.com/Team/ohm", "https://github.com/Team/ohm-browser/pull/12", false),
+            ("https://github.com/Team/ohm", "https://github.com/Team/ohm/../other", false),
+            ("https://github.com/Team/ohm", "https://github.com/Team", false),
+            ("https://github.com/Team/ohm", "https://github.com.evil.test/Team/ohm", false),
+            ("https://github.com/Team/ohm", "https://evil.test/github.com/Team/ohm", false),
+            ("https://github.com/Team/ohm", "file:///Team/ohm", false),
+            ("https://gitlab.com/Group/Sub/app", "https://gitlab.com/Group/Sub/app/-/merge_requests/4", true),
+            ("https://gitlab.com/Group/Sub/app", "https://gitlab.com/Group/app/-/issues/4", false),
+            ("https://gitlab.com/Group/Sub", "https://gitlab.com/Group/Sub/app/-/issues/4", false),
+        ])
+    func pages(_ remote: String, _ page: String, _ isInside: Bool) throws {
+        let repo = try #require(ChatRepository(remoteURL: remote))
+        #expect(try repo.contains(#require(URL(string: page))) == isInside)
+    }
+
     // MARK: - Actions - References
 
     @Test("GitHub references retain their original ranges and resolve against the checkout")
