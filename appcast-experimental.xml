@@ -3,9 +3,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Experimental Updates</title>
-    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.268-build200</link>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.271-build201</link>
     <description>Signed experimental builds of Ohm for macOS.</description>
     <language>en</language>
+    <item>
+      <title>Ohm 0.11.271 (Build 201)</title>
+      <pubDate>Sat, 02 Jan 2027 12:37:40 +0000</pubDate>
+      <sparkle:version>201</sparkle:version>
+      <sparkle:shortVersionString>0.11.271</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>The model switcher now reopens to Favorites or the last provider tab you used, previews providers on hover on Mac, and can be opened with /model in Ask.</li><li>Fixed a sync status race where Ohm could stay stuck showing Syncing after peer sync finished.</li><li>ohm exec now surfaces ineligible folder reasons upfront, preserves failed subagent dispatches in JSON output, fixes concurrent delegate_task batch result visibility, and lets task_status list launched tasks without a taskId.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/v0.11.271-build201/Ohm-0.11.271-b201-b73c693d-arm64.dmg" sparkle:edSignature="LW74mUrJxR9dc68GTxOtfYm7PO1SbEBveokwPw8Hexgh+AgDMBtu5kntt+P7GFBYmAfa+bNHntCl5cyOvuuYCg==" length="389757138" type="application/octet-stream"></enclosure>
+    </item>
     <item>
       <title>Ohm 0.11.268 (Build 200)</title>
       <pubDate>Sat, 02 Jan 2027 02:56:47 +0000</pubDate>
@@ -168,6 +177,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: MsdTjNzHEfmFDGbWVHmlikYubAIAbCd+DuSDaZ0aocjlibNDDEcdkjx1Rs3SslXeBOsqy8feIINARYxNBHWdCw==
-length: 21698
+edSignature: kGjFOiRrTh+ElNUqCE5Rh4iGCji5BRnPLoPYzMwBVt7cL5epseAI1dJ/6/bJE8Kw3762s7QnQFbMHFdUSCeSAA==
+length: 22866
 -->
