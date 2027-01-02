@@ -20,6 +20,7 @@ struct OrbitAskChatRow: View {
     private let finishedAt: Date?
     private let actions: OrbitAskStepActions
 
+    @AppStorage(AskChatRowStyle.storageKey) private var chatRowStyle = AskChatRowStyle.standard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
@@ -102,7 +103,7 @@ struct OrbitAskChatRow: View {
         return HStack(spacing: 6) {
             OrbitProviderIcon(
                 providerID: chat?.providerID ?? task?.providerID, fallbackSymbol: "person.2", size: 14,
-                muted: !isActive, monochrome: true
+                muted: !isActive, monochrome: chatRowStyle.usesMonochromeIcons
             )
             .frame(width: OrbitAskStepMetrics.iconWidth)
             HStack(spacing: 5) {

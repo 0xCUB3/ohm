@@ -59,6 +59,44 @@ struct OrbitAskStatusMark: View {
     }
 }
 
+/// How chat rows in the Agents list arrange their title, status, context, and provider marks.
+struct AskChatRowStyle: RawRepresentable, Hashable, Sendable {
+    // MARK: - Static Variables
+
+    static let storageKey = "ohm.ask.chatRowStyle"
+    static let detailed = Self(
+        rawValue: "detailed", title: String(localized: "Detailed"),
+        showsTrailingStatus: true, usesMonochromeIcons: false)
+    static let compact = Self(
+        rawValue: "compact", title: String(localized: "Compact"),
+        showsTrailingStatus: false, usesMonochromeIcons: true)
+    static let all = [detailed, compact]
+    static let standard = detailed
+
+    // MARK: - Variables
+
+    let rawValue: String
+    let title: String
+    /// Status and time sit on the top right, with context and provider marks below.
+    let showsTrailingStatus: Bool
+    /// Provider marks draw in monochrome rather than brand color.
+    let usesMonochromeIcons: Bool
+
+    // MARK: - Initializers
+
+    private init(rawValue: String, title: String, showsTrailingStatus: Bool, usesMonochromeIcons: Bool) {
+        self.rawValue = rawValue
+        self.title = title
+        self.showsTrailingStatus = showsTrailingStatus
+        self.usesMonochromeIcons = usesMonochromeIcons
+    }
+
+    init?(rawValue: String) {
+        guard let choice = Self.all.first(where: { $0.rawValue == rawValue }) else { return nil }
+        self = choice
+    }
+}
+
 /// Lightweight display snapshot rendered by `OrbitAskSidebarRowContent`.
 struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     // MARK: - Variables
@@ -69,6 +107,10 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     let hostSymbol: String?
     let providerID: String?
     let providerSymbol: String
+    /// Up to two distinct other providers used by subagents or turns of this chat.
+    let secondaryProviderIDs: [String]
+    /// Model or provider label used as quiet context on detailed rows with no folder or website.
+    let modelLabel: String?
     let contextLabel: String?
     /// The Space it lives in, where that isn't the one on screen.
     let spaceName: String?
@@ -93,7 +135,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     var stateTitle: String? {
         question ?? stateName
     }
-    private var stateName: String? {
+    var stateName: String? {
         status != .unreadDone && (status.showsSpinner || status.symbol != nil) ? status.title : nil
     }
 
@@ -106,6 +148,23 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
         guard total > 0, active > 0 || hasChildPendingApproval || status == .waiting else { return nil }
         if active > 0, active < total { return String(localized: "\(active) of \(total) running") }
         return AgentTerminology.shared.subagentCount(total)
+    }
+
+    /// Short count shown beside the branch glyph in detailed rows when a chat has delegated work.
+    var subagentBadge: String? {
+        guard totalSubagentCount > 0 else { return nil }
+        if activeSubagentCount > 0, activeSubagentCount < totalSubagentCount {
+            return "\(activeSubagentCount)/\(totalSubagentCount)"
+        }
+        return "+\(totalSubagentCount)"
+    }
+
+    /// Spoken and hover summary for the delegated subagent badge.
+    @MainActor var subagentBadgeHelp: String {
+        if activeSubagentCount > 0, activeSubagentCount < totalSubagentCount {
+            return String(localized: "\(activeSubagentCount) of \(totalSubagentCount) running")
+        }
+        return AgentTerminology.shared.subagentCount(totalSubagentCount)
     }
 
     // MARK: - Initializers
@@ -129,6 +188,8 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
         let provider = provider(of: thread, in: ask)
         let subagents = subagents ?? ask.subagentSummary(for: thread.id)
         let status = state ?? ask.effectiveLifecycleState(of: thread, subagents: subagents)
+        let secondaryProviders = Self.secondaryProviders(
+            primaryID: provider.id, subagentProviders: subagents.providerIDs, turns: thread.turns)
         return OrbitAskSidebarRowSnapshot(
             id: thread.id.uuidString,
             title: title.isEmpty ? String(localized: "New Chat") : title,
@@ -136,6 +197,8 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             hostSymbol: host.flatMap { $0.isLocal ? nil : $0.isReachable ? $0.symbol : "wifi.slash" },
             providerID: provider.id,
             providerSymbol: provider.symbol,
+            secondaryProviderIDs: secondaryProviders,
+            modelLabel: Self.modelLabel(of: thread, providerID: provider.id, in: ask),
             contextLabel: folder.map(ask.name) ?? thread.siteLabel,
             spaceName: space?.settings.name,
             spaceSymbol: space.map { $0.settings.symbol.isEmpty ? "circle.grid.2x2" : $0.settings.symbol },
@@ -163,9 +226,43 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
         let unloaded = AskSessionStore.isOnDeviceOnlyProvider(id) ? "apple.intelligence" : "cpu"
         return (id, ask.provider(id, for: thread.hostDeviceID)?.symbol ?? unloaded)
     }
+
+    private static func providerKey(_ id: String?) -> String? {
+        guard let id else { return nil }
+        return OrbitProviderArtwork.matching(providerID: id)?.assetName ?? id.lowercased()
+    }
+
+    @MainActor
+    private static func modelLabel(of thread: BrowserAskThread, providerID: String?, in ask: AskSessionStore) -> String?
+    {
+        if let title = thread.turns.last?.modelTitle ?? thread.activeColdSummary?.lastTurnModelTitle, !title.isEmpty {
+            return title
+        }
+        guard let provider = ask.provider(providerID, for: thread.hostDeviceID) else { return nil }
+        if let modelID = thread.modelID, let model = provider.models.first(where: { $0.id == modelID }) {
+            return model.title
+        }
+        return provider.title
+    }
+
+    private static func secondaryProviders(
+        primaryID: String?, subagentProviders: [String], turns: [BrowserAskTurn]
+    ) -> [String] {
+        var seen = Set<String>()
+        if let primaryKey = providerKey(primaryID) { seen.insert(primaryKey) }
+        var result: [String] = []
+        for id in subagentProviders + turns.reversed().compactMap(\.providerID) {
+            guard let key = providerKey(id), OrbitProviderArtwork.matching(providerID: id) != nil,
+                seen.insert(key).inserted
+            else { continue }
+            result.append(id)
+            if result.count == 2 { break }
+        }
+        return result
+    }
 }
 
-/// A chat's title, provider and time share the first line. A second line says what it's doing and where.
+/// A chat row in the Agents list, supporting the detailed two-line T3 layout and the compact layout.
 struct OrbitAskSidebarRowContent: View {
     // MARK: - Static Variables
 
@@ -173,13 +270,15 @@ struct OrbitAskSidebarRowContent: View {
         static let titleFont = Font.system(size: 13, weight: .medium)
         private static let detailFont = Font.system(size: 11.5)
         private static let markWidth: CGFloat = 11
+        private static let providerIconSize: CGFloat = 14
     #else
         static let titleFont = Font.subheadline.weight(.medium)
         private static let detailFont = Font.footnote
         private static let markWidth: CGFloat = 13
+        private static let providerIconSize: CGFloat = 15
     #endif
     private static let markSpacing: CGFloat = 6
-    /// How far in a title starts.
+    /// How far in a title starts in compact rows.
     static let gutter = markWidth + markSpacing
 
     // MARK: - Variables
@@ -191,13 +290,14 @@ struct OrbitAskSidebarRowContent: View {
     /// What the chat came to, for a card that says that instead of where it works.
     var summary: String?
     var onPrefetch: (() -> Void)? = nil
+    @AppStorage(AskChatRowStyle.storageKey) private var style = AskChatRowStyle.standard
     @Environment(\.ohmAccent) private var ohmAccent
     @Environment(\.backgroundProminence) private var backgroundProminence
 
     private var showsUnread: Bool { snapshot.status == .unreadDone && !isSelected }
     /// A card lies under no heading that says it is pinned, and has no other title to line up with.
     private var showsPin: Bool { summary != nil && snapshot.isPinned }
-    private var hasGutter: Bool {
+    private var hasCompactGutter: Bool {
         #if os(iOS)
             showsUnread || snapshot.stateTitle != nil || showsPin
         #else
@@ -208,33 +308,11 @@ struct OrbitAskSidebarRowContent: View {
     // MARK: - Body
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: Self.markSpacing) {
-                if hasGutter { mark.frame(width: Self.markWidth) }
-                Text(verbatim: snapshot.title)
-                    .font(Self.titleFont)
-                    .foregroundStyle(snapshot.isSettled ? .secondary : .primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if summary == nil {
-                    OrbitProviderIcon(
-                        providerID: snapshot.providerID, fallbackSymbol: snapshot.providerSymbol, size: 13,
-                        muted: snapshot.isSettled, monochrome: true)
-                }
-                ZStack(alignment: .trailing) {
-                    if summary == nil {
-                        // Reserve two digits and the longest unit at the current detail font.
-                        Text(verbatim: "00mo").monospacedDigit().hidden()
-                    }
-                    OrbitAskRowTime(snapshot: snapshot)
-                }
-                .fixedSize()
-                .opacity(hidesRelativeTime ? 0 : 1)
-            }
-            let details = OrbitAskRowDetails(snapshot: snapshot, showHost: showHost, summary: summary)
-            if details.hasContent {
-                details.padding(.leading, hasGutter ? Self.gutter : 0)
+        Group {
+            if style.showsTrailingStatus {
+                detailedBody
+            } else {
+                compactBody
             }
         }
         .font(Self.detailFont)
@@ -248,20 +326,269 @@ struct OrbitAskSidebarRowContent: View {
 
     // MARK: - Actions - Subviews
 
+    private var detailedBody: some View {
+        let details = OrbitAskDetailedRowFooter(
+            snapshot: snapshot, showHost: showHost, summary: summary, iconSize: Self.providerIconSize,
+            usesMonochromeIcons: style.usesMonochromeIcons)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: Self.markSpacing) {
+                if showsUnread {
+                    unreadDot
+                } else if showsPin {
+                    pinMark
+                }
+                Text(verbatim: snapshot.title)
+                    .font(Self.titleFont)
+                    .foregroundStyle(snapshot.isSettled ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                detailedTrailingHeader
+                    .fixedSize()
+                    .opacity(hidesRelativeTime ? 0 : 1)
+            }
+            if details.hasContent {
+                details
+            }
+        }
+    }
+
+    private var detailedTrailingHeader: some View {
+        HStack(spacing: 4) {
+            if let stateName = snapshot.stateName {
+                OrbitAskStatusMark(state: snapshot.status)
+                    .imageScale(.small)
+                    .foregroundStyle(
+                        snapshot.status.isAlarming
+                            ? snapshot.status.alarmStyle(on: backgroundProminence) : AnyShapeStyle(.secondary)
+                    )
+                    .accessibilityHidden(true)
+                Text(verbatim: stateName)
+                    .foregroundStyle(
+                        snapshot.status.isAlarming
+                            ? snapshot.status.alarmStyle(on: backgroundProminence) : AnyShapeStyle(.secondary))
+            }
+            if snapshot.status != .unreachable {
+                OrbitAskRowTime(snapshot: snapshot)
+            }
+        }
+    }
+
+    private var compactBody: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: Self.markSpacing) {
+                if hasCompactGutter { compactMark.frame(width: Self.markWidth) }
+                Text(verbatim: snapshot.title)
+                    .font(Self.titleFont)
+                    .foregroundStyle(snapshot.isSettled ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if summary == nil {
+                    OrbitProviderIcon(
+                        providerID: snapshot.providerID, fallbackSymbol: snapshot.providerSymbol, size: 13,
+                        muted: snapshot.isSettled, monochrome: style.usesMonochromeIcons)
+                }
+                ZStack(alignment: .trailing) {
+                    if summary == nil {
+                        // Reserve two digits and the longest unit at the current detail font.
+                        Text(verbatim: "00mo").monospacedDigit().hidden()
+                    }
+                    OrbitAskRowTime(snapshot: snapshot)
+                }
+                .fixedSize()
+                .opacity(hidesRelativeTime ? 0 : 1)
+            }
+            let details = OrbitAskRowDetails(snapshot: snapshot, showHost: showHost, summary: summary)
+            if details.hasContent {
+                details.padding(.leading, hasCompactGutter ? Self.gutter : 0)
+            }
+        }
+    }
+
+    private var unreadDot: some View {
+        Circle()
+            .fill(backgroundProminence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(ohmAccent))
+            .frame(width: 8, height: 8)
+            .accessibilityLabel(snapshot.status.title)
+    }
+
+    private var pinMark: some View {
+        Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(.tertiary).accessibilityLabel("Pinned")
+    }
+
     @ViewBuilder
-    private var mark: some View {
+    private var compactMark: some View {
         if showsUnread {
-            Circle()
-                .fill(backgroundProminence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(ohmAccent))
-                .frame(width: 8, height: 8)
-                .accessibilityLabel(snapshot.status.title)
+            unreadDot
         } else if snapshot.stateTitle != nil {
             // The line below says it.
             OrbitAskStatusMark(state: snapshot.status).foregroundStyle(.secondary).accessibilityHidden(true)
         } else if showsPin {
-            Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(.tertiary).accessibilityLabel("Pinned")
+            pinMark
         } else {
             Color.clear.frame(height: 0)
+        }
+    }
+}
+
+/// Second line of a detailed row: folder, site, Space, or question on the left; subagents, host, and providers on the
+/// right.
+private struct OrbitAskDetailedRowFooter: View {
+    // MARK: - Variables
+
+    let snapshot: OrbitAskSidebarRowSnapshot
+    let showHost: Bool
+    let summary: String?
+    let iconSize: CGFloat
+    let usesMonochromeIcons: Bool
+    @Environment(\.ohmAccent) private var ohmAccent
+    @Environment(\.backgroundProminence) private var backgroundProminence
+
+    var hasContent: Bool {
+        summary == nil || snapshot.question != nil || !context.isEmpty
+    }
+
+    private var host: (name: String, symbol: String)? {
+        guard summary == nil, showHost, let name = snapshot.hostName, let symbol = snapshot.hostSymbol else {
+            return nil
+        }
+        return (name, symbol)
+    }
+
+    private var context: String {
+        if let summary { return summary }
+        var words = [snapshot.spaceName, snapshot.contextLabel ?? snapshot.summary]
+        if words.allSatisfy({ $0 == nil || $0?.isEmpty == true }), let model = snapshot.modelLabel {
+            words = [model]
+        }
+        #if os(iOS)
+            // There is no pointer to ask the symbol with.
+            words.append(host?.name)
+        #endif
+        return words.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var subagentBadgeStyle: AnyShapeStyle {
+        if snapshot.hasChildPendingApproval {
+            return backgroundProminence == .increased
+                ? AnyShapeStyle(.primary) : AnyShapeStyle(OhmStatusTone.warning.color)
+        }
+        if snapshot.activeSubagentCount > 0 {
+            return backgroundProminence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(ohmAccent)
+        }
+        return AnyShapeStyle(.secondary)
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        let context = self.context
+        HStack(spacing: 6) {
+            if let question = snapshot.question {
+                Text(verbatim: question)
+                    .foregroundStyle(snapshot.status.alarmStyle(on: backgroundProminence))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else if !context.isEmpty {
+                HStack(spacing: 5) {
+                    if summary == nil { contextIcon }
+                    Text(verbatim: context)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 6)
+            if summary == nil {
+                HStack(spacing: 6) {
+                    if let badge = snapshot.subagentBadge {
+                        HStack(spacing: 2) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 10, weight: .medium))
+                            Text(verbatim: badge).monospacedDigit()
+                        }
+                        .foregroundStyle(subagentBadgeStyle)
+                        .help(snapshot.subagentBadgeHelp)
+                        .accessibilityLabel(snapshot.subagentBadgeHelp)
+                    }
+                    if let host {
+                        Image(systemName: host.symbol)
+                            .imageScale(.small)
+                            .foregroundStyle(.secondary)
+                            .help(host.name)
+                            .accessibilityLabel(host.name)
+                    }
+                    OrbitAskProviderStack(
+                        primaryID: snapshot.providerID, fallbackSymbol: snapshot.providerSymbol,
+                        secondaryIDs: snapshot.secondaryProviderIDs, size: iconSize,
+                        muted: snapshot.isSettled, monochrome: usesMonochromeIcons)
+                }
+                .fixedSize()
+            }
+        }
+        .lineLimit(1)
+    }
+
+    // MARK: - Actions - Subviews
+
+    @ViewBuilder
+    private var contextIcon: some View {
+        if let symbol = snapshot.spaceSymbol {
+            Image(systemName: symbol).imageScale(.small)
+        } else if let folder = snapshot.folder {
+            OrbitAskFolderIcon(entry: folder, size: 13)
+        } else if snapshot.contextLabel != nil {
+            Image(systemName: "globe").imageScale(.small)
+        }
+    }
+}
+
+/// Primary provider mark at the trailing edge, with up to two muted secondary provider marks peeking cleanly behind it.
+private struct OrbitAskProviderStack: View {
+    // MARK: - Static Variables
+
+    private static let overlap: CGFloat = 4
+
+    // MARK: - Variables
+
+    let primaryID: String?
+    let fallbackSymbol: String
+    let secondaryIDs: [String]
+    let size: CGFloat
+    let muted: Bool
+    let monochrome: Bool
+
+    // MARK: - Body
+
+    var body: some View {
+        if secondaryIDs.isEmpty {
+            OrbitProviderIcon(
+                providerID: primaryID, fallbackSymbol: fallbackSymbol, size: size,
+                muted: muted, monochrome: monochrome)
+        } else {
+            let secondarySize = max(11, size - 1)
+            let cutoutDiameter = size + 4
+            let cutoutInset = cutoutDiameter - Self.overlap - 2
+            HStack(spacing: -Self.overlap) {
+                ForEach(Array(secondaryIDs.reversed().enumerated()), id: \.offset) { _, id in
+                    OrbitProviderIcon(providerID: id, size: secondarySize, muted: true, monochrome: true)
+                        .opacity(0.45)
+                        .mask {
+                            Rectangle()
+                                .overlay(alignment: .trailing) {
+                                    Circle()
+                                        .frame(width: cutoutDiameter, height: cutoutDiameter)
+                                        .padding(.trailing, -cutoutInset)
+                                        .blendMode(.destinationOut)
+                                }
+                                .compositingGroup()
+                        }
+                }
+                OrbitProviderIcon(
+                    providerID: primaryID, fallbackSymbol: fallbackSymbol, size: size,
+                    muted: muted, monochrome: monochrome)
+            }
         }
     }
 }

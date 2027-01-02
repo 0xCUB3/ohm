@@ -144,6 +144,7 @@ struct OrbitAskThreadSidebar: View {
         let isRenaming: Bool
         let isUndoOffered: Bool
         let showsHost: Bool
+        let chatRowStyle: AskChatRowStyle
     }
 
     /// The search over the chats, in the address field's recessed capsule, which stays quieter than the selected chat.
@@ -252,6 +253,7 @@ struct OrbitAskThreadSidebar: View {
     @State private var renamingThreadID: UUID?
     @State private var renameDraft = ""
     @AppStorage(Self.workingShelfKey) private var workingShelfEnabled = true
+    @AppStorage(AskChatRowStyle.storageKey) private var chatRowStyle = AskChatRowStyle.standard
     @AppStorage("orbit.ask.pinnedShelfExpanded") private var pinnedExpanded = true
     @AppStorage("orbit.ask.activeShelfExpanded") private var activeExpanded = true
     @AppStorage("orbit.ask.workingShelfExpanded") private var workingExpanded = true
@@ -404,7 +406,8 @@ struct OrbitAskThreadSidebar: View {
             isExpanded: [pinnedExpanded, activeExpanded, workingExpanded, elsewhereExpanded, settledExpanded]
                 + folders.map { closedFolders.isExpanded($0.id).wrappedValue } + [groupsByFolder, searchText.isEmpty],
             marked: [selectedThreadID, rowsAreMoving ? nil : hoveredThreadID, renamingThreadID], rename: renameDraft,
-            isRenaming: renamingFieldFocused, isUndoOffered: isUndoOffered, showsHost: showHost)
+            isRenaming: renamingFieldFocused, isUndoOffered: isUndoOffered, showsHost: showHost,
+            chatRowStyle: chatRowStyle)
     }
 
     private func snapshot(
@@ -495,8 +498,8 @@ struct OrbitAskThreadSidebar: View {
         if renamingThreadID == item.id {
             TextField("Chat title", text: $renameDraft)
                 .font(OrbitAskSidebarRowContent.titleFont)
-                .padding(.leading, OrbitAskSidebarRowContent.gutter)
-                .frame(minHeight: Self.rowHeight)
+                .padding(.leading, chatRowStyle.showsTrailingStatus ? 0 : OrbitAskSidebarRowContent.gutter)
+                .frame(minHeight: chatRowStyle.showsTrailingStatus ? 44 : Self.rowHeight)
                 .focused($renamingFieldFocused)
                 .onAppear { renamingFieldFocused = true }
                 .onSubmit { commitRename(for: item) }
@@ -534,7 +537,7 @@ struct OrbitAskThreadSidebar: View {
                 }
             }
             .animation(OhmMotion.resolved(OhmMotion.hoverFade, reduceMotion: reduceMotion), value: isHovered)
-            .frame(minHeight: Self.rowHeight)
+            .frame(minHeight: chatRowStyle.showsTrailingStatus ? 44 : Self.rowHeight)
             .onHover { hovering in
                 if hovering {
                     hoveredThreadID = item.id

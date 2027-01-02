@@ -166,6 +166,7 @@ extension AskSessionStore {
         var backgroundTaskCount: Int = 0
         var hasChildPendingApproval: Bool = false
         var waitingSince: Date? = nil
+        var providerIDs: [String] = []
         var isWaitingForBackground: Bool { waitingSince != nil }
         /// Whether the quiet Waiting line below the last turn should appear — even while a turn runs.
         var showsPanel: Bool {
@@ -587,12 +588,21 @@ extension AskSessionStore {
                 waitingSince = parent.remoteWaitingSince ?? parent.turns.last?.finishedAt ?? parent.updatedAt
             }
         }
+        var providerIDs: [String] = []
+        var seenProviders = Set<String>()
+        for id in tasks.reversed().compactMap(\.providerID)
+            + children.reversed().compactMap({ $0.providerID ?? $0.turns.last?.providerID })
+        {
+            let key = id.lowercased()
+            if seenProviders.insert(key).inserted { providerIDs.append(id) }
+        }
         return AskSubagentSummary(
             activeCount: starts.count, totalCount: Set(children.map(\.id)).union(given.keys).count,
             backgroundTaskCount: jobs.count,
             hasChildPendingApproval: (!visibleOnly && parent.remoteHasChildPendingApproval)
                 || children.contains(where: \.needsPersonsInput),
-            waitingSince: waitingSince)
+            waitingSince: waitingSince,
+            providerIDs: providerIDs)
     }
 
     func waitingSince(for threadID: UUID) -> Date? { subagentSummary(for: threadID).waitingSince }

@@ -43,6 +43,7 @@ struct OrbitAIMemorySettingsPane: View {
         @AppStorage("ohm.ask.notifiesOnlyWhenNeeded") private var notifiesOnlyWhenNeeded = false
         @AppStorage("ohm.ask.completionSound") private var completionSound = false
         @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
+        @AppStorage(AskChatRowStyle.storageKey) private var chatRowStyle = AskChatRowStyle.standard
         @AppStorage(AgentTabLifetime.storageKey, store: AgentTabLifetime.defaults)
         private var agentTabLifetime = AgentTabLifetime.standard
         @AppStorage(AskFollowUpBehavior.storageKey) private var followUpBehavior = AskFollowUpBehavior.standard
@@ -55,6 +56,7 @@ struct OrbitAIMemorySettingsPane: View {
         @State private var chosenScope: ProviderSettingsScope?
         @AppStorage("ohm.ask.attachesPage") private var attachesPageByDefault = true
         @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
+        @AppStorage(AskChatRowStyle.storageKey) private var chatRowStyle = AskChatRowStyle.standard
     #endif
     @State private var loadedTarget: ProviderSettingsScope?
     @State private var linkedMemory: MemorySessionStore?
@@ -301,6 +303,9 @@ struct OrbitAIMemorySettingsPane: View {
                     }
                 Toggle("Group background chats in Working", isOn: $workingShelfEnabled)
                     .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
+                OrbitSettingsPopUp("Chat rows", selection: $chatRowStyle) {
+                    ForEach(AskChatRowStyle.all, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                }.orbitSettingsGroup()
                 OrbitSettingsPopUp("While a reply is running", selection: $followUpBehavior) {
                     ForEach(AskFollowUpBehavior.allCases) { Text(verbatim: $0.title).tag($0) }
                 }.orbitSettingsGroup()
@@ -1211,6 +1216,9 @@ struct OrbitAIMemorySettingsPane: View {
                 Toggle(isOn: $workingShelfEnabled) {
                     Text("Working section")
                     Text("Group chats running in the background into a collapsible Working section.")
+                }
+                Picker("Chat Rows", selection: $chatRowStyle) {
+                    ForEach(AskChatRowStyle.all, id: \.self) { Text(verbatim: $0.title).tag($0) }
                 }
                 NavigationLink {
                     AgentActivitySettingsView()

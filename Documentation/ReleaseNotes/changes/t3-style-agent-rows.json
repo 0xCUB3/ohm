@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "t3-style-agent-rows",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Agent chat rows now default to a two-line detailed layout with status and time on the top right and context, subagents, device, and full-color provider marks below, with a Compact option in Settings."
+    }
+  ]
+}
