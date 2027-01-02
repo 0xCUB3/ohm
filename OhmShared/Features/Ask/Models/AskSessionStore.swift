@@ -4219,16 +4219,28 @@ final class AskSessionStore {
         return isCurrent(mac, generation) ? work : nil
     }
 
-    /// What the steps of `chat` did, for one that goes to another Mac. Not every step has any, and one whose details are
-    /// there and can't be read throws.
-    func works(of chat: BrowserAskThread) async throws -> [UUID: AgentStepWork] {
+    /// What the steps of `chat` did, for one that goes to another Mac, and the steps whose details were never on this
+    /// one: those another Mac ran for it, and all up to where an older Ohm moved the chat here, which left them behind.
+    /// Any other whose details can't be read or are missing lost them here, and throws.
+    func works(of chat: BrowserAskThread) async throws -> (found: [UUID: AgentStepWork], elsewhere: Set<UUID>) {
         var found: [UUID: AgentStepWork] = [:]
-        for step in chat.turns.flatMap(\.steps) {
-            guard let id = step.workID, found[id] == nil else { continue }
-            // A step that just finished may not be written down yet.
-            if let work = step.work { found[id] = work } else { found[id] = try await works.load(id) }
+        var elsewhere = Set<UUID>()
+        var keepsDetails = false
+        for turn in chat.turns {
+            let ids = Set(turn.steps.compactMap(\.workID))
+            for step in turn.steps {
+                guard let id = step.workID, found[id] == nil else { continue }
+                // A step that just finished may not be written down yet.
+                if let work = step.work { found[id] = work } else { found[id] = try await works.load(id) }
+            }
+            let missing = ids.filter { found[$0] == nil }
+            if turn.host?.isOffloaded != true {
+                keepsDetails = keepsDetails || missing.count < ids.count
+                guard missing.isEmpty || !keepsDetails else { throw CocoaError(.fileReadNoSuchFile) }
+            }
+            elsewhere.formUnion(missing)
         }
-        return found
+        return (found, elsewhere)
     }
 
     func keep(_ arrived: [UUID: AgentStepWork]) async throws { try await works.keep(arrived) }

@@ -452,6 +452,39 @@ struct FolderMoverTests {
         #expect(try await macs.state(other) == mine)
     }
 
+    @Test(
+        "A checkout someone worked in since is never put back, whatever they did there",
+        arguments: [
+            "echo mine > gone.txt", "echo mine > gone.txt && echo gone.txt >> .git/info/exclude",
+            "echo mine > brought.txt", "echo mine >> App/b.txt",
+            "echo mine > a.txt && git add a.txt && echo more > a.txt",
+            "rm a.txt", "git commit -qam mine",
+        ], [false, true])
+    func workedInSince(edit: String, isCommitted: Bool) async throws {
+        let macs = try TwoMacs()
+        defer { macs.remove() }
+        let own = try await macs.project()
+        let other = try await macs.clone()
+        // What comes has deleted `gone.txt`, in a commit or only in the files.
+        try await macs.work(in: own)
+        if isCommitted { try await macs.sh("git add -A && git commit -qm three && echo b >> a.txt", in: own) }
+        let (id, mover) = (UUID(), macs.mover(macs.second))
+        let moved = try await macs.mover(macs.first).pack(own, withWholeHistory: true, id: id, to: macs.bundle)
+        #expect(try await mover.unpack(moved, id: id, from: macs.bundle, checkouts: []) == other)
+        #expect(!FileManager.default.fileExists(atPath: other + "/gone.txt"))
+        let files = #"git ls-files -co | sort | while read -r f; do echo "$f"; cat "$f" 2>/dev/null || true; done"#
+        let came = try await macs.state(other) + macs.sh(files, in: other)
+        try await macs.sh(edit, in: other)
+        let (before, contents) = (try await macs.state(other), try await macs.sh(files, in: other))
+        #expect(before + contents != came || edit.contains("exclude"))
+        await mover.undo(moved)
+        #expect(try await macs.state(other) == before)
+        #expect(try await macs.sh(files, in: other) == contents)
+        if edit.contains("gone.txt") {
+            #expect(try String(contentsOfFile: other + "/gone.txt", encoding: .utf8) == "mine\n")
+        }
+    }
+
     @Test("An ignored file in the way of the work that comes is never written over")
     func ignoredInTheWay() async throws {
         let macs = try TwoMacs()

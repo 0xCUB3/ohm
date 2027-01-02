@@ -228,7 +228,8 @@ public actor FolderMover {
                 secrets(among: (ignored ?? "").split(separator: "\0").map(String.init)).prefix(Self.mostLeftBehind)))
     }
 
-    private func snapshot(_ git: Git, tip: String, id: UUID) async throws -> Snapshot {
+    /// Every file as it is now. The ones in `known` count even where they are ignored.
+    private func snapshot(_ git: Git, tip: String, id: UUID, knowing known: String? = nil) async throws -> Snapshot {
         let index = try await git("rev-parse", "--path-format=absolute", "--git-path", "index")
         let copy = index + "-ohm-" + id.uuidString
         defer { for file in [copy, copy + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
@@ -240,6 +241,7 @@ public actor FolderMover {
             try Task.checkCancellation()
             throw Failure.refused("Resolve the conflicts in “\(name(git.folder))” first.")
         }
+        if let known { try await own("read-tree", known) }
         try await own("add", "--all", "--", ":/")
         var tree = try await own("write-tree")
         let inner = try await newRepositories(git, from: tip, to: tree)
@@ -529,7 +531,7 @@ public actor FolderMover {
             _ = try? await repository("worktree", "remove", "--force", folder)
         case .reused(let before):
             // Whoever changed anything since would lose it.
-            if await isAsItCame(before.git, moved) { try? await restore(before, from: moved) }
+            if await isAsItCame(before, moved) { try? await restore(before, from: moved) }
         case nil: break
         }
         landing = nil
@@ -542,20 +544,22 @@ public actor FolderMover {
         try await fill(before.git, with: before.snapshot, on: before.head, staged: before.index)
     }
 
-    /// Whether the last commit, what is staged and every file that came are still as `moved` has them.
-    private func isAsItCame(_ git: Git, _ moved: MovedFolder) async -> Bool {
-        guard let checkout = moved.checkout, let index = try? await git("write-tree"),
-            let said = try? await git("rev-parse", "HEAD", (checkout.staged ?? checkout.tip) + "^{tree}"),
-            said == checkout.tip + "\n" + index,
+    /// Whether the checkout that was `before` is all as `moved` made it: its commit, what is staged, and every file, with
+    /// none added, changed or brought back since.
+    private func isAsItCame(_ before: Checkpoint, _ moved: MovedFolder) async -> Bool {
+        let git = before.git
+        guard let checkout = moved.checkout,
+            let said = try? await git(
+                "rev-parse", "HEAD", moved.snapshot + "^{tree}", (checkout.staged ?? checkout.tip) + "^{tree}"),
             (try? await git("symbolic-ref", "--quiet", "--short", "HEAD")) == checkout.branch,
-            let directory = try? await git("rev-parse", "--absolute-git-dir")
+            let now = try? await snapshot(git, tip: checkout.tip, id: UUID(), knowing: moved.snapshot),
+            said == [checkout.tip, now.tree, now.index].joined(separator: "\n"),
+            let removed = try? await git(
+                "diff-tree", "-r", "-z", "--no-renames", "--diff-filter=D", "--name-only", before.snapshot,
+                moved.snapshot)
         else { return false }
-        let copy = directory + "/index-ohm-" + UUID().uuidString
-        defer { for file in [copy, copy + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
-        let own = git.with(["GIT_INDEX_FILE": copy])
-        guard (try? await own("read-tree", moved.snapshot)) != nil else { return false }
-        _ = try? await own("update-index", "-q", "--refresh")
-        return await own.succeeds("diff-files", "--quiet", "--ignore-submodules")
+        // One that came back and is ignored now goes unseen above, and would still be written over.
+        return !removed.split(separator: "\0").contains { isTaken(String($0), in: git.folder) }
     }
 
     // MARK: - Actions - Worktrees

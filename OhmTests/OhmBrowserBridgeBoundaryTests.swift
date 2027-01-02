@@ -605,6 +605,15 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             return XCTFail("It can't be read")
         }
         try FileManager.default.removeItem(at: journal)
+        // Nor does one that is cut short count as empty, or get written over.
+        let damaged = Data(#"[{"moveID":"#.utf8)
+        try damaged.write(to: journal)
+        guard case .refused = await link.mover(fixture, from: here, to: there).send(request) else {
+            return XCTFail("It says nothing")
+        }
+        XCTAssertEqual(try Data(contentsOf: journal), damaged)
+        XCTAssertEqual(link.pieces + link.asked, 0)
+        try FileManager.default.removeItem(at: journal)
         // Read as empty, and in the way only once there is something to write.
         let mover = link.mover(fixture, from: here, to: there)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: fixture.root.path)
@@ -630,9 +639,25 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let picture = fixture.root.appending(path: "picture.png")
         try Data("PNG".utf8).write(to: picture)
         here.threads[0].turns[0].attachments = [BrowserAskAttachment(fileURL: picture)]
+        // A second step with details, one without, and one that another Mac ran for the chat and has the details of.
+        var (second, plain, lent) = (
+            BrowserAskStep(id: "2", toolName: "shell"), BrowserAskStep(id: "3", toolName: "read"),
+            BrowserAskStep(id: "4", toolName: "shell")
+        )
+        (second.workID, plain.workID, lent.workID) = (UUID(), nil, UUID())
+        here.threads[0].turns[0].steps += [second, plain]
+        var offloaded = BrowserAskTurn(id: UUID(), prompt: "Check", reply: "Fine", state: .done)
+        offloaded.host = .init(deviceID: UUID(), isOffloaded: true)
+        offloaded.steps = [lent]
+        here.threads[0].turns.append(offloaded)
+        here.markDirty(fixture.chat.id)
+        try await here.keep([XCTUnwrap(second.workID): fixture.work])
         here.saveNow()
-        let step = try XCTUnwrap(fixture.chat.turns.first?.steps.first?.workID)
-        let details = fixture.source.appending(path: "Work/\(step.uuidString).json")
+        let first = try XCTUnwrap(fixture.chat.turns.first?.steps.first?.workID)
+        func file(of step: UUID?) throws -> URL {
+            fixture.source.appending(path: "Work/\(try XCTUnwrap(step).uuidString).json")
+        }
+        let details = try file(of: first)
         let (there, link) = (otherMac(in: fixture.store), MovingLink())
         let mover = link.mover(fixture, from: here, to: there)
         let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: false)
@@ -648,14 +673,49 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertEqual(link.pieces, 0)
         XCTAssertEqual(here.threads.map(\.id), [fixture.chat.id])
         XCTAssertTrue(there.threads.isEmpty)
-        try saved.write(to: details)
-
-        // Pasted pictures go after a while and not every step has details. Neither keeps a chat from moving.
-        try FileManager.default.removeItem(at: picture)
+        // Missing where the chat still has others, they were lost here.
         try FileManager.default.removeItem(at: details)
+        guard case .refused = await mover.send(request) else { return XCTFail("The details are missing") }
+        XCTAssertEqual(link.pieces, 0)
+        XCTAssertEqual(here.threads.map(\.id), [fixture.chat.id])
+        XCTAssertTrue(there.threads.isEmpty)
+
+        // Pasted pictures go after a while, and an older Ohm moved chats without any details. Both are told of, and no
+        // step there claims details that nobody has.
+        try FileManager.default.removeItem(at: picture)
+        try FileManager.default.removeItem(at: file(of: second.workID))
         guard case .moved(let id, let leftBehind, _) = await mover.send(request) else { return XCTFail("It can go") }
-        XCTAssertEqual(leftBehind, ["picture.png"])
-        XCTAssertEqual(there.thread(id)?.turns.map(\.reply), fixture.chat.turns.map(\.reply))
+        XCTAssertEqual(leftBehind.count, 2)
+        XCTAssertEqual(leftBehind.first, "picture.png")
+        let arrived = try XCTUnwrap(there.thread(id))
+        XCTAssertEqual(arrived.turns.map(\.reply), fixture.chat.turns.map(\.reply) + ["Fine"])
+        XCTAssertEqual(arrived.turns.flatMap(\.steps).map(\.toolName), ["shell", "shell", "read", "shell"])
+        XCTAssertTrue(arrived.turns.flatMap(\.steps).allSatisfy { $0.workID == nil })
+    }
+
+    /// A turn another Mac ran for the chat has its details there, which costs the chat none of its own.
+    func testAChatWithATurnRunElsewhereMovesWithItsOwnDetails() async throws {
+        let (fixture, here) = try await movingFixture()
+        defer {
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        var step = BrowserAskStep(id: "2", toolName: "shell")
+        step.workID = UUID()
+        var offloaded = BrowserAskTurn(id: UUID(), prompt: "Check", reply: "Fine", state: .done)
+        offloaded.host = .init(deviceID: UUID(), isOffloaded: true)
+        offloaded.steps = [step]
+        here.threads[0].turns.append(offloaded)
+        here.markDirty(fixture.chat.id)
+        let (there, link) = (otherMac(in: fixture.store), MovingLink())
+        let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: false)
+        let answer = await link.mover(fixture, from: here, to: there).send(request)
+        guard case .moved(let id, let leftBehind, _) = answer else { return XCTFail("\(answer)") }
+        XCTAssertEqual(leftBehind.count, 1)
+        let steps = try XCTUnwrap(there.thread(id)).turns.flatMap(\.steps)
+        XCTAssertEqual(steps.map { $0.workID == nil }, [false, true])
+        let work = await there.work(of: steps[0], in: id)
+        XCTAssertEqual(work, fixture.work)
     }
 
     /// A Mac that took a chat and then went silent has it once, however often and after whatever restarts it is asked.
@@ -720,6 +780,12 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
         isSilent = false
         try saved.write(to: file)
+
+        // A list of moves from before it told what stayed behind still names this one.
+        let list = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture.attempts.url)) as? [[String: Any]]
+        let older = try XCTUnwrap(list).map { $0.filter { $0.key != "leftBehind" } }
+        XCTAssertEqual(older.count, 1)
+        try JSONSerialization.data(withJSONObject: older).write(to: fixture.attempts.url)
 
         // Asked again after both restarted, it says that it has the chat, and is sent nothing.
         pieces = 0

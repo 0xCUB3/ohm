@@ -42,6 +42,7 @@ final class OhmChatMover {
         case chat, steps
         case file(String)
         case record
+        case journal
 
         var reason: String {
             switch self {
@@ -49,6 +50,8 @@ final class OhmChatMover {
             case .steps: String(localized: "The details of its steps can’t be read right now.")
             case .file(let name): String(localized: "“\(name)” can’t be read right now.")
             case .record: String(localized: "The move can’t be written down. Check that this Mac has free space.")
+            case .journal:
+                String(localized: "Ohm’s list of unfinished moves can’t be read, so the chat could end up there twice.")
             }
         }
     }
@@ -194,7 +197,7 @@ final class OhmChatMover {
         else { return .refused(String(localized: "The chat can’t move while its agent works.")) }
         guard let chat = ask.wholeThread(known.id) else { return .refused(Obstacle.chat.reason) }
         let turns = chat.turns.map(\.id)
-        guard let attempts = try? recorded() else { return .refused(Obstacle.record.reason) }
+        guard let attempts = try? recorded() else { return .refused(Obstacle.journal.reason) }
         let earlier = attempts.first { $0.chat == chat.id && $0.destination == mac && $0.turns == turns }
         let id = earlier?.moveID ?? UUID()
         var terms: ChatMoveTerms?
@@ -216,10 +219,12 @@ final class OhmChatMover {
             if let refusal = terms?.refusal { return .refused(refusal) }
             // What is left there of the last try could be longer than what comes now.
             if earlier != nil { await link.dropMove(id, mac) }
-            guard let works = try? await ask.works(of: chat) else { throw Obstacle.steps }
-            let baggage = try await Self.pack(
-                chat, works, pictures: ask.picturesDirectory(for: chat.id),
+            guard let (works, elsewhere) = try? await ask.works(of: chat) else { throw Obstacle.steps }
+            var baggage = try await Self.pack(
+                chat.withoutDetails(of: elsewhere), works, pictures: ask.picturesDirectory(for: chat.id),
                 in: ChatMoveScratch.leaving.folder(for: id))
+            if !elsewhere.isEmpty { baggage.gone.append(String(localized: "the details of some steps")) }
+            let files = baggage.files
             var sent: [ChatMoveFile] = []
             for isWhole in [false, true] {
                 // A Mac that gave terms still has what was said, and only the folder goes again.
@@ -228,8 +233,8 @@ final class OhmChatMover {
                 let bundle = try ChatMoveScratch.leaving.folder(for: id).appending(path: Self.bundleName)
                 try? FileManager.default.removeItem(at: bundle)
                 meter.isPacking = folder != nil
-                if sendsChat { meter.expect(baggage.files.values) }
-                async let words = sendsChat ? upload(baggage.files, as: id, to: mac, agreed, meter) : []
+                if sendsChat { meter.expect(files.values) }
+                async let words = sendsChat ? upload(files, as: id, to: mac, agreed, meter) : []
                 var moved: MovedFolder?
                 if let folder {
                     moved = try await mover.pack(
@@ -317,7 +322,7 @@ final class OhmChatMover {
     /// Writes down that the other Mac may have the chat from now on, for when Ohm quits before it hears. Chats that are
     /// gone from here need no answer.
     private func note(_ attempt: Attempt) throws {
-        var attempts = (try? recorded()) ?? []
+        var attempts = try recorded()
         attempts.removeAll { other in
             other.chat == attempt.chat && other.destination == attempt.destination
                 || ask()?.threadMetadata(other.chat) == nil
@@ -334,14 +339,15 @@ final class OhmChatMover {
         archive.write(attempts)
     }
 
-    /// The moves nobody answered for yet. Throws when their file is there and can't be read, as one of them may be this
-    /// very move. One that holds nothing readable never will again.
+    /// The moves nobody answered for yet. Throws when their file is there and says nothing that can be read, as one of
+    /// them may be this very move.
     private func recorded() throws -> [Attempt] {
         if let attempts { return attempts }
-        let read: [Attempt]
-        do { read = try archive.load() ?? [] } catch is DecodingError { read = [] }
-        attempts = read
-        return read
+        do {
+            let read = try archive.load() ?? []
+            attempts = read
+            return read
+        } catch { throw Obstacle.journal }
     }
 
     private static func reason(for error: any Error) -> String {
@@ -647,6 +653,34 @@ final class OhmChatMover {
                     chat.turns[turn].steps[index].keptPicture = new + kept.dropFirst(place.count)
                     break
                 }
+            }
+        }
+        return chat
+    }
+}
+
+extension OhmChatMover.Attempt {
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        moveID = try values.decode(UUID.self, forKey: .moveID)
+        chat = try values.decode(UUID.self, forKey: .chat)
+        destination = try values.decode(UUID.self, forKey: .destination)
+        turns = try values.decode([UUID].self, forKey: .turns)
+        folder = try values.decodeIfPresent(MovedFolder.self, forKey: .folder)
+        // Earlier lists don't have it.
+        leftBehind = try values.decodeIfPresent([String].self, forKey: .leftBehind) ?? []
+    }
+}
+
+extension BrowserAskThread {
+    /// The chat without the names of step details that aren't there to be opened.
+    fileprivate func withoutDetails(of steps: Set<UUID>) -> BrowserAskThread {
+        guard !steps.isEmpty else { return self }
+        var chat = self
+        for turn in chat.turns.indices {
+            for step in chat.turns[turn].steps.indices
+            where chat.turns[turn].steps[step].workID.map(steps.contains) == true {
+                chat.turns[turn].steps[step].workID = nil
             }
         }
         return chat
