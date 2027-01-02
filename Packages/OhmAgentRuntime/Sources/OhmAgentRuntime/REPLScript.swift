@@ -5,7 +5,6 @@ import Foundation
 struct REPLScript {
     // MARK: - Static Variables
 
-    private static let newline = UInt16(UInt8(ascii: "\n"))
     private static let regexPrefixKeywords: Set<String> = [
         "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else",
         "yield", "await",
@@ -131,7 +130,11 @@ struct REPLScript {
             {
                 continue
             }
-            if ["(", "[", "`", "+", "-"].contains(next.text) { return true }
+            // `typeof await + 1` / `typeof await - 1` binds `typeof await` first in JS without referencing an unbound
+            // identifier, so keep those synchronous while preserving `await +x`, `await -x`, and `typeof await(x)`.
+            if ["(", "[", "`"].contains(next.text) || (["+", "-"].contains(next.text) && previous?.text != "typeof") {
+                return true
+            }
         }
         return false
     }
@@ -231,12 +234,15 @@ struct REPLScript {
         return tokens
     }
 
+    private static func isLineTerminator(_ unit: UInt16) -> Bool {
+        unit == 0x000A || unit == 0x000D || unit == 0x2028 || unit == 0x2029
+    }
+
     private static func skipTrivia(in s: [UInt16], from start: Int) -> (index: Int, sawNewline: Bool) {
         let slash = UInt16(UInt8(ascii: "/"))
         let star = UInt16(UInt8(ascii: "*"))
         let space = UInt16(UInt8(ascii: " "))
         let tab = UInt16(UInt8(ascii: "\t"))
-        let cr = UInt16(UInt8(ascii: "\r"))
         var i = start
         var sawNewline = false
         while i < s.count {
@@ -244,16 +250,16 @@ struct REPLScript {
             let next = i + 1 < s.count ? s[i + 1] : 0
             if ch == space || ch == tab {
                 i += 1
-            } else if ch == newline || ch == cr {
+            } else if isLineTerminator(ch) {
                 sawNewline = true
                 i += 1
             } else if ch == slash && next == slash {
                 i += 2
-                while i < s.count, s[i] != newline && s[i] != cr { i += 1 }
+                while i < s.count, !isLineTerminator(s[i]) { i += 1 }
             } else if ch == slash && next == star {
                 i += 2
                 while i + 1 < s.count, !(s[i] == star && s[i + 1] == slash) {
-                    if s[i] == newline || s[i] == cr { sawNewline = true }
+                    if isLineTerminator(s[i]) { sawNewline = true }
                     i += 1
                 }
                 i = min(i + 2, s.count)
@@ -307,7 +313,7 @@ struct REPLScript {
         let rbr = UInt16(UInt8(ascii: "]"))
         var inClass = false
         var i = slashIndex + 1
-        while i < s.count, s[i] != newline, inClass || s[i] != slash {
+        while i < s.count, !isLineTerminator(s[i]), inClass || s[i] != slash {
             switch s[i] {
             case bs: i += 1
             case lbr: inClass = true

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "js-repl-syntax-and-bound-await-edge-cases",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Fixed browser_repl script preparation to reject trailing syntax errors before rewriting, avoid invoking await getters during preparation, recognize lexical await bindings, honor Unicode line separators, and keep typeof await expressions synchronous."
+    }
+  ]
+}

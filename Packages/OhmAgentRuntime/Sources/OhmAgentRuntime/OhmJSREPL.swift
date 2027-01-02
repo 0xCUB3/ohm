@@ -919,6 +919,19 @@ public final class OhmJSREPL: @unchecked Sendable {
               const opt = (o, k, out = k) => o?.[k] ? { [out]: String(o[k]) } : {};
               const scope = (tabID, extra) => ({ ...(tabID ? { tabID } : {}), ...(extra || {}) });
               const tabIDFrom = (v) => typeof v === 'string' ? v : isObj(v) ? (v.id || v.tabID || v.targetId) : undefined;
+              const intOpt = (o, k, min = 0) => {
+                const v = o[k];
+                return v !== undefined && v !== null && Number.isFinite(Number(v)) ? Math.max(min, Math.trunc(Number(v))) : undefined;
+              };
+              const pageOpts = (opts, base = {}) => {
+                const o = isObj(opts) ? opts : {};
+                for (const [k, min] of [['offset', 0], ['maxChars', 1], ['maxLinks', 0]]) {
+                  const v = intOpt(o, k, min);
+                  if (v !== undefined) base[k] = v;
+                }
+                if (typeof o.grep === 'string' && o.grep.length > 0) base.grep = o.grep;
+                return base;
+              };
               const buildSnapshotArgs = (tabID, opts) => {
                 const o = isObj(opts) ? opts : {};
                 const args = { interactiveOnly: isBool(o.interactiveOnly) ? o.interactiveOnly : (isBool(o.interactive) ? o.interactive : true) };
@@ -927,45 +940,21 @@ public final class OhmJSREPL: @unchecked Sendable {
                 if (typeof o.selector === 'string') args.selector = o.selector;
                 const ref = typeof o.ref === 'string' ? o.ref : (typeof o.rootRef === 'string' ? o.rootRef : undefined);
                 if (ref !== undefined) args.ref = ref;
-                if (o.offset !== undefined && o.offset !== null && Number.isFinite(Number(o.offset))) {
-                  args.offset = Math.max(0, Math.trunc(Number(o.offset)));
-                }
+                const offset = intOpt(o, 'offset', 0);
+                if (offset !== undefined) args.offset = offset;
                 if (isBool(o.includeRefs)) args.includeRefs = o.includeRefs;
                 return args;
               };
               const buildReadArgs = (opts) => {
                 const o = isObj(opts) ? opts : {};
-                const args = {};
-                if (o.offset !== undefined && o.offset !== null && Number.isFinite(Number(o.offset))) {
-                  args.offset = Math.max(0, Math.trunc(Number(o.offset)));
-                }
-                if (o.maxChars !== undefined && o.maxChars !== null && Number.isFinite(Number(o.maxChars))) {
-                  args.maxChars = Math.max(1, Math.trunc(Number(o.maxChars)));
-                }
-                if (o.maxLinks !== undefined && o.maxLinks !== null && Number.isFinite(Number(o.maxLinks))) {
-                  args.maxLinks = Math.max(0, Math.trunc(Number(o.maxLinks)));
-                }
-                if (typeof o.grep === 'string' && o.grep.length > 0) args.grep = o.grep;
+                const args = pageOpts(o);
                 if (isBool(o.hidden)) args.hidden = o.hidden;
                 else if (isBool(o.showHidden)) args.hidden = o.showHidden;
                 if (isBool(o.fromTop)) args.fromTop = o.fromTop;
                 return args;
               };
-              const buildFetchArgs = (urls, opts) => {
-                const o = isObj(opts) ? opts : {};
-                const args = { urls: Array.isArray(urls) ? urls.map(String) : [str(urls)] };
-                if (o.maxChars !== undefined && o.maxChars !== null && Number.isFinite(Number(o.maxChars))) {
-                  args.maxChars = Math.max(1, Math.trunc(Number(o.maxChars)));
-                }
-                if (o.maxLinks !== undefined && o.maxLinks !== null && Number.isFinite(Number(o.maxLinks))) {
-                  args.maxLinks = Math.max(0, Math.trunc(Number(o.maxLinks)));
-                }
-                if (o.offset !== undefined && o.offset !== null && Number.isFinite(Number(o.offset))) {
-                  args.offset = Math.max(0, Math.trunc(Number(o.offset)));
-                }
-                if (typeof o.grep === 'string' && o.grep.length > 0) args.grep = o.grep;
-                return args;
-              };
+              const buildFetchArgs = (urls, opts) =>
+                pageOpts(opts, { urls: Array.isArray(urls) ? urls.map(String) : [str(urls)] });
               const act = async (tabID, ref, action, extra) =>
                 __ohmDispatch('browser_act', scope(tabID, { ref: await refAt(tabID, str(ref)), action, ...extra }));
               const text = (value) => ({ text: str(value) });
@@ -1364,6 +1353,10 @@ public final class OhmJSREPL: @unchecked Sendable {
         let bodyIsValid = hasValidSyntax(script.body, in: ctx)
         if bodyIsValid && (!script.hasTopLevelAwait || hasBoundAwait(in: ctx)) { return script.body }
 
+        // Reject invalid async scripts upfront so trailing syntax errors (such as an unclosed `/*`) are never dropped.
+        let wrappedBody = "(async () => {\n\(script.body)\n})()"
+        guard hasValidSyntax(wrappedBody, in: ctx) else { return bodyIsValid ? script.body : wrappedBody }
+
         for candidate in script.returningExpressions {
             let wrapped = "(async () => {\n\(candidate.wrapped)\n})()"
             guard hasValidSyntax(wrapped, in: ctx) else { continue }
@@ -1373,15 +1366,24 @@ public final class OhmJSREPL: @unchecked Sendable {
                 return wrapped
             }
         }
-        let wrapped = "(async () => {\n\(script.body)\n})()"
-        return hasValidSyntax(wrapped, in: ctx) || !bodyIsValid ? wrapped : script.body
+        return wrappedBody
     }
 
+    /// Checks for a bound `await` getter/property or global lexical binding without invoking getters.
+    private static let boundAwaitProbe = """
+        (() => {
+          for (let o = globalThis; o; o = Object.getPrototypeOf(o)) {
+            const d = Object.getOwnPropertyDescriptor(o, 'await');
+            if (d) { if (d.get) return true; break; }
+          }
+          try { return typeof await !== 'undefined'; } catch { return false; }
+        })()
+        """
+
     private static func hasBoundAwait(in ctx: JSContext) -> Bool {
-        guard let global = ctx.globalObject, global.hasProperty("await"),
-            let value = global.objectForKeyedSubscript("await")
-        else { return false }
-        return !value.isUndefined
+        let saved = ctx.exception
+        defer { ctx.exception = saved }
+        return ctx.evaluateScript(boundAwaitProbe)?.toBool() == true
     }
 
     private static func hasValidSyntax(_ source: String, in ctx: JSContext) -> Bool {
