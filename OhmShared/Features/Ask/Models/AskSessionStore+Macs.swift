@@ -499,14 +499,12 @@ extension AskSessionStore {
         thread.turns.last.map { running[$0.id] != nil } ?? false
     }
 
-    /// Notes which of `mac`'s chats it says nothing of any more: the ones its list withholds or leaves out. Every list it
-    /// sends tells, whatever it was asked for.
-    func noteWithheld(in chats: [BrowserAskHostedChat], from mac: UUID) {
+    /// Notes which of `mac`'s chats it says nothing of any more: the ones its list withholds or leaves out.
+    private func noteWithheld(in chats: [BrowserAskHostedChat], from mac: UUID) {
         let listed = Dictionary(chats.map { ($0.thread.id, $0.isWithheld) }, uniquingKeysWith: { $0 || $1 })
         let changed = threadsSnapshot.filter { thread in
             guard thread.hostDeviceID == mac, let session = thread.remoteSessionID else { return false }
-            // One the Mac never told of may only be too new for its list.
-            return listed[session] ?? (thread.remoteVersion != nil) != thread.isWithheld
+            return listed[session] ?? true != thread.isWithheld
         }
         guard !changed.isEmpty else { return }
         let ids = Set(changed.map(\.id))

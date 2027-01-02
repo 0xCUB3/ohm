@@ -23,10 +23,7 @@ extension AskSessionStore {
     /// Every folder a chat used on `macs`, this one being nil, the one used last first. None is of a locked Space's
     /// chat, or gone from this Mac.
     func recentFolders(on macs: Set<UUID?>) -> [AskFolder] {
-        let told = macModels.flatMap { mac, models in
-            (models.folders ?? [:]).map { (folder: AskFolder(hostID: mac, path: $0.key), usedAt: $0.value) }
-        }
-        return folders(used: folderUses(by: threads.filter(isVisible)) + told, on: macs)
+        folders(used: folderUses(by: threads.filter(isVisible)), on: macs)
     }
 
     /// The folder of each of `chats` that was sent, and when.
@@ -60,26 +57,9 @@ extension AskSessionStore {
         guard runsLocally else { return }
         await withDiscardingTaskGroup { group in
             for mac in deviceLink.pairedMacs where mac.isReachable {
-                group.addTask { await self.hearFolders(of: mac.id) }
+                group.addTask { await self.syncChats(with: mac.id) }
             }
         }
-    }
-
-    func hearFolders(of mac: UUID) async {
-        let generation = macGenerations[mac, default: 0]
-        let wasPaired = deviceLink.pairedMacs.contains { $0.id == mac }
-        guard let list = try? await remote.chats(on: mac),
-            folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired)
-        else { return }
-        noteWithheld(in: list.chats, from: mac)
-        save()
-        macModels[mac, default: .init()].entries = list.folders
-        macModels[mac]?.folders = Dictionary(
-            list.chats.filter { !$0.thread.isDelegatedChild }.compactMap { chat in
-                chat.thread.workspacePath.map { ($0, chat.thread.updatedAt) }
-            },
-            uniquingKeysWith: max)
-        saveMacModelsSoon()
     }
 
     /// Does what `request` asks in the folders of Mac `mac`, or answers nil when it says no. Throws when it can't be

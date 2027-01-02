@@ -17,6 +17,7 @@ final class AskFolderSuggestionTests: XCTestCase {
 
     private let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     private let (space, hidden, mini, studio) = (UUID(), UUID(), UUID(), UUID())
+    private let confidential = "Look at /work/confidential/a.swift"
     private let pull = URL(string: "https://github.com/Team/ohm-browser/pull/12/files")
 
     // MARK: - Actions - Setup
@@ -174,8 +175,6 @@ final class AskFolderSuggestionTests: XCTestCase {
             store.isSpaceLocked = { [hidden] in !isPrivate && $0 == hidden }
             use("/work/ohm-browser", of: "Team/ohm-browser", in: hidden, for: store)
             use("/Users/them/app", of: "Team/ohm-browser", on: mini, in: hidden, for: store)
-            // The linked Mac told of it, without whose Space it is of.
-            store.macModels[mini]?.folders = ["/Users/them/app": .now]
             XCTAssertNil(store.suggestedFolder(for: space, page: pull))
 
             use("/work/ohm-browser", of: "Team/ohm-browser", for: store)
@@ -202,57 +201,100 @@ final class AskFolderSuggestionTests: XCTestCase {
         }
         let store = makeStore(macs: [mini])
         let archived = use("/there", of: "Team/ohm-browser", on: mini, for: store)
-        store.macModels[mini]?.folders = ["/there": .now]
         XCTAssertNotNil(store.suggestedFolder(for: space, page: pull))
         store.threads[try XCTUnwrap(store.threads.firstIndex { $0.id == archived })].isArchived = true
         XCTAssertNil(store.suggestedFolder(for: space, page: pull))
     }
 
     /// A chat its Mac says nothing more of can still be read, and tells of neither its folder nor its Mac, even after Ohm
-    /// opens again.
+    /// opens again. The list read for the folder picker says so as well as any other.
     func testAChatItsMacWithholdsSaysNothingOfWhereTheNextOneGoes() async throws {
-        // Looking for folders hears of it as well as reading the chats does.
-        for hears in [
-            { store, mac in _ = await store.syncChats(with: mac) },
-            { store, mac in await store.hearFolders(of: mac) },
-        ] as [(AskSessionStore, UUID) async -> Void] {
-            try await checkWithheldChat(hears)
-        }
-    }
-
-    private func checkWithheldChat(_ hear: (AskSessionStore, UUID) async -> Void) async throws {
-        let remote = TestBrowserAskBackend()
-        let store = makeStore(macs: [mini, studio], remote: remote)
-        store.homeSpaceID = { [space] in $0 ?? space }
-        func listed(on mac: UUID, at time: Double, isWithheld: Bool = false) -> BrowserAskHostedChat {
-            BrowserAskHostedChat(
-                thread: BrowserAskThread(
-                    id: mac, title: isWithheld ? "" : "Plan", hostDeviceID: mac, remoteSessionID: mac,
-                    remoteVersion: "1", workspacePath: isWithheld ? nil : "/work/confidential",
-                    updatedAt: isWithheld ? .distantPast : Date(timeIntervalSinceReferenceDate: time)),
-                isWithheld: isWithheld)
-        }
-        remote.hosted = [mini: [listed(on: mini, at: 2)], studio: [listed(on: studio, at: 1)]]
-        for mac in [mini, studio] { await store.syncChats(with: mac) }
-        let draft = "Look at /work/confidential/a.swift"
-        XCTAssertNil(suggestion(for: draft, in: store), "Each Mac has one, and nothing says they are the same.")
+        let (store, remote) = makeListing()
+        await store.hearFolders()
+        XCTAssertNil(suggestion(for: confidential, in: store), "Each Mac has one, and nothing says they are the same.")
         XCTAssertEqual(store.macForNewChat(in: nil)?.id, mini)
 
-        remote.hosted = [mini: [listed(on: mini, at: 2, isWithheld: true)], studio: [listed(on: studio, at: 1)]]
-        await hear(store, mini)
+        remote.hosted[mini] = [listed(on: mini, in: nil)]
+        await store.hearFolders()
         XCTAssertEqual(store.macForNewChat(in: nil)?.id, studio)
-        XCTAssertEqual(suggestion(for: draft, in: store)?.folder.hostID, studio)
+        XCTAssertEqual(suggestion(for: confidential, in: store)?.folder.hostID, studio)
         let kept = try XCTUnwrap(store.threads.first { $0.id == mini })
         XCTAssertEqual(kept.title, "Plan")
         XCTAssertTrue(kept.hasTurns)
         XCTAssertTrue(
             try JSONDecoder().decode(BrowserAskThread.self, from: JSONEncoder().encode(kept)).isWithheld)
 
-        for (chats, next) in [([listed(on: mini, at: 2)], mini), ([], studio)] {
-            remote.hosted = [mini: chats]
-            await hear(store, mini)
-            XCTAssertEqual(store.macForNewChat(in: nil)?.id, next)
+        // It comes back with the folder it has now, and not the one it had.
+        remote.hosted[mini] = [listed(on: mini, in: "/work/new")]
+        await store.hearFolders()
+        XCTAssertEqual(store.macForNewChat(in: nil)?.id, mini)
+        XCTAssertEqual(suggestion(for: confidential, in: store)?.folder.hostID, studio)
+        XCTAssertEqual(suggestion(for: "Look at /work/new/a.swift", in: store)?.folder.hostID, mini)
+    }
+
+    /// One whose messages never came is a chat of that Mac all the same, and counts for nothing once its list has it no
+    /// more, whether or not it was withheld before.
+    func testAChatLeftOffTheListCountsForNothingEvenIfItsMessagesNeverCame() async {
+        for isWithheldFirst in [false, true] {
+            let (store, remote) = makeListing()
+            remote.turnsHandler = { _, _ in throw DeviceLinkError.timeout }
+            await store.hearFolders()
+            XCTAssertEqual(store.threads.map(\.remoteVersion), [nil, nil])
+            XCTAssertEqual(store.macForNewChat(in: nil)?.id, mini)
+            for chats in isWithheldFirst ? [[listed(on: mini, in: nil)], []] : [[]] {
+                remote.hosted[mini] = chats
+                await store.hearFolders()
+                XCTAssertEqual(store.macForNewChat(in: nil)?.id, studio)
+                XCTAssertEqual(suggestion(for: confidential, in: store)?.folder.hostID, studio)
+            }
         }
+    }
+
+    /// A list that took its time never undoes what a later one said.
+    func testALateListOfFoldersNeverBringsBackAWithheldChat() async {
+        let (store, remote) = makeListing()
+        await store.hearFolders()
+        var late: CheckedContinuation<Void, Never>?
+        var isLate = true
+        remote.chatsHandler = { [mini] mac in
+            let list = BrowserAskHostedChats(chats: remote.hosted[mac] ?? [])
+            if mac == mini, isLate {
+                isLate = false
+                await withCheckedContinuation { late = $0 }
+            }
+            return list
+        }
+        let folders = Task { await store.hearFolders() }
+        while late == nil { await Task.yield() }
+        remote.hosted[mini] = [listed(on: mini, in: nil)]
+        let sync = Task { await store.syncChats(with: mini) }
+        for _ in 0..<20 { await Task.yield() }
+        late?.resume()
+        _ = await (folders.value, sync.value)
+        XCTAssertEqual(store.macForNewChat(in: nil)?.id, studio)
+        XCTAssertEqual(suggestion(for: confidential, in: store)?.folder.hostID, studio)
+    }
+
+    /// Two Macs with a chat each in a folder of the same path, the mini's used last.
+    private func makeListing() -> (AskSessionStore, TestBrowserAskBackend) {
+        let remote = TestBrowserAskBackend()
+        let store = makeStore(macs: [mini, studio], remote: remote)
+        store.threads = []
+        store.homeSpaceID = { [space] in $0 ?? space }
+        remote.hosted = [
+            mini: [listed(on: mini, in: "/work/confidential")], studio: [listed(on: studio, in: "/work/confidential")],
+        ]
+        return (store, remote)
+    }
+
+    /// The one chat of Mac `mac` as it lists it, in no folder while it withholds it.
+    private func listed(on mac: UUID, in folder: String?) -> BrowserAskHostedChat {
+        BrowserAskHostedChat(
+            thread: BrowserAskThread(
+                id: mac, title: folder == nil ? "" : "Plan", hostDeviceID: mac, remoteSessionID: mac,
+                remoteVersion: "1", workspacePath: folder,
+                updatedAt: folder == nil ? .distantPast : Date(timeIntervalSinceReferenceDate: mac == mini ? 2 : 1)),
+            isWithheld: folder == nil)
     }
 
     func testAFolderTakenOffTheListOrOutOfReachIsNotOffered() async {

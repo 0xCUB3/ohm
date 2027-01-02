@@ -25,7 +25,6 @@ struct AskMacModels: Codable, Sendable {
     var effortID: String?
     var changes: [UUID: ChatChange]?
     var spaceIDs: [UUID]?
-    var folders: [String: Date]?
     var entries: [ChatFolder]?
     var hostLoad: DeviceHostLoad?
 }

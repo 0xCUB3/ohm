@@ -2231,11 +2231,13 @@ final class BrowserAskArchiveTests: XCTestCase {
         pairedStore(backend, macs: Array(backend.hosted.keys))
     }
 
-    private func pairedStore(_ backend: any BrowserAskBackend, macs: [UUID]) -> AskSessionStore {
+    private func pairedStore(
+        _ backend: any BrowserAskBackend, macs: [UUID], local: (any BrowserAskBackend)? = nil
+    ) -> AskSessionStore {
         let bridge = OhmDeviceLinkBridge(archive: .init(url: dir.appending(path: "paired.json")))
         for id in macs { bridge.remember(peer(id)) }
         let link = DeviceLinkSessionStore(bridge: bridge, hosting: nil)
-        let store = makeStore(remote: backend, deviceLink: link)
+        let store = makeStore(local: local, remote: backend, deviceLink: link)
         link.onRevoke = { [weak store] in store?.forgetChats(of: $0) }
         return store
     }
@@ -2771,7 +2773,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testTheFoldersToChooseFromAreTheOnesChatsUsed() async throws {
         let mini = UUID()
         let backend = TestBrowserAskBackend(takesAnswers: true)
-        let store = makeStore(local: TestBrowserAskBackend(takesAnswers: true), remote: backend)
+        let store = pairedStore(backend, macs: [mini], local: TestBrowserAskBackend(takesAnswers: true))
         let (open, locked) = (UUID(), UUID())
         store.isSpaceLocked = { $0 == locked }
         func use(_ path: String, in spaceID: UUID) throws -> UUID {
@@ -2787,7 +2789,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let last = try use("last", in: open)
         try FileManager.default.removeItem(at: dir.appending(path: "gone"))
         backend.hosted = [mini: [hostedChat("There", on: mini, at: 1, folder: "/Users/them/there")]]
-        await store.hearFolders(of: mini)
+        await store.syncChats(with: mini)
         _ = store.recentFolders(on: [nil, mini])
         for _ in 0..<50 where store.recentFolders(on: [nil, mini]).map(\.name) != ["last", "first", "there"] {
             try await Task.sleep(for: .milliseconds(20))
@@ -2819,7 +2821,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let backend = TestBrowserAskBackend(takesAnswers: true)
         backend.hosted = [mini: [hostedChat("There", on: mini, at: 1, folder: "/Users/them/app")]]
         backend.hostedFolders = [ChatFolder(path: "/Users/them/app", repository: "same")]
-        let store = makeStore(local: TestBrowserAskBackend(takesAnswers: true), remote: backend)
+        let store = pairedStore(backend, macs: [mini], local: TestBrowserAskBackend(takesAnswers: true))
         store.isSpaceLocked = { _ in false }
         let space = UUID()
         func start(in path: String?) -> UUID {
@@ -2838,10 +2840,10 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(groups(), [["/work/trip"], ["/work/app"], [nil]])
 
         store.folders["/work/app"] = ChatFolder(path: "/work/app", repository: "same")
-        await store.hearFolders(of: mini)
+        await store.syncChats(with: mini)
         let there = store.startThread(in: space, on: mini, workspacePath: "/Users/them/app", select: false)
         XCTAssertEqual(store.folderKey(of: there), "same")
-        XCTAssertEqual(groups().first, ["/Users/them/app", "/work/app"])
+        XCTAssertEqual(groups().first, ["/Users/them/app", "/work/app", "/Users/them/app"])
 
         store.shownFolder = "same"
         defer { store.shownFolder = nil }
