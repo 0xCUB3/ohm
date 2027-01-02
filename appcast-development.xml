@@ -3,9 +3,18 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
 --><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
   <channel>
     <title>Ohm Development Updates</title>
-    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.271-build201</link>
+    <link>https://github.com/0xCUB3/ohm/releases/tag/v0.11.273-build202</link>
     <description>Signed development builds of Ohm for macOS.</description>
     <language>en</language>
+    <item>
+      <title>Ohm 0.11.273 (Build 202)</title>
+      <pubDate>Sat, 02 Jan 2027 13:40:27 GMT</pubDate>
+      <sparkle:version>202</sparkle:version>
+      <sparkle:shortVersionString>0.11.273</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>Agent chat rows now default to the two-line detailed T3 style with status and time on the top right and context, subagents, device, and full-color provider marks below, with a Compact option in Settings.</li></ul>]]></description>
+      <enclosure url="https://github.com/0xCUB3/ohm/releases/download/v0.11.273-build202/Ohm-0.11.273-b202-f7430337-arm64.dmg" sparkle:edSignature="RPJHBBPeZwc+4ZVrM8edJ0Mp54pkDSTuRu+HJMWIumIrG4EnOm1j3oLv0Rm4YOabtI/pMPNfyr6WIKKmh6pcBg==" length="362036745" type="application/octet-stream"></enclosure>
+    </item>
     <item>
       <title>Ohm 0.11.271 (Build 201)</title>
       <pubDate>Sat, 02 Jan 2027 12:37:40 +0000</pubDate>
@@ -177,6 +186,7 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: xuifcKPoIs1H4B4VZ8H3uqq70g5uv5rgDRpVM7abFAdUM0e/omhs5HASSKsHNYylMj07vCppWfww5iJ3VRETDA==
-length: 22864
+edSignature: Z26fdXoWm+EP6C7pHnaqjwmmH+xOS0PkoT0qeST32TUTpUgJbKB32MnQrrGGLCpRRDIx8Qz9I6qSwjnYOS1MDA==
+length: 23746
 -->
+<!-- sparkle-signature:  -->
