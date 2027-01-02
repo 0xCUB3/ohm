@@ -654,10 +654,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         try await here.keep([XCTUnwrap(second.workID): fixture.work])
         here.saveNow()
         let first = try XCTUnwrap(fixture.chat.turns.first?.steps.first?.workID)
-        func file(of step: UUID?) throws -> URL {
-            fixture.source.appending(path: "Work/\(try XCTUnwrap(step).uuidString).json")
-        }
-        let details = try file(of: first)
+        let details = fixture.source.appending(path: "Work/\(first.uuidString).json")
         let (there, link) = (otherMac(in: fixture.store), MovingLink())
         let mover = link.mover(fixture, from: here, to: there)
         let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: false)
@@ -673,24 +670,64 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertEqual(link.pieces, 0)
         XCTAssertEqual(here.threads.map(\.id), [fixture.chat.id])
         XCTAssertTrue(there.threads.isEmpty)
-        // Missing where the chat still has others, they were lost here.
-        try FileManager.default.removeItem(at: details)
-        guard case .refused = await mover.send(request) else { return XCTFail("The details are missing") }
-        XCTAssertEqual(link.pieces, 0)
-        XCTAssertEqual(here.threads.map(\.id), [fixture.chat.id])
-        XCTAssertTrue(there.threads.isEmpty)
+        try saved.write(to: details)
 
-        // Pasted pictures go after a while, and an older Ohm moved chats without any details. Both are told of, and no
-        // step there claims details that nobody has.
+        // Pasted pictures go after a while, and what another Mac ran is told there. Both are told of.
         try FileManager.default.removeItem(at: picture)
-        try FileManager.default.removeItem(at: file(of: second.workID))
         guard case .moved(let id, let leftBehind, _) = await mover.send(request) else { return XCTFail("It can go") }
         XCTAssertEqual(leftBehind.count, 2)
         XCTAssertEqual(leftBehind.first, "picture.png")
         let arrived = try XCTUnwrap(there.thread(id))
         XCTAssertEqual(arrived.turns.map(\.reply), fixture.chat.turns.map(\.reply) + ["Fine"])
-        XCTAssertEqual(arrived.turns.flatMap(\.steps).map(\.toolName), ["shell", "shell", "read", "shell"])
-        XCTAssertTrue(arrived.turns.flatMap(\.steps).allSatisfy { $0.workID == nil })
+        XCTAssertEqual(
+            arrived.turns.flatMap(\.steps).map { $0.workID == nil }, [false, false, true, true])
+    }
+
+    /// Details a step names are here unless another Mac ran it, so without them the chat stays, whichever are missing
+    /// and wherever the chat began.
+    func testAChatWithMissingStepDetailsStays() async throws {
+        let (fixture, here) = try await movingFixture()
+        defer {
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let (there, link) = (otherMac(in: fixture.store), MovingLink())
+        let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: false)
+        func assertStays(_ request: ChatMoveRequest, from: AskSessionStore, to: AskSessionStore, _ why: String) async {
+            let sent = link.pieces
+            let chats = (from.threads.map(\.id), to.threads.map(\.id))
+            let answer = await link.mover(fixture, from: from, to: to).send(request)
+            guard case .refused = answer else { return XCTFail("\(why): \(answer)") }
+            XCTAssertEqual(link.pieces, sent, why)
+            XCTAssertEqual(from.threads.map(\.id), chats.0, why)
+            XCTAssertEqual(to.threads.map(\.id), chats.1, why)
+        }
+        let first = try XCTUnwrap(fixture.chat.turns.first?.steps.first?.workID)
+        let record = fixture.source.appending(path: "Work/\(first.uuidString).json")
+        let saved = try Data(contentsOf: record)
+        try FileManager.default.removeItem(at: record)
+        await assertStays(request, from: here, to: there, "Its only details are missing")
+
+        var step = BrowserAskStep(id: "2", toolName: "shell")
+        step.workID = UUID()
+        var later = BrowserAskTurn(id: UUID(), prompt: "Check", reply: "Fine", state: .done)
+        later.steps = [step]
+        here.threads[0].turns.append(later)
+        here.markDirty(fixture.chat.id)
+        try await here.keep([XCTUnwrap(step.workID): fixture.work])
+        await assertStays(request, from: here, to: there, "Its first details are missing and later ones are there")
+
+        try saved.write(to: record)
+        let answer = await link.mover(fixture, from: here, to: there).send(request)
+        guard case .moved(let id, let leftBehind, _) = answer else { return XCTFail("\(answer)") }
+        XCTAssertEqual(leftBehind, [])
+        // The details that came along are the other Mac's own now.
+        try FileManager.default.removeItem(at: fixture.store.appending(path: "Work/\(first.uuidString).json"))
+        let third = fixture.root.appending(path: "third")
+        try FileManager.default.createDirectory(at: third, withIntermediateDirectories: true)
+        await assertStays(
+            ChatMoveRequest(sessionID: id, destination: UUID(), bringsFolder: false), from: there,
+            to: otherMac(in: third), "Details that came with the chat are missing")
     }
 
     /// A turn another Mac ran for the chat has its details there, which costs the chat none of its own.
