@@ -682,7 +682,9 @@ extension BrowserAskThread {
     fileprivate mutating func adopt(_ chat: BrowserAskThread, under change: ChatChange?) {
         title = change?.title ?? chat.title
         isPinned = change?.isPinned ?? chat.isPinned
-        settledAt = change?.isSettled.map { $0 ? settledAt ?? .now : nil } ?? chat.settledAt
+        // The Mac records its own time for the same settlement. Keep the one Undo was offered for.
+        let settled = change?.isSettled ?? (chat.settledAt != nil)
+        settledAt = settled ? settledAt ?? chat.settledAt ?? .now : nil
         hasUnread = change?.isUnread ?? chat.hasUnread
         updatedAt = chat.updatedAt
         workspacePath = chat.workspacePath

@@ -278,7 +278,9 @@ struct OrbitSidebarAgents: View {
         .onHover { over in
             if over { hoveredID = chat.id } else if hoveredID == chat.id { hoveredID = nil }
         }
-        .askChatSwipes(for: chat, status: status, perform: act)
+        #if os(iOS)
+            .askChatSwipes(for: chat, status: status, perform: act)
+        #endif
         .contextMenu {
             Group {
                 ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in

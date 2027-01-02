@@ -3,7 +3,7 @@ import SwiftUI
 extension View {
     /// The swipe actions the person chose for `chat`, which VoiceOver offers too.
     func askChatSwipes(
-        for chat: BrowserAskThread, status: BrowserAskLifecycleState? = nil,
+        for chat: BrowserAskThread, status: BrowserAskLifecycleState,
         perform: @escaping (AskChatAction, BrowserAskThread) -> Void
     ) -> some View {
         modifier(AskChatSwipeActions(chat: chat, status: status, perform: perform))
@@ -14,7 +14,7 @@ private struct AskChatSwipeActions: ViewModifier {
     // MARK: - Variables
 
     let chat: BrowserAskThread
-    let status: BrowserAskLifecycleState?
+    let status: BrowserAskLifecycleState
     let perform: (AskChatAction, BrowserAskThread) -> Void
     @Environment(\.ohmAccent) private var ohmAccent
     @AppStorage(AskChatSwipes.storageKey) private var swipes = AskChatSwipes.standard

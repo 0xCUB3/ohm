@@ -94,12 +94,18 @@ final class MobileAskMovingTests: XCTestCase {
         let (store, chat) = makeStore()
         store.move(chat.id, to: .init(id: mini, name: "Mini", symbol: "macmini", isReachable: true))
         await settle { backend.tell != nil }
+        XCTAssertFalse(store.canSettle(chat))
+        XCTAssertFalse(store.settleThread(chat.id))
+        XCTAssertFalse(
+            AskChatSwipes.standard.buttons(for: chat, status: store.effectiveLifecycleState(of: chat)).contains(.settle)
+        )
         store.stopMove(of: chat.id)
         XCTAssertTrue(backend.stopped.isEmpty)
         backend.tell?(.packing)
         store.stopMove(of: chat.id)
         await settle { store.moves[chat.id] == nil }
         XCTAssertEqual(backend.stopped, [session])
+        XCTAssertTrue(store.canSettle(chat))
         XCTAssertEqual(store.threads.map(\.id), [chat.id])
     }
 }

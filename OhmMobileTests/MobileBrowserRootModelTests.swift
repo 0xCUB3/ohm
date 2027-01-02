@@ -165,6 +165,8 @@ final class MobileBrowserRootModelTests: XCTestCase {
         XCTAssertEqual(model.shownChat?.isPinned, true)
         XCTAssertNil(model.pages.notices.shown)
 
+        model.perform(.settle, on: try XCTUnwrap(model.shownChat))
+        XCTAssertNotNil(model.pages.notices.shown?.action)
         let blank = ask.startThread(in: home.id)
         model.open(run: blank.id)
         model.perform(.settle, on: blank)

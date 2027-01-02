@@ -236,11 +236,9 @@ extension MobileBrowserRootModel {
             guard askStore.settleThread(run.id) else { return }
             let isShown = stage == .chat(run.id)
             if isShown { go(.back) }
-            let notice = BrowserNotice.settled(run, in: askStore) { [weak self] in
-                if let notices = self?.pages.notices, let shown = notices.shown { notices.dismiss(shown) }
+            pages.notices.showSettlement(of: run, in: askStore) { [weak self] in
                 if isShown { self?.open(run: run.id) }
             }
-            if let notice { pages.notices.show(notice) }
         case .pin: askStore.togglePin(run.id)
         case .copy:
             OrbitAskMarkdownView.copyString(run.transcript)

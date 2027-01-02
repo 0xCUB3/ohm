@@ -628,6 +628,9 @@ extension AskSessionStore {
     func effectiveLifecycleState(
         of thread: BrowserAskThread, subagents summary: AskSubagentSummary
     ) -> BrowserAskLifecycleState {
+        if let move = transit(of: thread.id) {
+            return .init(id: "moving", title: move.label, symbol: "arrow.right", settleBlocker: move.label)
+        }
         if thread.hostDeviceID != nil, thread.runningTurn?.isReconnecting == true { return .unreachable }
         if thread.pendingApproval != nil || thread.hasPendingPrompt || summary.hasChildPendingApproval
             || thread.leftToPerson != nil

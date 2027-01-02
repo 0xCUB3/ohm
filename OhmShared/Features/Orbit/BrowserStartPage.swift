@@ -402,7 +402,7 @@ private struct BrowserStartChatCard: View {
                         .tint(ohmAccent)
                     }
                 } else {
-                    card.askChatSwipes(for: thread, perform: act)
+                    card.askChatSwipes(for: thread, status: snapshot.status, perform: act)
                 }
             } else {
                 HStack(spacing: 0) {

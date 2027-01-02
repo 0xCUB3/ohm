@@ -1144,7 +1144,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.showNew(in: space)
 
         XCTAssertTrue(store.settleThread(chat.id))
-        let undo = try XCTUnwrap(BrowserNotice.settled(chat, in: store)?.action)
+        let notices = BrowserNotices()
+        notices.showSettlement(of: chat, in: store)
+        let undo = try XCTUnwrap(notices.shown?.action)
         let settled = try XCTUnwrap(store.thread(chat.id))
         XCTAssertTrue(settled.isSettled)
         XCTAssertFalse(settled.isPinned)
@@ -2527,6 +2529,30 @@ final class BrowserAskArchiveTests: XCTestCase {
         // Told once, the Mac's word counts again.
         await store.syncChats(with: mac)
         XCTAssertEqual(store.thread(id)?.isPinned, false)
+    }
+
+    func testUndoRestoresASettledChatAfterItsMacConfirmsWithAnotherTimestamp() async throws {
+        let mac = UUID()
+        let backend = TestBrowserAskBackend(takesAnswers: true)
+        var hosted = hostedChat("Pinned", on: mac, at: 1)
+        hosted.thread.isPinned = true
+        backend.hosted = [mac: [hosted]]
+        let store = pairedStore(backend)
+        await store.syncChats(with: mac)
+        let chat = try XCTUnwrap(store.threads.first)
+        let notices = BrowserNotices()
+        XCTAssertTrue(store.settleThread(chat.id))
+        notices.showSettlement(of: chat, in: store)
+
+        hosted.thread.isPinned = false
+        hosted.thread.settledAt = Date(timeIntervalSince1970: 2)
+        backend.hosted = [mac: [hosted]]
+        await store.syncChats(with: mac)
+        XCTAssertEqual(backend.changes[hosted.thread.id]?.isSettled, true)
+        try XCTUnwrap(notices.shown?.action).perform()
+        XCTAssertNil(notices.shown)
+        XCTAssertEqual(store.threadMetadata(chat.id)?.isSettled, false)
+        XCTAssertEqual(store.threadMetadata(chat.id)?.isPinned, true)
     }
 
     func testARunItsMacDroppedOutOfIsOfflineUntilTheMacSaysHowItWent() async throws {

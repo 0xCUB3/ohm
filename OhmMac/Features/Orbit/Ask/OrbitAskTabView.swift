@@ -601,7 +601,6 @@ private struct OrbitAskTabContent: View, Equatable {
             }
         }
         .onChange(of: activeThreadID) { left, _ in
-            header.showsThreadList = false
             if let left { ask.discardIfBlank(left, leaving: surfaceID) }
         }
         .onChange(of: externalFocusRequest) { _, next in

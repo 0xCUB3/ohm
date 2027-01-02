@@ -61,8 +61,7 @@ struct OrbitEmptyWebView: View {
         else { return }
         switch action {
         case .settle:
-            guard ask.settleThread(chat.id), let notice = BrowserNotice.settled(chat, in: ask) else { return }
-            model.chrome.showNotice(notice)
+            if ask.settleThread(chat.id) { model.chrome.notices.showSettlement(of: chat, in: ask) }
         case .pin: ask.togglePin(chat.id)
         case .copy:
             OrbitAskMarkdownView.copyString(chat.transcript)

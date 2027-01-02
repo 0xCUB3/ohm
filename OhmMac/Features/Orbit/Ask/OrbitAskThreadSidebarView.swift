@@ -75,12 +75,10 @@ struct OrbitAskChatActions {
         let next = ask.triageBuckets(in: spaceID, workingShelfEnabled: OrbitAskThreadSidebar.workingShelfIsOn)
             .next(after: chat.id)?.id
         guard ask.settleThread(chat.id) else { return }
-        state.header.showsThreadList = false
         if isOpen, let next { ask.show(next) }
-        let notice = BrowserNotice.settled(chat, in: ask) { [weak ask] in
+        model?.chrome.notices.showSettlement(of: chat, in: ask) { [weak ask] in
             if isOpen { ask?.show(chat.id) }
         }
-        if let notice { model?.chrome.showNotice(notice) }
     }
 }
 
@@ -309,6 +307,12 @@ struct OrbitAskThreadSidebar: View {
                 SearchField(text: $searchText) {
                     actions.state.header.showsThreadList = false
                     actions.state.requestFocus()
+                }
+                // The popover can cover the window's notice. Offer its same action beside Search.
+                if isPopover, let notice = actions.model?.chrome.notices.shown,
+                    notice.settledChatID != nil, let undo = notice.action
+                {
+                    Button(undo.title, action: undo.perform).buttonStyle(.bordered).buttonBorderShape(.capsule)
                 }
                 if !folders.isEmpty && (!isPopover || folders.count > 1) {
                     HStack(spacing: 0) { OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button) }
