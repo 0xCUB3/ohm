@@ -2,6 +2,10 @@ import Foundation
 import OhmCore
 import OhmDeviceLink
 
+#if os(macOS)
+    import OhmAgentRuntime
+#endif
+
 // MARK: - Types
 
 /// What the person lets one `ohm exec` run and its tasks do. It ends with the run, and is never saved.
@@ -196,8 +200,7 @@ extension AskSessionStore {
             var resultImportTokens: [UUID: UUID] = [:]
             var delegatedResultNotes: [UUID: String] = [:]
             /// Failed `ohm exec` dispatch attempts, kept across socket reconnects until `finishedRun` collects them.
-            var failedRunDispatches: [UUID: [FailedRunDispatch]] = [:]
-            var failedRunDispatchOrder: [UUID] = []
+            var failedRunDispatches: [(runID: UUID, tasks: [AgentDelegatedTaskStatus])] = []
         #endif
     }
 

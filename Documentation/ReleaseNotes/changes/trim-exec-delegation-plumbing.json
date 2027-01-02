@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "trim-exec-delegation-plumbing",
+      "category": "internal",
+      "platforms": ["mac"],
+      "message": "Simplified delegate_task batching, failed-run dispatch storage, and workspace validation plumbing."
+    }
+  ]
+}

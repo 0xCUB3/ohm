@@ -3,8 +3,6 @@ import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 
-// MARK: - Types
-
 /// Exact-commit Git sync state tracked by the coordinator for a remote delegated task.
 struct DelegatedGitRecord: Sendable, Equatable {
     let taskID: UUID
@@ -12,15 +10,6 @@ struct DelegatedGitRecord: Sendable, Equatable {
     let localRepoPath: String
     let remoteWorktreePath: String
     let baseCommit: String
-}
-
-/// One `ohm exec` subagent dispatch that failed before a child chat could start.
-struct FailedRunDispatch: Sendable, Equatable {
-    let title: String?
-    let providerID: String?
-    let modelID: String?
-    let macName: String?
-    let summary: String
 }
 
 /// Cross-provider, multi-Mac subagent delegation and thread orchestration backed by `AskSessionStore`.
@@ -103,38 +92,21 @@ extension AskSessionStore {
         return Task { for end in ends { await end.value } }
     }
 
-    fileprivate func recordFailedRunDispatch(
-        for runID: UUID, request: AgentDelegateTaskRequest, error: any Error
-    ) {
-        let reason = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-        let record = FailedRunDispatch(
-            title: Self.nonEmpty(request.title),
-            providerID: Self.nonEmpty(request.target?.provider),
-            modelID: Self.nonEmpty(request.target?.model),
-            macName: Self.nonEmpty(request.target?.mac),
-            summary: reason)
-        if orchestration.failedRunDispatches[runID] == nil {
-            orchestration.failedRunDispatchOrder.append(runID)
-            while orchestration.failedRunDispatchOrder.count > Self.maxTrackedFailedRuns {
-                let oldest = orchestration.failedRunDispatchOrder.removeFirst()
-                orchestration.failedRunDispatches.removeValue(forKey: oldest)
+    fileprivate func recordFailedRunDispatch(for runID: UUID, request: AgentDelegateTaskRequest, error: any Error) {
+        let entry = AgentDelegatedTaskStatus(
+            taskId: "", childThreadId: "", title: Self.nonEmpty(request.title),
+            provider: Self.nonEmpty(request.target?.provider), model: Self.nonEmpty(request.target?.model),
+            mac: Self.nonEmpty(request.target?.mac), workState: DelegatedTaskProgress.resultAvailable.rawValue,
+            status: "failed", summary: (error as? LocalizedError)?.errorDescription ?? String(describing: error),
+            usage: .zero)
+        if let index = orchestration.failedRunDispatches.firstIndex(where: { $0.runID == runID }) {
+            orchestration.failedRunDispatches[index].tasks.append(entry)
+        } else {
+            orchestration.failedRunDispatches.append((runID, [entry]))
+            if orchestration.failedRunDispatches.count > Self.maxTrackedFailedRuns {
+                orchestration.failedRunDispatches.removeFirst()
             }
         }
-        orchestration.failedRunDispatches[runID, default: []].append(record)
-    }
-
-    private static func status(for failed: FailedRunDispatch) -> AgentDelegatedTaskStatus {
-        var entry = AgentDelegatedTaskStatus(
-            taskId: "", childThreadId: "", title: failed.title, provider: failed.providerID, model: failed.modelID,
-            mac: failed.macName, workState: DelegatedTaskProgress.resultAvailable.rawValue, status: "failed",
-            summary: failed.summary)
-        entry.usage = .zero
-        return entry
-    }
-
-    private func takeFailedRunDispatches(for runID: UUID) -> [AgentDelegatedTaskStatus] {
-        orchestration.failedRunDispatchOrder.removeAll { $0 == runID }
-        return (orchestration.failedRunDispatches.removeValue(forKey: runID) ?? []).map(Self.status(for:))
     }
 
     /// How run `id` stands with every task it gave, once `ohm exec` asks at its end.
@@ -143,7 +115,9 @@ extension AskSessionStore {
         // One that gave nothing away has no chat.
         let chat = threadMetadata(id)
         let started = try tasks(of: id) { $0 == id }.map { try delegatedTaskStatus(taskID: $0.id) }
-        let failed = takeFailedRunDispatches(for: id)
+        let failed =
+            orchestration.failedRunDispatches.firstIndex(where: { $0.runID == id })
+            .map { orchestration.failedRunDispatches.remove(at: $0).tasks } ?? []
         let all = started + failed
         var status = AgentDelegatedTaskStatus(
             taskId: id.uuidString, childThreadId: id.uuidString, provider: chat?.providerID, model: chat?.modelID,
@@ -677,8 +651,7 @@ extension AskSessionStore {
             try delegatedTaskStatus(taskID: $0.id, readBy: nil)
         }
         guard includeFailedRunDispatches else { return started }
-        let failed = (orchestration.failedRunDispatches[parentThreadID] ?? []).map(Self.status(for:))
-        return started + failed
+        return started + (orchestration.failedRunDispatches.first { $0.runID == parentThreadID }?.tasks ?? [])
     }
 
     /// Cancels a task for the agent that gave it, unless a chat below it may by now do more than the agent's own.

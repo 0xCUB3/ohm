@@ -827,7 +827,8 @@ private struct IndexedConcurrentValue<Value: Sendable>: Sendable {
 extension Array where Element: Sendable {
     /// Runs `transform` on every element concurrently and returns the results in input order.
     func concurrentMap<T: Sendable>(
-        maxConcurrency: Int? = nil, _ transform: @escaping @Sendable (Element) async -> T
+        maxConcurrency: Int? = nil, missing: T? = nil,
+        _ transform: @escaping @Sendable (Element) async -> T
     ) async -> [T] {
         guard !isEmpty else { return [] }
         let limit = Swift.max(1, Swift.min(maxConcurrency ?? count, count))
@@ -846,7 +847,7 @@ extension Array where Element: Sendable {
                 results[item.index] = item.value
                 enqueueNext()
             }
-            return results.compactMap { $0 }
+            return missing.map { fallback in results.map { $0 ?? fallback } } ?? results.compactMap { $0 }
         }
     }
 }

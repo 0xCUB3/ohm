@@ -257,7 +257,8 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
         workState: String,
         status: String,
         summary: String? = nil,
-        worktreePath: String? = nil
+        worktreePath: String? = nil,
+        usage: HarnessUsage = [:]
     ) {
         self.taskId = taskId
         self.childThreadId = childThreadId
@@ -269,6 +270,7 @@ public struct AgentDelegatedTaskStatus: Codable, Sendable, Equatable {
         self.status = status
         self.summary = summary
         self.worktreePath = worktreePath
+        self.usage = usage
     }
 }
 
