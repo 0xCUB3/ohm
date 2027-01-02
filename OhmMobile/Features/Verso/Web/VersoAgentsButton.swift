@@ -24,7 +24,7 @@ struct VersoAgentsButton: View {
             VersoStar().fill(isFilled ? AnyShapeStyle(.foreground) : AnyShapeStyle(.clear))
                 .stroke(.foreground, style: StrokeStyle(lineWidth: 1.8, lineJoin: .round))
                 .frame(width: 19, height: 19)
-                .foregroundStyle(state.map { AnyShapeStyle(color(of: $0)) } ?? AnyShapeStyle(.primary))
+                .foregroundStyle(state.flatMap(color(of:)).map(AnyShapeStyle.init) ?? AnyShapeStyle(.primary))
         }
         .disabled(!model.offersAgents)
         .contextMenu {
@@ -36,10 +36,13 @@ struct VersoAgentsButton: View {
         .accessibilityValue(Text(verbatim: state?.title ?? ""))
     }
 
-    /// Amber or red for what waits on the person or failed, and blue for what goes on or is unread.
-    private func color(of state: BrowserAskLifecycleState) -> Color {
-        let tone: OhmStatusTone = state.tone == .warning ? .warning : state.tone == .danger ? .danger : .info
-        return tone.color
+    /// Amber or red only when a run needs input or failed; working, waiting, and unread stay neutral.
+    private func color(of state: BrowserAskLifecycleState) -> Color? {
+        switch state.tone {
+        case .warning: OhmStatusTone.warning.color
+        case .danger: OhmStatusTone.danger.color
+        default: nil
+        }
     }
 }
 

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ios-clean-agent-chrome",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Removed the persistent top agent status pill while browsing on iPhone, kept the bottom Agents button neutral instead of blue unless input or an error needs attention, and cleaned up subagent and waiting rows so titles stay readable."
+    }
+  ]
+}

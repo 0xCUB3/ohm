@@ -1,14 +1,13 @@
 import SwiftUI
 
-/// What a window says of its runs over whatever it shows: a banner for one that waits for a yes or no, or on a page,
-/// where the lip asks that, a capsule for those at work. It also opens the run a notification or a link names.
+/// What a window says of its runs over whatever it shows: a banner for one that waits for a yes or no when not on a
+/// web page (where the approval lip asks that). It also opens the run a notification or a link names.
 struct VersoNotices: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// What was answered here, until its Mac says it took the answer.
     @State private var answered: (approval: BrowserAskApproval, runID: UUID)?
     /// The requests whose banner had its time. The lip and Agents still show them.
@@ -42,36 +41,21 @@ struct VersoNotices: View {
             agents != .chat($0.run.id) && !$0.isAside && !passed.contains($0.id)
         }
     }
-    /// The runs at work or with a question only their chat takes. An iPad and a phone on its side have a bar up there.
-    private var liveRuns: [AskShellThreadSummary] {
-        guard speaks, isOnPage, !model.isWide, verticalSizeClass != .compact, !model.presentation.isComposing,
-            model.pages.notices.shown == nil, let ask = model.askStore
-        else { return [] }
-        return ask.shellStatusSummaries().filter { summary in
-            guard [.needsInput, .working, .waiting].contains(summary.lifecycleState), !summary.hasChildPendingApproval,
-                let run = ask.threadMetadataSnapshot(summary.id)
-            else { return false }
-            return run.pendingApproval == nil && !ask.touchesPrivateSpace(run)
-        }
-    }
 
     // MARK: - Body
 
     var body: some View {
-        let (request, runs) = (request, liveRuns)
+        let request = request
         ZStack {
             if let request, let ask = model.askStore {
                 VersoBanner(model: model, ask: ask, request: request, answered: $answered, passed: $passed)
                     .id(request.id)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            } else if let lead = runs.first {
-                capsule(for: lead, among: runs.count)
-                    .transition(reduceMotion ? .opacity : OhmMotion.inPlaceTransition)
             }
         }
         // The safe area begins below the system's Dynamic Island.
         .padding(.top, 6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(reduceMotion ? nil : OhmMotion.chrome, value: [request?.id, runs.first?.id])
+        .animation(reduceMotion ? nil : OhmMotion.chrome, value: request?.id)
         .onChange(of: model.requestedRun, initial: true) { originSpaceID = model.openRequestedRun(from: originSpaceID) }
         .onChange(of: model.hasPreparedBrowser ? model.stage : nil) { last, _ in model.callOffRun(after: last) }
         .onChange(of: speaks && model.isSceneActive, initial: true) { setAsks($1) }
@@ -83,26 +67,6 @@ struct VersoNotices: View {
     }
 
     private func setAsks(_ asks: Bool) { MobileAgentRuns.current?.setAsks(asks, in: model.browser.windowID) }
-
-    private func capsule(for lead: AskShellThreadSummary, among count: Int) -> some View {
-        Button {
-            if count == 1 { model.open(run: lead.id) } else { model.go(.agents) }
-        } label: {
-            HStack(spacing: 7) {
-                OrbitAskStatusMark(state: lead.lifecycleState)
-                Text(verbatim: OrbitAgentInsight.title(lead.title)).lineLimit(1)
-                OrbitAgentTimer(
-                    turn: model.askStore?.threadMetadataSnapshot(lead.id)?.turns.last,
-                    since: lead.isRunning ? nil : lead.waitingSince)
-                if count > 1 { Text(verbatim: "+\(count - 1)").foregroundStyle(.secondary).monospacedDigit() }
-            }
-            .font(.footnote.weight(.medium))
-            .padding(.horizontal, 12).frame(minHeight: 32)
-            .glassEffect(.regular.interactive(), in: .capsule)
-        }
-        .buttonStyle(.plain)
-        .frame(maxWidth: 260)
-    }
 }
 
 /// One request. It offers Approve only where all there is to read fits, and not before it was there to be read.

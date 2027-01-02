@@ -53,10 +53,13 @@ struct OrbitAskChatRow: View {
         Button {
             open?()
         } label: {
-            // What it asks for leaves its name the room its clock takes.
+            // Drop the host name and clock before truncating the subagent's own title on narrow screens.
             ViewThatFits(in: .horizontal) {
-                line(task: task, chat: chat, opens: open != nil)
-                line(task: task, chat: chat, opens: open != nil, showsClock: task?.state != .needsInput)
+                line(task: task, chat: chat, opens: open != nil, showsHost: true, showsClock: true)
+                line(task: task, chat: chat, opens: open != nil, showsHost: false, showsClock: true)
+                line(
+                    task: task, chat: chat, opens: open != nil, showsHost: false,
+                    showsClock: task?.state != .needsInput)
             }
         }
         .buttonStyle(.plain)
@@ -97,7 +100,8 @@ struct OrbitAskChatRow: View {
     // MARK: - Actions - Subviews
 
     private func line(
-        task: BrowserAskStep.DelegatedSummary?, chat: BrowserAskThread?, opens: Bool, showsClock: Bool = true
+        task: BrowserAskStep.DelegatedSummary?, chat: BrowserAskThread?, opens: Bool,
+        showsHost: Bool = true, showsClock: Bool = true
     ) -> some View {
         let isActive = task.map { $0.state == .running } ?? isStepActive
         return HStack(spacing: 6) {
@@ -122,7 +126,7 @@ struct OrbitAskChatRow: View {
             }
             .layoutPriority(1)
             summary(of: task)
-            trailing(task: task, chat: chat, opens: opens, showsClock: showsClock)
+            trailing(task: task, chat: chat, opens: opens, showsHost: showsHost, showsClock: showsClock)
         }
         .font(OrbitAskStepMetrics.font)
         .lineLimit(1)
@@ -147,11 +151,14 @@ struct OrbitAskChatRow: View {
     }
 
     private func trailing(
-        task: BrowserAskStep.DelegatedSummary?, chat: BrowserAskThread?, opens: Bool, showsClock: Bool
+        task: BrowserAskStep.DelegatedSummary?, chat: BrowserAskThread?, opens: Bool,
+        showsHost: Bool, showsClock: Bool
     ) -> some View {
         let host = chat.flatMap { chat in actions.ask?.hosts.first { $0.id == chat.hostDeviceID && !$0.isLocal } }
+        let parentHostID = chat?.parentThreadID.flatMap { actions.ask?.threadMetadata($0)?.hostDeviceID }
+        let differsFromParent = chat == nil || chat?.hostDeviceID != parentHostID
         return HStack(spacing: 8) {
-            if let mac = host?.name ?? task?.macName {
+            if showsHost, differsFromParent, let mac = host?.name ?? task?.macName {
                 HStack(spacing: 3) {
                     Image(systemName: host?.symbol ?? "desktopcomputer").imageScale(.small)
                     Text(verbatim: mac)
@@ -178,11 +185,6 @@ struct OrbitAskChatRow: View {
                     .accessibilityLabel(Text(verbatim: state.title))
                 }
             }
-            #if os(iOS)
-                if task?.state.hasEnded != false, let time = time(of: task) {
-                    Text(verbatim: time.formatted(date: .omitted, time: .shortened)).monospacedDigit()
-                }
-            #endif
             // Its place is kept, so nothing moves under the pointer.
             Image(systemName: "arrow.up.right")
                 .font(.orbitAsk(10, weight: .semibold, iOS: .caption2))
