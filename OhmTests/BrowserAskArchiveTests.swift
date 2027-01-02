@@ -2281,6 +2281,142 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.thread(childID)?.hostDeviceID, book)
     }
 
+    /// The chat is there the moment the other Mac has it, with what was being written, and syncing doubles nothing.
+    func testAMovedChatTakesItsOldPlaceAtOnceAndSaysWhereItRan() async throws {
+        let (mac, session, space, tab) = (UUID(), UUID(), UUID(), UUID())
+        let backend = TestBrowserAskBackend(takesAnswers: true)
+        backend.hosted = [mac: []]
+        let store = pairedStore(backend)
+        var chat = BrowserAskThread(
+            id: UUID(), title: "Trip", workspacePath: "/here/trip", turns: [makeTurn("One"), makeTurn("Two")],
+            spaceID: space, isPinned: true)
+        for index in chat.turns.indices { chat.turns[index].host = .init(deviceID: nil) }
+        store.isSpaceLocked = { _ in false }
+        store.threads = [chat]
+        store.shown[space] = .chat(chat.id)
+        store.chatsBesideTabs[tab] = chat.id
+        store.setDraft("And three", for: chat.id)
+        let names = [UUID(), UUID()]
+        store.sendChat = { _, tell in
+            tell(.init(.sending, fraction: 0.5))
+            XCTAssertEqual(store.transit(of: chat.id)?.progress?.fraction, 0.5)
+            XCTAssertNotNil(store.sendBlocker(in: chat))
+            return .moved(sessionID: session, leftBehind: [], chat: .init(path: "/there/trip", turnIDs: names))
+        }
+        // The Mac takes its time to list what it has.
+        backend.delayList = true
+        store.move(chat.id, to: .init(id: mac, name: "Mini", symbol: "macmini", isReachable: true))
+        await waitUntil { backend.pendingList != nil }
+        XCTAssertEqual(store.moves[chat.id], .done(session))
+        XCTAssertNil(store.thread(chat.id))
+        var arrived = try XCTUnwrap(store.thread(session))
+        XCTAssertEqual(arrived.turns.map(\.id), names)
+        XCTAssertEqual(arrived.workspacePath, "/there/trip")
+        XCTAssertTrue(arrived.isPinned)
+        XCTAssertEqual(store.draft(for: session), "And three")
+        XCTAssertEqual(store.shown[space], .chat(session))
+        XCTAssertEqual(store.chatsBesideTabs[tab], session)
+
+        var listed = BrowserAskThread(id: session, title: "Trip", hostDeviceID: mac, remoteSessionID: session)
+        listed.remoteVersion = "1"
+        backend.hosted[mac] = [.init(thread: listed)]
+        backend.turnsHandler = { _, _ in
+            zip(chat.turns, names).map { turn, id in turn.copied(as: id) }
+                + [BrowserAskTurn(id: UUID(), prompt: "Three", reply: "C", state: .done, host: .init(deviceID: mac))]
+        }
+        backend.pendingList?.resume()
+        await store.syncChats(with: mac)
+        arrived = try XCTUnwrap(store.thread(session))
+        XCTAssertEqual(arrived.turns.map(\.displayPrompt), ["One", "Two", "Three"])
+        XCTAssertNil(
+            OrbitAskHandoffRow.transition(
+                from: arrived.turns[0], to: arrived.turns[1], fallbackProviderID: nil, ask: store))
+        XCTAssertNotNil(
+            OrbitAskHandoffRow.transition(
+                from: arrived.turns[1], to: arrived.turns[2], fallbackProviderID: nil, ask: store))
+    }
+
+    /// A fork made before the other Mac is heard from again is held to what the chat was held to.
+    func testAForkOfAJustMovedChatIsHeldToItsLimits() async throws {
+        let (mac, session) = (UUID(), UUID())
+        let backend = TestBrowserAskBackend(takesAnswers: true)
+        backend.hosted = [mac: []]
+        let store = pairedStore(backend)
+        var chat = BrowserAskThread(id: UUID(), title: "Trip", workspacePath: "/here", turns: [makeTurn("One")])
+        chat.isFolderAgents = true
+        chat.delegatedTrustCeiling = .look
+        chat.delegatedDepth = 2
+        store.threads = [chat]
+        store.sendChat = { _, _ in
+            .moved(sessionID: session, leftBehind: [], chat: .init(path: "/there", turnIDs: [UUID()]))
+        }
+        backend.delayList = true
+        store.move(chat.id, to: .init(id: mac, name: "Mini", symbol: "macmini", isReachable: true))
+        await waitUntil { backend.pendingList != nil }
+        let arrived = try XCTUnwrap(store.thread(session))
+        let fork = try XCTUnwrap(store.forkThread(session))
+        for held in [arrived, fork] {
+            XCTAssertTrue(held.isFolderAgents)
+            XCTAssertEqual(held.delegatedTrustCeiling, .look)
+            XCTAssertEqual(held.delegatedDepth, 2)
+        }
+        backend.pendingList?.resume()
+    }
+
+    func testAChatNobodyWroteInChangesItsMacAtOnce() throws {
+        let store = makeStore()
+        let chat = BrowserAskThread(id: UUID(), title: "New", workspacePath: "/here")
+        store.threads = [chat]
+        store.setDraft("Plan", for: chat.id)
+        store.sendChat = { _, _ in
+            XCTFail("There is nothing to send.")
+            return .refused("")
+        }
+        let mac = UUID()
+        store.move(chat.id, to: .init(id: mac, name: "Mini", symbol: "macmini", isReachable: true), path: "/there")
+        XCTAssertNil(store.moves[chat.id])
+        XCTAssertEqual(store.thread(chat.id)?.hostDeviceID, mac)
+        XCTAssertEqual(store.thread(chat.id)?.workspacePath, "/there")
+        XCTAssertEqual(store.draft(for: chat.id), "Plan")
+    }
+
+    /// What ran here before the chat moved says so to this device, and what ran on a third one says that.
+    func testTurnsOfAMovedChatKeepTheDeviceTheyRanOn() throws {
+        let (mac, own, third) = (UUID(), UUID(), UUID())
+        let hosts: [BrowserAskTurn.Host?] = [
+            .init(deviceID: own), .init(deviceID: third), .init(deviceID: nil), nil,
+            .init(deviceID: third, isOffloaded: true),
+        ]
+        let messages = try hosts.flatMap { host -> [RemoteChatMessage] in
+            let turn = makeTurn(host: host)
+            var reply = RemoteChatMessage(id: turn.id, role: "assistant", text: "A")
+            reply.record = try XCTUnwrap(OhmMacDeviceLinkHost.record(of: turn))
+            return [RemoteChatMessage(role: "user", text: "Q"), reply]
+        }
+        let detail = RemoteChatSessionDetail(
+            session: .init(id: UUID(), title: "", spaceName: "", preview: ""), messages: messages)
+        XCTAssertEqual(
+            OhmRemoteAskBackend.turns(in: detail, on: mac, readBy: own).map(\.host?.deviceID),
+            [nil, third, mac, mac, mac])
+    }
+
+    /// The agent that goes on with a moved chat hears what was said once, and where its folder is now.
+    func testTheFirstTurnAfterAMoveHearsWhereItsFolderWent() throws {
+        let origin = BrowserAskThread.Origin(macName: "Mini", folder: "/Users/a/trip", bringsFolder: true)
+        let packet = try XCTUnwrap(
+            OhmContextLayer.buildHandoffContext(
+                messages: OhmMacAskBackend.handoffTurns(from: [makeTurn("Plan the trip", reply: "Booked")]),
+                move: OhmMacAskBackend.move(from: origin, to: "/Users/b/trip")))
+        for part in ["“Mini”", "/Users/a/trip", "/Users/b/trip", "Plan the trip", "Booked"] {
+            XCTAssertTrue(packet.text.contains(part), part)
+        }
+        XCTAssertEqual(packet.text.components(separatedBy: "Plan the trip").count, 2)
+        var chat = BrowserAskThread(id: UUID(), title: "Trip")
+        chat.movedFrom = origin
+        XCTAssertEqual(
+            try JSONDecoder().decode(BrowserAskThread.self, from: JSONEncoder().encode(chat)).movedFrom, origin)
+    }
+
     func testRevokingBeforeFirstListDiscardsChatsAndCachedChanges() async throws {
         let mac = UUID()
         let backend = TestBrowserAskBackend(takesAnswers: true)

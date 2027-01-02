@@ -390,6 +390,16 @@ extension AskSessionStore {
         save()
     }
 
+    /// Lets go of the copy of chat `id`, which its Mac no longer has.
+    func forgetCopy(of id: UUID) {
+        guard let thread = thread(id), thread.hostDeviceID != nil else { return }
+        forgetRemoteThread(thread)
+        mutateThreads { $0.removeAll { $0.id == id } }
+        forgetWorks(of: thread.turns)
+        forgetForkTitles(of: [id])
+        save()
+    }
+
     /// The Mac the person narrowed the list to, while there is more than one to choose from.
     var shownMac: BrowserLinkedDevice? {
         let macs = deviceLink.pairedMacs

@@ -1625,6 +1625,7 @@
     "90 Days": {},
     "90 days": {},
     "@ Filters": {},
+    "A file of the chat can’t be read right now.": {},
     "A Mac you connect to can also run Agents for this device.": {},
     "A Mac you connect to can also run Ask for this device.": {},
     "A Space can hold up to %lld pinned tabs. Unpin tabs or select fewer tabs.": {},
@@ -2798,6 +2799,7 @@
     "Bring Tabs": {},
     "Bring Your Stuff": {},
     "Bring your tabs over, then set up your Spaces.": {},
+    "Bring “%@”": {},
     "Browse Extensions": {},
     "Browse all emblems (%lld)": {},
     "Browse symbols": {},
@@ -2844,6 +2846,8 @@
     "Built-in on-device model": {},
     "Butter": {},
     "Button": {},
+    "Cancel Move to %@": {},
+    "Canceling the move…": {},
     "CLI path": {},
     "Cache": {},
     "Cache Cleared": {},
@@ -6180,13 +6184,25 @@
     "No picture on the clipboard.": {},
     "Not Approved": {},
     "Not allowed": {},
+    "Ohm’s list of unfinished moves can’t be read, so the chat could end up there twice.": {},
     "Only pictures can go along to %@.": {},
+    "Packing for %@…": {},
     "Paste Image": {},
     "Photos": {},
     "Runs On": {},
     "Screen Recording is off on %@. Turn it on and reopen Ohm there to see displays and windows.": {},
+    "Sending to %@…": {},
+    "Sending to %@… %@": {},
     "Skipped concealed clipboard item.": {},
     "Stop Dictating": {},
+    "The chat couldn’t be saved there. Check that the Mac has free space.": {},
+    "The chat is still opening there.": {},
+    "The chat is there already, but what was said in it can’t be read right now.": {},
+    "The details of its steps can’t be read right now.": {},
+    "the details of some steps": {},
+    "The move can’t be written down. Check that this Mac has free space.": {},
+    "The move was canceled.": {},
+    "The other Mac stopped answering before it said whether it has the chat. Move it again once it’s back.": {},
     "Touchpad": {},
     "Up to %lld pictures can go along to %@.": {
       "localizations": {
@@ -7522,6 +7538,7 @@
       "comment": "Initial page loading status; the value is the destination host."
     },
     "Opening hidden copy": {},
+    "Opening on %@…": {},
     "Opening page…": {
       "comment": "Initial status while a web page begins navigating."
     },
@@ -12071,6 +12088,7 @@
     "What Agents remember": {},
     "What Ask remembers": {},
     "What a full swipe does, and the first button": {},
+    "What was said in the chat can’t be read right now.": {},
     "What went wrong?": {},
     "What you use next appears here.": {
       "extractionState": "manual"
@@ -12167,6 +12185,7 @@
         }
       }
     },
+    "Work In": {},
     "Work in testing before it reaches Development.": {},
     "Worked for %@": {},
     "Working": {},
@@ -12978,6 +12997,7 @@
       "extractionState": "manual"
     },
     "“%@” Added": {},
+    "“%@” can’t be read right now.": {},
     "“%@” Changed": {},
     "“%@” Couldn’t Be Brought Back": {},
     "“%@” Deleted": {},

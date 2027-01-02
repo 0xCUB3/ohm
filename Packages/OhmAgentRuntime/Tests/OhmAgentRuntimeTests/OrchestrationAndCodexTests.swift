@@ -182,29 +182,29 @@ struct OrchestrationAndCodexTests {
         try FileManager.default.createDirectory(at: origin, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let source = Git(origin.path)
-        try source("init", "--quiet")
+        try await source("init", "--quiet")
         await #expect(throws: AgentDelegationError.self) {
             try await AgentWorktreeManager.createWorktree(repoPath: origin.path, taskID: UUID(), root: worktrees)
         }
-        try source("commit", "--quiet", "--allow-empty", "-m", "first")
-        try Git(root.path)("clone", "--quiet", origin.path, repo.path)
+        try await source("commit", "--quiet", "--allow-empty", "-m", "first")
+        try await Git(root.path)("clone", "--quiet", origin.path, repo.path)
         await #expect(throws: AgentDelegationError.self) {
             try await AgentWorktreeManager.createWorktree(
                 repoPath: origin.path, taskID: UUID(), from: .origin, root: worktrees)
         }
 
-        try Git(repo.path)("commit", "--quiet", "--allow-empty", "-m", "only here")
-        try source("commit", "--quiet", "--allow-empty", "-m", "newer there")
+        try await Git(repo.path)("commit", "--quiet", "--allow-empty", "-m", "only here")
+        try await source("commit", "--quiet", "--allow-empty", "-m", "newer there")
         let theirs = try await AgentWorktreeManager.createWorktree(
             repoPath: repo.path, taskID: UUID(), from: .origin, root: worktrees)
-        #expect(try Git(theirs.path)("log", "-1", "--format=%s") == "newer there")
+        #expect(try await Git(theirs.path)("log", "-1", "--format=%s") == "newer there")
 
         // A worktree of a detached worktree starts from the commit that one is at.
-        try Git(theirs.path)("checkout", "--quiet", "--detach")
-        try Git(theirs.path)("commit", "--quiet", "--allow-empty", "-m", "detached")
+        try await Git(theirs.path)("checkout", "--quiet", "--detach")
+        try await Git(theirs.path)("commit", "--quiet", "--allow-empty", "-m", "detached")
         let nested = try await AgentWorktreeManager.createWorktree(
             repoPath: theirs.path, taskID: UUID(), root: worktrees)
-        #expect(try Git(nested.path)("log", "-1", "--format=%s") == "detached")
+        #expect(try await Git(nested.path)("log", "-1", "--format=%s") == "detached")
     }
 
     @Test("delegate_task batches shared context, caps batch size, and blocks worktree in Look mode")

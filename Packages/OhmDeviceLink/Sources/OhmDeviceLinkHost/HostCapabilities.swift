@@ -214,8 +214,12 @@ public protocol AgentRelayHosting: Sendable {
     func changeFolder(_ path: String, _ settings: ChatFolderSettings) async -> Bool
     func browseFolders(_ request: FolderBrowseRequest) async -> FolderListing?
     func moveChat(_ request: ChatMoveRequest, for peer: PeerContext) async -> ChatMoveAnswer?
+    /// Ends the move of chat `id`. False once the other Mac takes the chat.
+    func stopMove(of id: UUID) async -> Bool
+    func weighChat(_ offer: ChatMoveOffer) async -> ChatMoveTerms?
     func takePiece(_ piece: ChatMovePiece) async -> Bool
-    func takeChat(_ arrival: ChatMoveArrival) async -> ChatMoveAnswer?
+    func takeChat(_ arrival: ChatMoveArrival, from peer: PeerContext) async -> ChatMoveAnswer?
+    func dropMove(_ moveID: UUID) async -> Bool
 
     // MARK: - Actions - Devices
 
@@ -263,8 +267,11 @@ extension AgentRelayHosting {
     public func changeFolder(_: String, _: ChatFolderSettings) async -> Bool { false }
     public func browseFolders(_: FolderBrowseRequest) async -> FolderListing? { nil }
     public func moveChat(_: ChatMoveRequest, for _: PeerContext) async -> ChatMoveAnswer? { nil }
+    public func stopMove(of _: UUID) async -> Bool { false }
+    public func weighChat(_: ChatMoveOffer) async -> ChatMoveTerms? { nil }
     public func takePiece(_: ChatMovePiece) async -> Bool { false }
-    public func takeChat(_: ChatMoveArrival) async -> ChatMoveAnswer? { nil }
+    public func takeChat(_: ChatMoveArrival, from _: PeerContext) async -> ChatMoveAnswer? { nil }
+    public func dropMove(_: UUID) async -> Bool { false }
     public func hearRoutes(_: [LinkRoute], from _: PeerContext) async {}
     public func provideRoutes() async -> [LinkRoute] { [] }
     public func hearPresence(_: DevicePresenceReport, from _: PeerContext) async {}
@@ -322,7 +329,8 @@ public final class AgentRelayCapability: LinkCapability {
         switch method {
         case "list", "sessions", "session", "work", "file", "settings", "requestAccess", "view", "routes": .tabsOnly
         case "send", "stop", "revokeLease", "restoreLease", "change", "changeFolder", "browseFolders", "moveChat",
-            "movePiece", "takeChat", "updateSettings", "title",
+            "movePiece", "takeChat", ChatMoveWire.offerMethod, ChatMoveWire.bytesMethod, ChatMoveWire.dropMethod,
+            ChatMoveWire.stopMethod, "updateSettings", "title",
             DelegatedGitWire.prepareMethod, DelegatedGitWire.uploadChunkMethod,
             DelegatedGitWire.fetchResultMethod, DelegatedGitWire.fetchResultChunkMethod:
             .approve
@@ -363,7 +371,13 @@ public final class AgentRelayCapability: LinkCapability {
         case "browseFolders": return try await Self.optional(call, host.browseFolders)
         case "moveChat": return try await Self.optional(call) { await host.moveChat($0, for: peer) }
         case "movePiece": return try await Self.ack(call, host.takePiece)
-        case "takeChat": return try await Self.optional(call, host.takeChat)
+        case ChatMoveWire.bytesMethod:
+            let isTaken = await host.takePiece(try ChatMoveWire.piece(from: call.payload))
+            return DeviceLinkCodec.ack(call, isTaken, unavailable: Self.unavailable)
+        case "takeChat": return try await Self.optional(call) { await host.takeChat($0, from: peer) }
+        case ChatMoveWire.offerMethod: return try await Self.optional(call, host.weighChat)
+        case ChatMoveWire.dropMethod: return try await Self.ack(call, host.dropMove)
+        case ChatMoveWire.stopMethod: return try await Self.bool(call) { await host.stopMove(of: $0.sessionID) }
         case "routes":
             let safe = Self.safeRoutes(try DeviceLinkCodec.decode([LinkRoute].self, from: call))
             if !safe.isEmpty { await host.hearRoutes(safe, from: peer) }

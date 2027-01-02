@@ -125,6 +125,8 @@ extension MobileBrowserRootModel {
                 failure == nil
                     ? String(localized: "\(mac.name) is offline. Your draft is saved.")
                     : String(localized: "\(mac.name) is offline."))
+        } else if let transit = shownChatID.flatMap(askStore.transit) {
+            problems.append(transit.label)
         } else if let chat = askChat, askStore.isWithoutItsDevice(chat), let blocker = askStore.sendBlocker(in: chat) {
             problems.append(blocker)
         }

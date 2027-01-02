@@ -534,7 +534,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
 
     func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn] {
         let detail = try await fetchSessionDetail(sessionID, on: hostDeviceID)
-        return await Self.decodeTurns(from: detail, on: hostDeviceID)
+        return await Self.decodeTurns(from: detail, on: hostDeviceID, readBy: bridge.identity().deviceID)
     }
 
     /// Fetches a remote session using negotiated incremental deltas when the host digests messages as this
@@ -662,8 +662,22 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
     }
 
-    func moveChat(_ request: ChatMoveRequest, on hostDeviceID: UUID) async throws -> ChatMoveAnswer {
-        try await bridge.call(hostDeviceID) { try await $0.moveChat(request) }
+    /// A Mac that moves the chat already answers for that move, so asking again after a lost connection is safe.
+    func moveChat(
+        _ request: ChatMoveRequest, on hostDeviceID: UUID, onProgress: @escaping @MainActor (ChatMoveProgress) -> Void
+    ) async throws -> ChatMoveAnswer {
+        try await bridge.call(hostDeviceID, retryOnTransportError: true) { client in
+            let steps = await client.subscribeMove(of: request.sessionID)
+            let listener = Task {
+                for await progress in steps { await onProgress(progress) }
+            }
+            defer { listener.cancel() }
+            return try await client.moveChat(request)
+        }
+    }
+
+    func stopMove(of sessionID: UUID, on hostDeviceID: UUID) async -> Bool {
+        (try? await bridge.call(hostDeviceID) { try await $0.stopMove(of: sessionID) }) ?? false
     }
 
     func change(_ sessionID: UUID, _ change: ChatChange, on hostDeviceID: UUID) async -> Bool {
@@ -751,11 +765,16 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         return BrowserAskHostedChat(thread: thread, isWithheld: summary.isWithheld ?? false)
     }
 
-    @concurrent static func decodeTurns(from detail: RemoteChatSessionDetail, on mac: UUID) async -> [BrowserAskTurn] {
-        Self.turns(in: detail, on: mac)
+    @concurrent static func decodeTurns(
+        from detail: RemoteChatSessionDetail, on mac: UUID, readBy own: UUID? = nil
+    ) async -> [BrowserAskTurn] {
+        Self.turns(in: detail, on: mac, readBy: own)
     }
 
-    nonisolated static func turns(in detail: RemoteChatSessionDetail, on mac: UUID) -> [BrowserAskTurn] {
+    /// The turns `mac` tells of, as device `own` sees them.
+    nonisolated static func turns(
+        in detail: RemoteChatSessionDetail, on mac: UUID, readBy own: UUID? = nil
+    ) -> [BrowserAskTurn] {
         zip(detail.messages, detail.messages.dropFirst()).compactMap { prompt, reply in
             guard prompt.role == "user", reply.role == "assistant" else { return nil }
             let kept = reply.record.flatMap { try? DeviceLinkCodec.decode(BrowserAskTurn.self, from: $0) }
@@ -770,7 +789,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                     actionReceipts: (reply.actionReceipts ?? []).map(actionReceipt))
             turn.prompt = prompt.text
             turn.reply = reply.text
-            turn.host = .init(deviceID: mac)
+            // A turn from before the chat moved to the Mac ran elsewhere, maybe here.
+            let ran = kept?.host.flatMap { $0.isOffloaded == true ? nil : $0.deviceID } ?? mac
+            turn.host = .init(deviceID: ran == own ? nil : ran)
             turn.remoteMessageID = reply.id
             turn.memoryReceipts = (reply.memoryReceipts ?? []).map(receipt)
             return turn

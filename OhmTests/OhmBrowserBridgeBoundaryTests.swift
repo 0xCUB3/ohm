@@ -316,16 +316,19 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let chat = BrowserAskThread(id: UUID(), title: "Trip", workspacePath: folder.path, turns: [turn])
         ask.threads = [chat]
         defer { ask.threads.map(\.id).forEach(ask.deleteThread) }
+        let (source, own) = (UUID(), UUID())
         var isReachable = false
         var taking: OhmChatMover?
         let mover = OhmChatMover(
             application: app,
             link: .init(
-                sendPiece: { piece, _ in XCTAssertTrue(OhmChatMover.take(piece)) },
+                offerChat: { offer, _ in await taking?.weigh(offer) },
+                sendPiece: { piece, _, _ in XCTAssertTrue(OhmChatMover.take(piece)) },
                 takeChat: { arrival, _ in
-                    guard isReachable, let taking else { throw CancellationError() }
-                    return await taking.take(arrival)
-                }), ask: { ask })
+                    guard isReachable, let taking else { throw URLError(.timedOut) }
+                    return await taking.take(arrival, from: .init(id: source, name: "Mini"))
+                },
+                dropMove: { id, _ in taking?.drop(id) }, deviceID: { own }), retryDelays: [], ask: { ask })
         taking = mover
 
         let request = ChatMoveRequest(sessionID: chat.id, destination: UUID(), bringsFolder: true)
@@ -334,8 +337,17 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
 
         isReachable = true
         let answer = await mover.send(request)
-        guard case .moved(let id, _) = answer else { return XCTFail("\(answer)") }
+        guard case .moved(let id, _, let told) = answer else { return XCTFail("\(answer)") }
         let moved = try XCTUnwrap(ask.thread(id))
+        XCTAssertEqual(told, .init(path: landed, turnIDs: moved.turns.map(\.id)))
+        XCTAssertEqual(moved.turns.first?.host, .init(deviceID: source))
+        XCTAssertEqual(moved.movedFrom?.macName, "Mini")
+        XCTAssertEqual(moved.movedFrom?.folder, folder.path)
+        XCTAssertNotNil(moved.movedFrom?.moveID)
+        // Asked again, as after a lost connection, it says the same and moves nothing twice.
+        let again = await mover.send(request)
+        XCTAssertEqual(again, answer)
+        XCTAssertEqual(ask.threads.count, 2)
         XCTAssertEqual(moved.turns.map(\.reply), ["Done"])
         XCTAssertNotEqual(moved.turns.first?.id, turn.id)
         XCTAssertEqual(moved.workspacePath, landed)
@@ -346,6 +358,545 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertNotEqual(path, picture.path)
         XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "plan")
         XCTAssertFalse(OhmChatMover.take(ChatMovePiece(moveID: UUID(), name: "../up", offset: 0, data: Data())))
+    }
+
+    /// Another Mac's side of a move, with a list of chats of its own.
+    private func otherMac(in folder: URL) -> AskSessionStore {
+        AskSessionStore(
+            local: nil, remote: TestBrowserAskBackend(),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: .init(url: folder.appending(path: "threads.json")))
+    }
+
+    private func runGit(_ arguments: [String], in folder: URL) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/git")
+        process.arguments = ["-C", folder.path, "-c", "user.name=A", "-c", "user.email=a@example.com"] + arguments
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, arguments.joined(separator: " "))
+    }
+
+    /// A Mac that lacks the history gets that alone, and one with an older Ohm gets everything again, as it expects.
+    func testAskingForMoreHistoryNeverSendsTheChatAgain() async throws {
+        let app = try BrowserMacApplication()
+        let ask = app.ohm.activate().ask
+        let place = "ohm-moved-\(UUID().uuidString.prefix(8))"
+        let folder = FileManager.default.temporaryDirectory.appending(path: place)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (landed, restoreWorkspaces) = try Self.isolateWorkspaces(landing: place)
+        defer { restoreWorkspaces() }
+        try runGit(["init", "-q", "-b", "main"], in: folder)
+        try Data("plan".utf8).write(to: folder.appending(path: "plan.txt"))
+        try runGit(["add", "-A"], in: folder)
+        try runGit(["commit", "-qm", "one"], in: folder)
+        // Without a remote, as with one this Mac's home folder would be searched for other checkouts.
+        var turn = BrowserAskTurn(
+            id: UUID(), prompt: "Plan", reply: String(repeating: "Done. ", count: 9_000), state: .done)
+        turn.attachments = [BrowserAskAttachment(fileURL: folder.appending(path: "plan.txt"))]
+        let attached = "\(turn.attachments[0].id.uuidString) plan.txt"
+
+        for isOlder in [false, true] {
+            try? FileManager.default.removeItem(atPath: landed)
+            let chat = BrowserAskThread(id: UUID(), title: "Trip", workspacePath: folder.path, turns: [turn])
+            ask.threads = [chat]
+            defer { ask.threads.map(\.id).forEach(ask.deleteThread) }
+            let store = folder.deletingLastPathComponent().appending(path: place + "-store")
+            let there = otherMac(in: store)
+            defer {
+                there.saveNow()
+                try? FileManager.default.removeItem(at: store)
+            }
+            var pieces: [ChatMovePiece] = []
+            var arrivals: [ChatMoveArrival] = []
+            var taking: OhmChatMover?
+            let link = OhmChatMover.Link(
+                offerChat: { _, _ in isOlder ? nil : ChatMoveTerms() },
+                sendPiece: { piece, asBytes, _ in
+                    XCTAssertEqual(asBytes, !isOlder)
+                    pieces.append(piece)
+                    XCTAssertTrue(OhmChatMover.take(piece))
+                },
+                takeChat: { arrival, _ in
+                    arrivals.append(arrival)
+                    var arrival = arrival
+                    // As if the first bundle left out what this Mac turned out not to have.
+                    if arrivals.count == 1 { arrival.folder?.checkout?.isPartial = true }
+                    return await taking?.take(arrival, from: nil) ?? .refused("Gone")
+                },
+                dropMove: { _, _ in }, deviceID: { UUID() })
+            taking = OhmChatMover(application: app, link: link, ask: { there })
+            let mover = OhmChatMover(application: app, link: link, ask: { ask })
+            let answer = await mover.send(
+                .init(sessionID: chat.id, destination: UUID(), bringsFolder: true))
+            guard case .moved(let id, _, _) = answer else { return XCTFail("\(answer)") }
+            XCTAssertEqual(there.thread(id)?.workspacePath, landed)
+            XCTAssertEqual(there.thread(id)?.turns.first?.reply, turn.reply)
+            let path = try XCTUnwrap(there.thread(id)?.turns.first?.attachments.first?.path)
+            XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "plan")
+            there.deleteThread(id)
+
+            XCTAssertEqual(arrivals.map(\.folder?.checkout?.isPartial), [false, false])
+            let names = pieces.map(\.name).sorted()
+            if isOlder {
+                XCTAssertEqual(
+                    names, [attached, attached, "chat.json", "chat.json", "folder.bundle", "folder.bundle"].sorted())
+                XCTAssertTrue(pieces.allSatisfy { $0.isCompressed == nil } && arrivals.allSatisfy { $0.files == nil })
+            } else {
+                XCTAssertEqual(names, [attached, "chat.json", "folder.bundle", "folder.bundle"].sorted())
+                let words = try XCTUnwrap(pieces.first { $0.name == "chat.json" })
+                XCTAssertEqual(words.isCompressed, true)
+                XCTAssertLessThan(words.data.count, 10_000)
+            }
+            XCTAssertEqual(Set(pieces.map(\.moveID)).count, 1)
+        }
+    }
+
+    /// Two Macs with a chat on the first, whose folder has no Git and whose turn has a file and a step to keep.
+    private struct MovingFixture {
+        let app: BrowserMacApplication
+        let root: URL
+        let landed: String
+        let chat: BrowserAskThread
+        let work = AgentStepWork(output: "All passed")
+        var attempts: OhmLocalArchive<[OhmChatMover.Attempt]> { .init(url: root.appending(path: "moves.json")) }
+        var store: URL { root.appending(path: "there") }
+        var source: URL { root.appending(path: "here") }
+        let restore: () -> Void
+    }
+
+    private func movingFixture() async throws -> (MovingFixture, AskSessionStore) {
+        let app = try BrowserMacApplication()
+        let root = FileManager.default.temporaryDirectory.appending(path: "ohm-moving-\(UUID().uuidString)")
+        let place = "trip-\(UUID().uuidString.prefix(8))"
+        let folder = root.appending(path: place)
+        for path in [folder, root.appending(path: "there"), root.appending(path: "here")] {
+            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        }
+        try Data("plan".utf8).write(to: folder.appending(path: "plan.txt"))
+        let (landed, restore) = try Self.isolateWorkspaces(landing: place)
+        // Longer than what a list of chats says of it.
+        var turn = BrowserAskTurn(
+            id: UUID(), prompt: "Plan", reply: String(repeating: "Done. ", count: 200), state: .done)
+        turn.attachments = [BrowserAskAttachment(fileURL: folder.appending(path: "plan.txt"))]
+        var step = BrowserAskStep(id: "1", toolName: "shell")
+        step.workID = UUID()
+        turn.steps = [step]
+        let chat = BrowserAskThread(id: UUID(), title: "Trip", workspacePath: folder.path, turns: [turn])
+        let fixture = MovingFixture(app: app, root: root, landed: landed, chat: chat, restore: restore)
+        let ask = otherMac(in: fixture.source)
+        ask.threads = [chat]
+        ask.markDirty(chat.id)
+        try await ask.keep([XCTUnwrap(step.workID): fixture.work])
+        ask.saveNow()
+        return (fixture, ask)
+    }
+
+    /// The other Mac lets go of a chat that is said to be here, so one that isn't on the disk never is.
+    func testAChatThatCannotBeSavedStaysOnItsMac() async throws {
+        let (fixture, ask) = try await movingFixture()
+        defer {
+            ask.threads.map(\.id).forEach(ask.deleteThread)
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        // A file where a folder should be, as good as a full disk: of the chats, of their files, or of their steps.
+        for blocked in ["threads", "Pictures", "Work"] {
+            let block = fixture.store.appending(path: blocked)
+            try? FileManager.default.removeItem(at: block)
+            try Data().write(to: block)
+            let there = otherMac(in: fixture.store)
+            var taking: OhmChatMover?
+            let link = OhmChatMover.Link(
+                offerChat: { offer, _ in await taking?.weigh(offer) },
+                sendPiece: { piece, _, _ in XCTAssertTrue(OhmChatMover.take(piece)) },
+                takeChat: { arrival, _ in await taking?.take(arrival, from: nil) ?? .refused("Gone") },
+                dropMove: { id, _ in taking?.drop(id) }, deviceID: { UUID() })
+            taking = OhmChatMover(application: fixture.app, link: link, attempts: fixture.attempts, ask: { there })
+            let mover = OhmChatMover(application: fixture.app, link: link, attempts: fixture.attempts, ask: { ask })
+            let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: true)
+            let refusal = await mover.send(request)
+            guard case .refused = refusal else { return XCTFail("\(blocked): \(refusal)") }
+            XCTAssertEqual(ask.threads.map(\.id), [fixture.chat.id], blocked)
+            XCTAssertTrue(there.threads.isEmpty, blocked)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.landed), blocked)
+
+            try FileManager.default.removeItem(at: block)
+            let answer = await mover.send(request)
+            guard case .moved(let id, _, _) = answer else { return XCTFail("\(blocked): \(answer)") }
+            let arrived = try XCTUnwrap(there.thread(id))
+            XCTAssertTrue(there.isSaved(id))
+            XCTAssertEqual(there.threads.count, 1)
+            let path = try XCTUnwrap(arrived.turns.first?.attachments.first?.path)
+            XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "plan")
+            let step = try XCTUnwrap(arrived.turns.first?.steps.first)
+            let work = await there.work(of: step, in: id)
+            XCTAssertEqual(work, fixture.work)
+            there.deleteThread(id)
+            there.saveNow()
+            try FileManager.default.removeItem(atPath: fixture.landed)
+        }
+    }
+
+    /// Both Macs of `fixture` over a link that works, and what went over it.
+    @MainActor
+    private final class MovingLink {
+        private(set) var (pieces, asked, dropped) = (0, 0, 0)
+        private var taking: OhmChatMover?
+
+        func mover(_ fixture: MovingFixture, from here: AskSessionStore, to there: AskSessionStore) -> OhmChatMover {
+            let link = OhmChatMover.Link(
+                offerChat: { offer, _ in await self.taking?.weigh(offer) },
+                sendPiece: { piece, _, _ in
+                    self.pieces += 1
+                    XCTAssertTrue(OhmChatMover.take(piece))
+                },
+                takeChat: { arrival, _ in
+                    self.asked += 1
+                    return await self.taking?.take(arrival, from: nil) ?? .refused("Gone")
+                },
+                dropMove: { id, _ in
+                    self.dropped += 1
+                    self.taking?.drop(id)
+                }, deviceID: { UUID() })
+            taking = OhmChatMover(application: fixture.app, link: link, attempts: fixture.attempts, ask: { there })
+            return OhmChatMover(application: fixture.app, link: link, attempts: fixture.attempts, ask: { here })
+        }
+    }
+
+    /// A chat of which only the summary can be read stays, since the other Mac would get no more than that.
+    func testAChatWhoseHistoryCannotBeReadStays() async throws {
+        let (fixture, _) = try await movingFixture()
+        defer {
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let file = fixture.source.appending(path: "threads/\(fixture.chat.id.uuidString).json")
+        let saved = try Data(contentsOf: file)
+        try Data("{".utf8).write(to: file)
+        let (here, there, link) = (otherMac(in: fixture.source), otherMac(in: fixture.store), MovingLink())
+        let mover = link.mover(fixture, from: here, to: there)
+        let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: true)
+        guard case .refused = await mover.send(request) else { return XCTFail("Only its summary is there") }
+        XCTAssertEqual(link.pieces, 0)
+        XCTAssertEqual(here.threads.map(\.id), [fixture.chat.id])
+
+        // It is read again each time, as what kept it from being read may be over.
+        try saved.write(to: file)
+        guard case .moved(let id, _, _) = await mover.send(request) else { return XCTFail("It can be read") }
+        XCTAssertEqual(there.thread(id)?.turns.map(\.reply), fixture.chat.turns.map(\.reply))
+    }
+
+    /// Without a note of the move, a lost answer would end in a second chat, so the other Mac isn't asked to take it.
+    func testAMoveThatCannotBeWrittenDownIsNeverMade() async throws {
+        let (fixture, here) = try await movingFixture()
+        let journal = fixture.attempts.url
+        defer {
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let (there, link) = (otherMac(in: fixture.store), MovingLink())
+        let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: true)
+        // A folder in the file's place can neither be written over nor read.
+        try FileManager.default.createDirectory(
+            at: journal.appending(path: "in the way"), withIntermediateDirectories: true)
+        guard case .refused = await link.mover(fixture, from: here, to: there).send(request) else {
+            return XCTFail("It can't be read")
+        }
+        try FileManager.default.removeItem(at: journal)
+        // Nor does one that is cut short count as empty, or get written over.
+        let damaged = Data(#"[{"moveID":"#.utf8)
+        try damaged.write(to: journal)
+        guard case .refused = await link.mover(fixture, from: here, to: there).send(request) else {
+            return XCTFail("It says nothing")
+        }
+        XCTAssertEqual(try Data(contentsOf: journal), damaged)
+        XCTAssertEqual(link.pieces + link.asked, 0)
+        try FileManager.default.removeItem(at: journal)
+        // Read as empty, and in the way only once there is something to write.
+        let mover = link.mover(fixture, from: here, to: there)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: fixture.root.path)
+        let refusal = await mover.send(request)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.root.path)
+        guard case .refused = refusal else { return XCTFail("It can't be written") }
+        XCTAssertGreaterThan(link.pieces, 0)
+        XCTAssertEqual(link.asked, 0)
+        try await waitUntil("the other Mac to hear") { link.dropped == 1 }
+        XCTAssertTrue(there.threads.isEmpty)
+        XCTAssertEqual(here.threads.map(\.id), [fixture.chat.id])
+        guard case .moved = await mover.send(request) else { return XCTFail("It can be written") }
+        XCTAssertEqual(there.threads.count, 1)
+    }
+
+    /// What is there and can't be read keeps the chat here, where it would be deleted. What is gone is told of.
+    func testAChatLeavesNothingBehindUnsaid() async throws {
+        let (fixture, here) = try await movingFixture()
+        defer {
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let picture = fixture.root.appending(path: "picture.png")
+        try Data("PNG".utf8).write(to: picture)
+        here.threads[0].turns[0].attachments = [BrowserAskAttachment(fileURL: picture)]
+        // A second step with details, one without, and one that another Mac ran for the chat and has the details of.
+        var (second, plain, lent) = (
+            BrowserAskStep(id: "2", toolName: "shell"), BrowserAskStep(id: "3", toolName: "read"),
+            BrowserAskStep(id: "4", toolName: "shell")
+        )
+        (second.workID, plain.workID, lent.workID) = (UUID(), nil, UUID())
+        here.threads[0].turns[0].steps += [second, plain]
+        var offloaded = BrowserAskTurn(id: UUID(), prompt: "Check", reply: "Fine", state: .done)
+        offloaded.host = .init(deviceID: UUID(), isOffloaded: true)
+        offloaded.steps = [lent]
+        here.threads[0].turns.append(offloaded)
+        here.markDirty(fixture.chat.id)
+        try await here.keep([XCTUnwrap(second.workID): fixture.work])
+        here.saveNow()
+        let first = try XCTUnwrap(fixture.chat.turns.first?.steps.first?.workID)
+        let details = fixture.source.appending(path: "Work/\(first.uuidString).json")
+        let (there, link) = (otherMac(in: fixture.store), MovingLink())
+        let mover = link.mover(fixture, from: here, to: there)
+        let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: false)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: picture.path)
+        guard case .refused(let reason) = await mover.send(request) else { return XCTFail("It can't be read") }
+        XCTAssertTrue(reason.contains("picture.png"), reason)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: picture.path)
+
+        let saved = try Data(contentsOf: details)
+        try Data("{".utf8).write(to: details)
+        guard case .refused = await mover.send(request) else { return XCTFail("The details can't be read") }
+        XCTAssertEqual(link.pieces, 0)
+        XCTAssertEqual(here.threads.map(\.id), [fixture.chat.id])
+        XCTAssertTrue(there.threads.isEmpty)
+        try saved.write(to: details)
+
+        // Pasted pictures go after a while, and what another Mac ran is told there. Both are told of.
+        try FileManager.default.removeItem(at: picture)
+        guard case .moved(let id, let leftBehind, _) = await mover.send(request) else { return XCTFail("It can go") }
+        XCTAssertEqual(leftBehind.count, 2)
+        XCTAssertEqual(leftBehind.first, "picture.png")
+        let arrived = try XCTUnwrap(there.thread(id))
+        XCTAssertEqual(arrived.turns.map(\.reply), fixture.chat.turns.map(\.reply) + ["Fine"])
+        XCTAssertEqual(
+            arrived.turns.flatMap(\.steps).map { $0.workID == nil }, [false, false, true, true])
+    }
+
+    /// Details a step names are here unless another Mac ran it, so without them the chat stays, whichever are missing
+    /// and wherever the chat began.
+    func testAChatWithMissingStepDetailsStays() async throws {
+        let (fixture, here) = try await movingFixture()
+        defer {
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let (there, link) = (otherMac(in: fixture.store), MovingLink())
+        let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: false)
+        func assertStays(_ request: ChatMoveRequest, from: AskSessionStore, to: AskSessionStore, _ why: String) async {
+            let sent = link.pieces
+            let chats = (from.threads.map(\.id), to.threads.map(\.id))
+            let answer = await link.mover(fixture, from: from, to: to).send(request)
+            guard case .refused = answer else { return XCTFail("\(why): \(answer)") }
+            XCTAssertEqual(link.pieces, sent, why)
+            XCTAssertEqual(from.threads.map(\.id), chats.0, why)
+            XCTAssertEqual(to.threads.map(\.id), chats.1, why)
+        }
+        let first = try XCTUnwrap(fixture.chat.turns.first?.steps.first?.workID)
+        let record = fixture.source.appending(path: "Work/\(first.uuidString).json")
+        let saved = try Data(contentsOf: record)
+        try FileManager.default.removeItem(at: record)
+        await assertStays(request, from: here, to: there, "Its only details are missing")
+
+        var step = BrowserAskStep(id: "2", toolName: "shell")
+        step.workID = UUID()
+        var later = BrowserAskTurn(id: UUID(), prompt: "Check", reply: "Fine", state: .done)
+        later.steps = [step]
+        here.threads[0].turns.append(later)
+        here.markDirty(fixture.chat.id)
+        try await here.keep([XCTUnwrap(step.workID): fixture.work])
+        await assertStays(request, from: here, to: there, "Its first details are missing and later ones are there")
+
+        try saved.write(to: record)
+        let answer = await link.mover(fixture, from: here, to: there).send(request)
+        guard case .moved(let id, let leftBehind, _) = answer else { return XCTFail("\(answer)") }
+        XCTAssertEqual(leftBehind, [])
+        // The details that came along are the other Mac's own now.
+        try FileManager.default.removeItem(at: fixture.store.appending(path: "Work/\(first.uuidString).json"))
+        let third = fixture.root.appending(path: "third")
+        try FileManager.default.createDirectory(at: third, withIntermediateDirectories: true)
+        await assertStays(
+            ChatMoveRequest(sessionID: id, destination: UUID(), bringsFolder: false), from: there,
+            to: otherMac(in: third), "Details that came with the chat are missing")
+    }
+
+    /// A turn another Mac ran for the chat has its details there, which costs the chat none of its own.
+    func testAChatWithATurnRunElsewhereMovesWithItsOwnDetails() async throws {
+        let (fixture, here) = try await movingFixture()
+        defer {
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        var step = BrowserAskStep(id: "2", toolName: "shell")
+        step.workID = UUID()
+        var offloaded = BrowserAskTurn(id: UUID(), prompt: "Check", reply: "Fine", state: .done)
+        offloaded.host = .init(deviceID: UUID(), isOffloaded: true)
+        offloaded.steps = [step]
+        here.threads[0].turns.append(offloaded)
+        here.markDirty(fixture.chat.id)
+        let (there, link) = (otherMac(in: fixture.store), MovingLink())
+        let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: false)
+        let answer = await link.mover(fixture, from: here, to: there).send(request)
+        guard case .moved(let id, let leftBehind, _) = answer else { return XCTFail("\(answer)") }
+        XCTAssertEqual(leftBehind.count, 1)
+        let steps = try XCTUnwrap(there.thread(id)).turns.flatMap(\.steps)
+        XCTAssertEqual(steps.map { $0.workID == nil }, [false, true])
+        let work = await there.work(of: steps[0], in: id)
+        XCTAssertEqual(work, fixture.work)
+    }
+
+    /// A Mac that took a chat and then went silent has it once, however often and after whatever restarts it is asked.
+    func testALostAnswerNeverMakesASecondChat() async throws {
+        let (fixture, ask) = try await movingFixture()
+        defer {
+            ask.threads.map(\.id).forEach(ask.deleteThread)
+            fixture.restore()
+            try? FileManager.default.removeItem(at: fixture.root)
+        }
+        let request = ChatMoveRequest(sessionID: fixture.chat.id, destination: UUID(), bringsFolder: true)
+        var (lost, asked, pieces) = (0, 0, 0)
+        var (turnsOff, isOff, isSilent) = (false, false, false)
+        /// Both Macs just after Ohm opened on each.
+        func macs(retries: Int) -> (mover: OhmChatMover, there: AskSessionStore) {
+            let there = otherMac(in: fixture.store)
+            var taking: OhmChatMover?
+            let link = OhmChatMover.Link(
+                offerChat: { offer, _ in isSilent ? nil : await taking?.weigh(offer) },
+                sendPiece: { piece, _, _ in
+                    pieces += 1
+                    XCTAssertTrue(OhmChatMover.take(piece))
+                },
+                takeChat: { arrival, _ in
+                    asked += 1
+                    let answer = await taking?.take(arrival, from: nil)
+                    guard lost == 0 else {
+                        lost -= 1
+                        isOff = turnsOff
+                        throw DeviceLinkError.transportClosed
+                    }
+                    return answer ?? .refused("Gone")
+                },
+                dropMove: { id, _ in taking?.drop(id) }, deviceID: { UUID() })
+            taking = OhmChatMover(
+                application: fixture.app, link: link, attempts: fixture.attempts, ask: { isOff ? nil : there })
+            let delays = Array(repeating: Duration.milliseconds(1), count: retries)
+            let mover = OhmChatMover(
+                application: fixture.app, link: link, attempts: fixture.attempts, retryDelays: delays, ask: { ask })
+            return (mover, there)
+        }
+
+        // It never says so: the chat stays here as well.
+        lost = 3
+        var (mover, there) = macs(retries: 2)
+        guard case .refused = await mover.send(request) else { return XCTFail("Nobody said it arrived") }
+        XCTAssertEqual(asked, 3)
+        let session = try XCTUnwrap(there.threads.first?.id)
+        XCTAssertEqual(there.threads.count, 1)
+        XCTAssertEqual(ask.threads.map(\.id), [fixture.chat.id])
+
+        // While its file can't be read there, it is still that chat: neither taken for deleted nor for safely there.
+        let file = fixture.store.appending(path: "threads/\(session.uuidString).json")
+        let saved = try Data(contentsOf: file)
+        try Data("{".utf8).write(to: file)
+        for silence in [false, true] {
+            isSilent = silence
+            (mover, there) = macs(retries: 0)
+            guard case .refused = await mover.send(request) else { return XCTFail("It can't be read there") }
+            XCTAssertEqual(there.threads.map(\.id), [session])
+            XCTAssertEqual(ask.threads.map(\.id), [fixture.chat.id])
+        }
+        isSilent = false
+        try saved.write(to: file)
+
+        // A list of moves from before it told what stayed behind still names this one.
+        let list = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture.attempts.url)) as? [[String: Any]]
+        let older = try XCTUnwrap(list).map { $0.filter { $0.key != "leftBehind" } }
+        XCTAssertEqual(older.count, 1)
+        try JSONSerialization.data(withJSONObject: older).write(to: fixture.attempts.url)
+
+        // Asked again after both restarted, it says that it has the chat, and is sent nothing.
+        pieces = 0
+        (mover, there) = macs(retries: 0)
+        guard case .moved(session, _, let told) = await mover.send(request) else { return XCTFail("It was there") }
+        XCTAssertEqual(told?.turnIDs, there.thread(session)?.turns.map(\.id))
+        XCTAssertEqual(pieces, 0)
+        XCTAssertEqual(there.threads.map(\.id), [session])
+
+        // A chat that was deleted there meanwhile is sent again, as this Mac has the only one left.
+        there.deleteThread(session)
+        there.saveNow()
+        lost = 1
+        (mover, there) = macs(retries: 1)
+        guard case .moved(let again, _, _) = await mover.send(request) else { return XCTFail("It was deleted") }
+        XCTAssertGreaterThan(pieces, 0)
+        XCTAssertEqual(there.threads.map(\.id), [again])
+
+        // A Mac that took it, and can't look at its chats when it is asked again, says no and still has it once.
+        there.deleteThread(again)
+        there.saveNow()
+        (lost, turnsOff) = (1, true)
+        (mover, there) = macs(retries: 1)
+        guard case .refused = await mover.send(request) else { return XCTFail("It can't look") }
+        let last = try XCTUnwrap(there.threads.first?.id)
+        (isOff, pieces) = (false, 0)
+        (mover, there) = macs(retries: 0)
+        guard case .moved(last, _, _) = await mover.send(request) else { return XCTFail("It was there") }
+        XCTAssertEqual(pieces, 0)
+        XCTAssertEqual(there.threads.map(\.id), [last])
+        there.deleteThread(last)
+        there.saveNow()
+    }
+
+    /// A move that is called off while it is sent leaves the chat here and nothing on either Mac.
+    func testACanceledMoveLeavesTheChatWhereItIs() async throws {
+        let app = try BrowserMacApplication()
+        let ask = app.ohm.activate().ask
+        let chat = BrowserAskThread(
+            id: UUID(), title: "Trip", turns: [BrowserAskTurn(id: UUID(), prompt: "Plan", reply: "Done", state: .done)])
+        ask.threads = [chat]
+        defer { ask.threads.map(\.id).forEach(ask.deleteThread) }
+        var (isSending, dropped, offered) = (false, UUID?.none, UUID?.none)
+        let mover = OhmChatMover(
+            application: app,
+            link: .init(
+                offerChat: { offer, _ in
+                    offered = offer.moveID
+                    return ChatMoveTerms()
+                },
+                sendPiece: { _, _, _ in
+                    isSending = true
+                    try await Task.sleep(for: .seconds(60))
+                },
+                takeChat: { _, _ in
+                    XCTFail("Nothing may arrive.")
+                    return .refused("")
+                },
+                dropMove: { id, _ in dropped = id }, deviceID: { UUID() }), ask: { ask })
+        XCTAssertFalse(mover.stop(chat.id))
+        var steps: [ChatMoveProgress] = []
+        let move = Task {
+            await mover.send(.init(sessionID: chat.id, destination: UUID(), bringsFolder: true)) { steps.append($0) }
+        }
+        try await waitUntil("it to be sent") { isSending }
+        XCTAssertTrue(mover.stop(chat.id))
+        guard case .refused = await move.value else { return XCTFail("It went on") }
+        try await waitUntil("the other Mac to hear") { dropped != nil }
+        XCTAssertEqual(dropped, offered)
+        XCTAssertEqual(steps.first, .packing)
+        XCTAssertFalse(steps.contains(.opening))
+        XCTAssertEqual(ask.threads.map(\.id), [chat.id])
+        let sent = FileManager.default.temporaryDirectory.appending(path: "Ohm Moves Sent/\(try XCTUnwrap(offered))")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sent.path))
     }
 
     /// An agent's setup makes a Space once, moves the person nowhere, never reaches a locked Space, and goes with Undo.

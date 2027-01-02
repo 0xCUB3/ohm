@@ -134,11 +134,11 @@ final class ExecRunTests {
         let git = Git(folder.path)
         try FileManager.default.createDirectory(
             at: root.appending(path: metadata).deletingLastPathComponent(), withIntermediateDirectories: true)
-        try git("init", "-q", "--separate-git-dir=../\(metadata)")
-        try git("remote", "add", "origin", "https://github.com/Team/Repo.git")
+        try await git("init", "-q", "--separate-git-dir=../\(metadata)")
+        try await git("remote", "add", "origin", "https://github.com/Team/Repo.git")
         let pointer = folder.appending(path: ".git")
         try Data("gitdir: ../\(metadata)\n".utf8).write(to: pointer)
-        let common = try git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        let common = try await git("rev-parse", "--path-format=absolute", "--git-common-dir")
         #expect(OhmWorkspaceService.gitDirectory(of: folder.path) == common)
         #expect(WorkspaceFolderFacts.repository(of: folder) != nil)
         #expect(await !OhmWorkspaceService().gitInfo(at: folder.path).hasGit)
@@ -153,18 +153,18 @@ final class ExecRunTests {
         let repository = root.appending(path: metadata)
         try FileManager.default.createDirectory(
             at: repository.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try git("init", "-q", "-b", "main", "--separate-git-dir=\(repository.path)")
-        try git("remote", "add", "origin", "https://github.com/Team/Repo.git")
-        try git("commit", "-qm", "root", "--allow-empty")
+        try await git("init", "-q", "-b", "main", "--separate-git-dir=\(repository.path)")
+        try await git("remote", "add", "origin", "https://github.com/Team/Repo.git")
+        try await git("commit", "-qm", "root", "--allow-empty")
         let tree = root.appending(path: "tree")
-        try git("worktree", "add", "-q", "-b", "feature", tree.path)
+        try await git("worktree", "add", "-q", "-b", "feature", tree.path)
         let sub = tree.appending(path: "sub")
         try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
         #expect(OhmWorkspaceService.gitDirectory(of: sub.path) == repository.path)
         try Data("gitdir: ../\(metadata)/worktrees/tree\n".utf8).write(to: tree.appending(path: ".git"))
         let shared = repository.appending(path: "worktrees/tree/commondir")
         try Data("../..\n".utf8).write(to: shared)
-        let common = try Git(tree.path)("rev-parse", "--path-format=absolute", "--git-common-dir")
+        let common = try await Git(tree.path)("rev-parse", "--path-format=absolute", "--git-common-dir")
         #expect(OhmWorkspaceService.gitDirectory(of: tree.path) == common)
         let service = OhmWorkspaceService()
         let info = await service.gitInfo(at: tree.path)
@@ -172,8 +172,8 @@ final class ExecRunTests {
         #expect(info.remote == "https://github.com/Team/Repo.git")
         #expect(WorkspaceFolderFacts.repository(of: tree) == WorkspaceFolderFacts.repository(of: folder))
 
-        try Git(stranger.path)("init", "-q")
-        try Git(stranger.path)("remote", "add", "origin", "https://github.com/Other/Repo.git")
+        try await Git(stranger.path)("init", "-q")
+        try await Git(stranger.path)("remote", "add", "origin", "https://github.com/Other/Repo.git")
         for invalid in ["", "missing", "HEAD", "../../../../stranger/.git", "\(stranger.path)/.git"] {
             try Data(invalid.utf8).write(to: shared)
             #expect(OhmWorkspaceService.gitDirectory(of: tree.path) == nil)
@@ -188,8 +188,8 @@ final class ExecRunTests {
     }
 
     @Test("Malformed or missing Git targets cannot grant access to a nearby repository")
-    func invalidGitPointers() throws {
-        try Git(stranger.path)("init", "-q")
+    func invalidGitPointers() async throws {
+        try await Git(stranger.path)("init", "-q")
         let pointer = folder.appending(path: ".git")
         for invalid in [
             "../stranger/.git", "gitdir: ", "gitdir: ../missing", "gitdir: ../stranger/.git/HEAD",

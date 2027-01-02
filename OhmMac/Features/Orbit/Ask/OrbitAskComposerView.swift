@@ -434,7 +434,7 @@ struct OrbitAskComposerView: View {
         let localFolderPath = askFolder.hostID == nil ? askFolder.path : nil
         let hostNotice =
             targetHostID.flatMap { ask.silence(of: $0) }
-            ?? (resolvedBlocker == nil ? resolvedSendBlocker : nil)
+            ?? (resolvedBlocker == nil && ask.transit(of: chat.id) == nil ? resolvedSendBlocker : nil)
 
         VStack(spacing: 6) {
             if let blocker = resolvedBlocker {
@@ -447,6 +447,16 @@ struct OrbitAskComposerView: View {
                             onOpenSettings(.ask)
                         }
                         .controlSize(.small)
+                    }
+                }
+                .frame(maxWidth: readingWidth)
+            }
+            if let thread, let transit = ask.transit(of: thread.id) {
+                HStack(spacing: 8) {
+                    Text(verbatim: transit.label).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                    Spacer(minLength: 0)
+                    if transit.canStop {
+                        Button("Cancel") { ask.stopMove(of: thread.id) }.controlSize(.small)
                     }
                 }
                 .frame(maxWidth: readingWidth)

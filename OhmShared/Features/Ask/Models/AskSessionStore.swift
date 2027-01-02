@@ -194,7 +194,10 @@ final class AskSessionStore {
 
     /// Lets what runs outside of a turn know that the app quits, before its processes end.
     @ObservationIgnored var onQuit: (() -> Void)?
-    @ObservationIgnored var sendChat: ((ChatMoveRequest) async -> ChatMoveAnswer)?
+    @ObservationIgnored var sendChat:
+        ((ChatMoveRequest, @escaping @MainActor (ChatMoveProgress) -> Void) async -> ChatMoveAnswer)?
+    /// Ends the move of one of this Mac's own chats. False once it can't be.
+    @ObservationIgnored var stopSendingChat: ((UUID) -> Bool)?
     var moves: [UUID: Move] = [:]
     @ObservationIgnored var onTurnEvent: ((UUID, UUID, BrowserAskEvent) -> Void)?
     @ObservationIgnored var isPrivateSpace: ((UUID) -> Bool)?
@@ -1183,7 +1186,7 @@ final class AskSessionStore {
     }
 
     func sendBlocker(in thread: BrowserAskThread?) -> String? {
-        if let id = thread?.id, case .underway(let mac) = moves[id] { return String(localized: "Moving to \(mac)…") }
+        if let id = thread?.id, case .underway(let transit) = moves[id] { return transit.label }
         if let thread, thread.isCold, isThreadHydrating(thread.id) {
             return String(localized: "Loading chat history…")
         }
@@ -1216,6 +1219,13 @@ final class AskSessionStore {
         observeContent(of: id)
         observeText(of: id)
         return threadContentSnapshot(id)
+    }
+
+    /// Chat `id` with all that was said in it, or nil when its file can't be read now. `thread(_:)` answers with only a
+    /// summary then, and doesn't look again.
+    func wholeThread(_ id: UUID) -> BrowserAskThread? {
+        if thread(id)?.isCold == true { clearHydrationFailure(id) }
+        return thread(id).flatMap { $0.isCold ? nil : $0 }
     }
 
     func setPendingSecretPrompt(_ prompt: BrowserAskSecretPrompt?, for threadID: UUID) {
@@ -2183,7 +2193,7 @@ final class AskSessionStore {
                     .joined(separator: "\n"),
                 takenOutPages: thread.takenOut.pages, supportsHandwriting: supportsHandwriting,
                 trustDial: forwardedTrustDial, delegatedDepth: forwardedDepth, delegation: delegation,
-                compactLimit: compactLimit(of: id), handoffContext: handoffContext,
+                compactLimit: compactLimit(of: id), movedFrom: thread.movedFrom, handoffContext: handoffContext,
                 forkedFromSessionID: thread.remoteSessionID == nil ? thread.forkedFromRemoteSessionID : nil),
             allowOffload: allowOffload, allowsProviderFallback: allowsProviderFallback)
         return true
@@ -4205,6 +4215,32 @@ final class AskSessionStore {
         return isCurrent(mac, generation) ? work : nil
     }
 
+    /// What the steps of `chat` did, for one that goes to another Mac, and the steps whose details are on the Mac that
+    /// ran their turn for the chat. Any other step that names details has them here, and throws when they can't be read or
+    /// are missing.
+    func works(of chat: BrowserAskThread) async throws -> (found: [UUID: AgentStepWork], elsewhere: Set<UUID>) {
+        var found: [UUID: AgentStepWork] = [:]
+        var elsewhere = Set<UUID>()
+        for turn in chat.turns {
+            for step in turn.steps {
+                guard let id = step.workID, found[id] == nil else { continue }
+                // A step that just finished may not be written down yet.
+                if let work = step.work {
+                    found[id] = work
+                } else if let work = try await works.load(id) {
+                    found[id] = work
+                } else if turn.host?.isOffloaded == true {
+                    elsewhere.insert(id)
+                } else {
+                    throw CocoaError(.fileReadNoSuchFile)
+                }
+            }
+        }
+        return (found, elsewhere)
+    }
+
+    func keep(_ arrived: [UUID: AgentStepWork]) async throws { try await works.keep(arrived) }
+
     private var picturesRootURL: URL {
         archive.url.deletingLastPathComponent().appending(path: "Pictures", directoryHint: .isDirectory)
     }
@@ -4404,6 +4440,11 @@ final class AskSessionStore {
                 if savesAgain { save() }
             }
         }
+    }
+
+    /// Whether all of chat `id` is on the disk, where the list of chats names it.
+    func isSaved(_ id: UUID) -> Bool {
+        persistedThreadIDs.contains(id) && !dirtyThreadIDs.contains(id) && !indexDirty
     }
 
     /// Writes all that changed before it returns, after a save that is on its way.

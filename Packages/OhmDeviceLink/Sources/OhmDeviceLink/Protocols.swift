@@ -49,6 +49,24 @@ public enum DeviceLinkCodec {
     public static func ack(_ call: LinkCall, _ ok: Bool, unavailable: String) -> LinkReply {
         ok ? LinkReply(callID: call.callID) : .failure(callID: call.callID, message: unavailable)
     }
+
+    /// `head` and then `bytes` as they are, which JSON would make a third larger every time it holds them.
+    static func join(_ head: some Encodable, _ bytes: Data) throws -> Data {
+        let head = try encode(head)
+        var joined = Data(capacity: 4 + head.count + bytes.count)
+        withUnsafeBytes(of: UInt32(head.count).bigEndian) { joined.append(contentsOf: $0) }
+        joined.append(head)
+        joined.append(bytes)
+        return joined
+    }
+
+    static func split<T: Decodable>(_ type: T.Type, from data: Data) throws -> (head: T, bytes: Data) {
+        guard data.count >= 4 else { throw DeviceLinkError.invalidFrame("no head") }
+        let count = Int(data.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) })
+        guard data.count - 4 >= count else { throw DeviceLinkError.invalidFrame("head cut short") }
+        let rest = data.dropFirst(4)
+        return (try decode(type, from: Data(rest.prefix(count))), Data(rest.dropFirst(count)))
+    }
 }
 
 // MARK: - Modular Device Link Protocol Boundaries
@@ -326,15 +344,22 @@ public enum LinkWireMessage: Codable, Sendable, Equatable {
     case link(LinkRequestMessage)
     /// A piece of the live video session `id`, or of what its viewer answers. Its bytes go over as they are.
     case media(id: UUID, Data)
+    /// A call whose payload goes over as it is, for a peer known to take one.
+    case data(LinkCall)
 
     // MARK: - Static Variables
 
-    /// No JSON begins with it.
+    /// No JSON begins with either.
     private static let mediaTag: UInt8 = 0x00
+    private static let dataTag: UInt8 = 0x01
 
     // MARK: - Actions
 
     func encoded() throws -> Data {
+        if case .data(let call) = self {
+            let head = LinkCall(callID: call.callID, capability: call.capability, method: call.method)
+            return try Data([Self.dataTag]) + DeviceLinkCodec.join(head, call.payload)
+        }
         guard case .media(let id, let bytes) = self else { return try DeviceLinkCodec.encode(self) }
         var data = Data(capacity: 17 + bytes.count)
         data.append(Self.mediaTag)
@@ -344,6 +369,11 @@ public enum LinkWireMessage: Codable, Sendable, Equatable {
     }
 
     static func decoded(from data: Data) throws -> LinkWireMessage {
+        if data.first == dataTag {
+            let (head, payload) = try DeviceLinkCodec.split(LinkCall.self, from: data.dropFirst())
+            return .data(
+                LinkCall(callID: head.callID, capability: head.capability, method: head.method, payload: payload))
+        }
         guard data.first == mediaTag else { return try DeviceLinkCodec.decode(LinkWireMessage.self, from: data) }
         let body = data.dropFirst()
         guard let id = MediaSessionOffer.linkID(for: Data(body.prefix(MediaWire.tokenBytes))) else {

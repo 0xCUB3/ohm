@@ -45,6 +45,35 @@ public struct HarnessHandoffPacket: Sendable, Equatable {
     }
 }
 
+/// Where a conversation was before it moved to this Mac.
+public struct HarnessHandoffMove: Sendable, Equatable {
+    private let macName: String
+    private let formerFolder: String?
+    private let folder: String?
+    private let bringsWork: Bool
+
+    /// `bringsWork` is for a folder that came along rather than one that was here.
+    public init(from macName: String, formerFolder: String?, folder: String?, bringsWork: Bool) {
+        self.macName = macName
+        self.formerFolder = formerFolder
+        self.folder = folder
+        self.bringsWork = bringsWork
+    }
+
+    var explanation: String {
+        let start = "The conversation moved to this Mac from \(macName.isEmpty ? "another one" : "“\(macName)”")."
+        guard let formerFolder else { return start }
+        guard let folder else { return "\(start) It worked in \(formerFolder) there, which is not on this Mac." }
+        guard bringsWork else {
+            return "\(start) It worked in \(formerFolder) there and works in \(folder) here, whose files may differ."
+        }
+        return """
+            \(start) Its folder came along on the same branch with every uncommitted change, and is now \(folder). \
+            Where the messages below say \(formerFolder), look there.
+            """
+    }
+}
+
 /// What a harness turn is told besides the person's own words. A Private Space's turns get none of it.
 public enum OhmContextLayer {
     /// How many of a Space's pages an agent is told of.
@@ -167,7 +196,8 @@ public enum OhmContextLayer {
         activeURLs: [String] = [],
         isPrivateSpace: Bool = false,
         includeLocalOnlyTurns: Bool = false,
-        maxTokens: Int = 16_000
+        maxTokens: Int = 16_000,
+        move: HarnessHandoffMove? = nil
     ) -> HarnessHandoffPacket? {
         let eligibleMessages = includeLocalOnlyTurns ? messages : messages.filter { !$0.isLocalOnly }
         guard !isPrivateSpace, !eligibleMessages.isEmpty else { return nil }
@@ -183,6 +213,7 @@ public enum OhmContextLayer {
             not carried over, so rely on the live browser context and re-read pages before acting.
             """
         ]
+        if let move { headerParts.append(MemoryRiskScanner.scrubSecrets(move.explanation).scrubbed) }
         let cleanURLs =
             activeURLs
             .map { MemoryRiskScanner.scrubSecrets($0.trimmingCharacters(in: .whitespacesAndNewlines)).scrubbed }
