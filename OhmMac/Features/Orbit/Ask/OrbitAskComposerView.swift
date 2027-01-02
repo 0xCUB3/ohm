@@ -110,13 +110,16 @@ struct OrbitAskComposerView: View {
         let icon: Icon
         var truncation = Text.TruncationMode.middle
         var quote: ChatQuote?
+        var dial: TrustDialMode?
+        /// Whether it is only offered, and goes with the prompt once taken.
+        var isOffer = false
         var help: String?
         var open: (() -> Void)?
         /// Copies what the chip stands for to an agent outside Ohm.
         var copy: (() -> Void)?
         var remove: (() -> Void)?
 
-        var maximumWidth: CGFloat { site.isEmpty ? 180 : 240 }
+        var maximumWidth: CGFloat { isOffer ? 320 : (site.isEmpty ? 180 : 240) + (dial == nil ? 0 : 90) }
 
         /// Keep whole words beside the host. A single long word still gets the native tail ellipsis.
         @MainActor var displayTitle: String {
@@ -205,6 +208,7 @@ struct OrbitAskComposerView: View {
     /// The same by now, for what took a while.
     let composerID: () -> UUID?
     let ensureActiveThread: () -> BrowserAskThread
+    let onNewChat: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitQuickLookPreview) private var quickLookPreview
@@ -800,9 +804,27 @@ struct OrbitAskComposerView: View {
     }
 
     private func choose(_ chosen: AskFolder) {
-        guard chosen.hostID == nil, let path = chosen.path else {
-            return ask.setFolder(chosen, for: chatID)
+        approve(chosen) { ask.setFolder($0, for: $1) }
+    }
+
+    /// The folder this message seems to be about, until the person says where it goes.
+    private var folderSuggestion: AskFolderSuggestion? {
+        isShutOut ? nil : ask.suggestedFolder(for: chatID, page: pageTab?.address, on: chat.hostDeviceID)
+    }
+
+    /// Takes the suggested folder for a new chat. A chat under way stays where it is, and a new one takes the message.
+    private func take(_ suggestion: AskFolderSuggestion) {
+        guard thread?.hasTurns == true else { return choose(suggestion.folder) }
+        approve(suggestion.folder) { folder, id in
+            guard let id else { return }
+            ask.startNew(in: folder, from: id)
+            onNewChat()
         }
+    }
+
+    /// Hands `use` the folder and the message field it was chosen for, once agents may work there.
+    private func approve(_ chosen: AskFolder, then use: @escaping (AskFolder, UUID?) -> Void) {
+        guard chosen.hostID == nil, let path = chosen.path else { return use(chosen, chatID) }
         let origin = originCheck()
         Task {
             guard let approved = await OhmWorkspaceService().approveUserSelectedFolder(path) else {
@@ -811,7 +833,7 @@ struct OrbitAskComposerView: View {
                 return
             }
             guard origin.isCurrent() else { return }
-            ask.setFolder(AskFolder(path: approved), for: origin.id)
+            use(AskFolder(path: approved), origin.id)
         }
     }
 
@@ -819,6 +841,7 @@ struct OrbitAskComposerView: View {
         let (id, folder) = (chatID, askFolder)
         let mac = ask.hosts.count > 1 ? host : nil
         let removePage = { setPageOmitted(true, tabID: pageTabID) }
+        let dial = ask.shownDial(of: chat)
         var chips: [ContextChip] = []
         if let path = folder.path {
             let isThere = folder.hostID != nil || cachedFolderProbe.path != path || cachedFolderProbe.exists
@@ -828,10 +851,19 @@ struct OrbitAskComposerView: View {
                     title: isThere ? ask.name(of: folder) : String(localized: "\(ask.name(of: folder)) (Missing)"),
                     site: mac?.name ?? "",
                     icon: isThere ? .folder(ask.entry(of: folder)) : .symbol("folder.badge.questionmark"),
-                    truncation: .tail,
+                    truncation: .tail, dial: dial,
                     remove: { ask.setFolder(AskFolder(hostID: folder.hostID), for: id) }))
         } else if let mac {
-            chips.append(ContextChip(id: "folder", title: mac.name, icon: .symbol(mac.symbol)))
+            chips.append(ContextChip(id: "folder", title: mac.name, icon: .symbol(mac.symbol), dial: dial))
+        }
+        if let suggestion = folderSuggestion {
+            let (label, startsNew) = (ask.label(of: suggestion.folder), thread?.hasTurns == true)
+            chips.append(
+                ContextChip(
+                    id: "suggestion", title: startsNew ? String(localized: "New Chat in \(label)") : label,
+                    icon: .folder(ask.entry(of: suggestion.folder)), isOffer: true, help: suggestion.reason.label,
+                    open: { take(suggestion) },
+                    remove: startsNew ? nil : { ask.setFolder(AskFolder(hostID: folder.hostID), for: id) }))
         }
         if let pageTab {
             chips.append(ContextChip(page: pageTab, title: pageTab.displayTitle, remove: removePage))
@@ -919,6 +951,7 @@ struct OrbitAskComposerView: View {
             if !chip.site.isEmpty {
                 Text(verbatim: chip.site).truncationMode(.tail).layoutPriority(0.5)
             }
+            if let dial = chip.dial { OrbitAskDialMark(dial: dial).layoutPriority(1) }
         }
         .lineLimit(1).fixedSize(horizontal: false, vertical: true)
         .contentShape(.rect).accessibilityElement(children: .combine)
@@ -966,7 +999,17 @@ struct OrbitAskComposerView: View {
         .font(.subheadline)
         .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
         .padding(.horizontal, 8).frame(height: 22)
-        .background(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.fill.tertiary), in: Capsule())
+        .background(
+            isSelected
+                ? AnyShapeStyle(Color.accentColor)
+                : chip.isOffer ? AnyShapeStyle(.clear) : AnyShapeStyle(.fill.tertiary), in: Capsule()
+        )
+        .overlay {
+            if chip.isOffer, !isSelected {
+                Capsule().strokeBorder(.tertiary, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                    .allowsHitTesting(false)
+            }
+        }
         .help(chip.fullTitle)
         .contextMenu {
             if chip.id == "folder", let path = askFolder.path {
@@ -1188,7 +1231,7 @@ struct OrbitAskComposerView: View {
         case .right: return selectedChipID != nil ? selectChip(by: 1) : takeSuggestion()
         case .tab:
             guard showsSuggestions, !isCommandQuery, let row = highlightedRow(in: suggestionRows) else {
-                return takeSuggestion() || draftText.isEmpty
+                return takeSuggestion() || takeFolderSuggestion() || draftText.isEmpty
             }
             executeRow(row)
             return true
@@ -1216,6 +1259,12 @@ struct OrbitAskComposerView: View {
         ask.setPageErrors(
             BrowserAskPageErrors(errors, tabID: tab.id, spaceID: page.spaceID, link: page.linkToCopy), for: chatID)
         replaceDraft(words)
+        return true
+    }
+
+    private func takeFolderSuggestion() -> Bool {
+        guard thread?.hasTurns != true, let folderSuggestion else { return false }
+        take(folderSuggestion)
         return true
     }
 

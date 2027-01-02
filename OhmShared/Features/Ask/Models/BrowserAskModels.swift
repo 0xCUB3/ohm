@@ -102,6 +102,9 @@ struct BrowserAskProvider: Identifiable, Hashable, Sendable {
 
     var defaultModel: BrowserAskModel? { models.first(where: \.isDefault) ?? models.first }
     var readiness: BrowserAskReadiness { isReady ? .ready : .signInRequired }
+
+    /// Whether it can answer with model `modelID`, nil being its own default.
+    func offers(_ modelID: String?) -> Bool { isReady && (modelID == nil || models.contains { $0.id == modelID }) }
 }
 
 /// Whether this Mac's agents can answer, as Settings › Ask and the composer show it.

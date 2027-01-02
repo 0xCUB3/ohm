@@ -85,13 +85,16 @@ struct VersoComposer: View {
     private var field: some View {
         let shape = RoundedRectangle(cornerRadius: 24)
         if showsChips {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    VersoTargetChip(model: model)
-                    pageChip
-                    Spacer(minLength: 0)
+            ScrollView(.horizontal, showsIndicators: false) {
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        VersoTargetChip(model: model)
+                        suggestionChip
+                        pageChip
+                    }
                 }
             }
+            .scrollClipDisabled()
         }
         HStack(alignment: .bottom, spacing: 8) {
             OrbitMobileAskAddButton(model: model).padding(.bottom, 9)
@@ -141,23 +144,29 @@ struct VersoComposer: View {
     private var pageChip: some View {
         if model.attachesPage, let page = model.askPageContext {
             let title = page.displayTitle.isEmpty ? String(localized: "This Page") : page.displayTitle
-            HStack(spacing: 6) {
+            VersoAttachmentChip(title: title) {
                 if let tab = page.tabID.flatMap(model.attachableTab) {
                     OrbitMobileTabFavicon(
                         tab: tab, favicons: model.browser.core.state.favicons, size: 15, cornerRadius: 3.5)
                 }
-                Text(verbatim: title).lineLimit(1)
-                Button("Remove \(title)", systemImage: "xmark") { model.setAttachesPage(false) }
-                    .labelStyle(.iconOnly)
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 30, height: 34)
-                    .contentShape(.rect)
-                    .buttonStyle(.plain)
+            } onRemove: {
+                model.setAttachesPage(false)
             }
-            .font(.subheadline)
-            .padding(.leading, 12)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .accessibilityElement(children: .contain)
+        }
+    }
+
+    /// The folder the message seems to be about, which a tap takes.
+    @ViewBuilder
+    private var suggestionChip: some View {
+        if let ask = model.askStore, let suggestion = model.folderSuggestion {
+            VersoAttachmentChip(title: ask.label(of: suggestion.folder)) {
+                Image(systemName: "folder.badge.plus")
+            } onRemove: {
+                model.dismissFolderSuggestion()
+            } onTake: {
+                model.chooseFolder(suggestion.folder)
+            }
+            .accessibilityHint(Text(verbatim: suggestion.reason.label))
         }
     }
 

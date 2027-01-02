@@ -429,6 +429,28 @@ final class MobileBrowserRootModelTests: XCTestCase {
         XCTAssertEqual(model.askProblems.count, 1)
     }
 
+    /// The Mac with the least to do changes while a person writes, and what they wrote goes where the field said it would.
+    func testAMessageBeingWrittenStaysOnItsMac() {
+        let space = SpaceState.Seed.mobile(95)
+        let (model, ask, first) = makeLinked(in: space)
+        let second = link(to: ask)
+        func setLoad(_ ratio: Double, of mac: UUID) {
+            ask.macModels[mac, default: .init()].snapshot = RemoteProviderSettingsSnapshot()
+                .with(hostLoad: DeviceHostLoad(loadRatio: ratio))
+        }
+        setLoad(0.1, of: first)
+        setLoad(0.5, of: second)
+        model.compose(to: nil)
+        XCTAssertEqual(model.askMac?.id, first)
+        model.askDraft = "Fix the build"
+        setLoad(0.9, of: first)
+        XCTAssertEqual(model.askMac?.id, first)
+        XCTAssertEqual(model.askFolder.hostID, first)
+        XCTAssertNil(ask.composers[space.id]?.destination.folder, "Nobody chose where it goes.")
+        model.askDraft = ""
+        XCTAssertEqual(model.askMac?.id, second)
+    }
+
     func testAScratchPadGoesOnlyWhereItWasDrawn() throws {
         let (home, away) = (SpaceState.Seed.mobile(92), SpaceState.Seed.mobile(93))
         let (model, ask, mac) = makeLinked(in: home, others: [away])
@@ -492,15 +514,19 @@ final class MobileBrowserRootModelTests: XCTestCase {
     ) -> (MobileBrowserRootModel, AskSessionStore, UUID) {
         let (model, ask) = asking(in: space, others: others, local: local)
         for id in ask.composers.keys { ask.composers[id] = nil }
+        for old in ask.deviceLink.pairedMacs { ask.deviceLink.bridge.detach(old.id) }
+        return (model, ask, link(to: ask))
+    }
+
+    private func link(to ask: AskSessionStore) -> UUID {
         let bridge = ask.deviceLink.bridge
         let mac = DeviceIdentity(name: "Mac", kind: .macDesktop)
-        for old in ask.deviceLink.pairedMacs { bridge.detach(old.id) }
         XCTAssertTrue(
             bridge.remember(
                 LinkedDevice(
                     id: mac.deviceID, name: mac.name, kind: mac.kind, publicKeyFingerprint: mac.fingerprint,
                     publicKeyData: mac.publicKeyData, grantedScope: .approve)))
         addTeardownBlock { @MainActor in bridge.detach(mac.deviceID) }
-        return (model, ask, mac.deviceID)
+        return mac.deviceID
     }
 }

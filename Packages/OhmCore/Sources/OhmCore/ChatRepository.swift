@@ -20,10 +20,11 @@ public struct ChatRepository: Hashable, Codable, Sendable {
 
         private static let syntax: [Forge: Syntax] = [
             .github: Syntax(
-                prefix: "gh", issues: "issues", mergeRequests: nil, minimumEnterpriseLabels: 3,
+                prefix: "gh", issues: "issues", mergeRequests: nil, sectionMarker: nil, minimumEnterpriseLabels: 3,
                 acceptsNamespace: { $0.wholeMatch(of: /[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*/) != nil }),
             .gitlab: Syntax(
-                prefix: "gl", issues: "-/issues", mergeRequests: ("!", "-/merge_requests"), minimumEnterpriseLabels: 2,
+                prefix: "gl", issues: "-/issues", mergeRequests: ("!", "-/merge_requests"), sectionMarker: "-",
+                minimumEnterpriseLabels: 2,
                 acceptsNamespace: {
                     $0.split(separator: "/", omittingEmptySubsequences: false).allSatisfy(ChatRepository.validSegment)
                 }),
@@ -35,6 +36,8 @@ public struct ChatRepository: Hashable, Codable, Sendable {
             let prefix: String
             let issues: String
             let mergeRequests: (marker: Substring, path: String)?
+            /// What sets a project's own pages apart from projects nested below its name.
+            let sectionMarker: Substring?
             let minimumEnterpriseLabels: Int
             let acceptsNamespace: @Sendable (Substring) -> Bool
         }
@@ -70,6 +73,12 @@ public struct ChatRepository: Hashable, Codable, Sendable {
 
         fileprivate func accepts(namespace: Substring) -> Bool {
             Self.syntax[self]?.acceptsNamespace(namespace) == true
+        }
+
+        /// Whether a path that goes on with `section` after a project's name is still in that project.
+        fileprivate func accepts(section: Substring?) -> Bool {
+            guard let section, let marker = Self.syntax[self]?.sectionMarker else { return true }
+            return section == marker
         }
     }
 
@@ -138,6 +147,16 @@ public struct ChatRepository: Hashable, Codable, Sendable {
 
     private static func validSegment(_ segment: Substring) -> Bool {
         segment != "." && !segment.contains("..") && segment.wholeMatch(of: /[A-Za-z0-9_.-]+/) != nil
+    }
+
+    /// Whether `url` is the repository's own page or one in it, such as an issue, a pull request or a file.
+    public func contains(_ url: URL) -> Bool {
+        guard ["https", "http"].contains(url.scheme?.lowercased()), url.host()?.lowercased() == host, url.port == nil
+        else { return false }
+        let project = "\(namespace)/\(name)".lowercased().split(separator: "/")
+        let path = url.standardized.path().split(separator: "/")
+        return path.prefix(project.count).map { $0.lowercased() } == project.map(String.init)
+            && forge.accepts(section: path.dropFirst(project.count).first)
     }
 
     // MARK: - Actions - References

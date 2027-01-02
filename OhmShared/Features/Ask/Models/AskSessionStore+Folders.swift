@@ -92,11 +92,14 @@ extension AskSessionStore {
     }
 
     /// Has chat `id`, or the new one of Space `id`, work in `folder`, on that folder's Mac, where the chat moves with what
-    /// was said. A running chat stays on its Mac. One nobody wrote in yet takes the agent the folder's chats start with.
+    /// was said. A running chat stays on its Mac. One nobody wrote in yet takes the agent the folder's chats start with,
+    /// unless the person chose a model for it that the folder's Mac has too.
     func setFolder(_ folder: AskFolder, for id: UUID?) {
         guard let id, let chat = threadMetadata(id) else {
             var destination = composers[id]?.destination ?? .init()
-            if destination.folder?.hostID != folder.hostID || entry(of: folder).settings.providerID != nil {
+            if newChatHostID(nil, from: composers[id]) != folder.hostID,
+                provider(destination.providerID, for: folder.hostID)?.offers(destination.modelID) != true
+            {
                 destination = .init()
             }
             destination.folder = folder
@@ -152,6 +155,13 @@ extension AskSessionStore {
 
     func name(of folder: AskFolder) -> String { entry(of: folder).settings.name ?? resolved(folder).name }
 
+    /// `folder` with its Mac, where there is another device it could be on.
+    func label(of folder: AskFolder) -> String {
+        let hosts = hosts
+        let mac = hosts.first { $0.id == folder.hostID && (hosts.count > 1 || !$0.isLocal) }
+        return [name(of: folder), mac?.name].compactMap(\.self).joined(separator: " · ")
+    }
+
     /// Reads again what this Mac's own folders say of themselves off the main actor.
     func readFolders() async {
         guard readFolder != nil else { return }
@@ -179,16 +189,16 @@ extension AskSessionStore {
     }
 
     func dial(of chat: BrowserAskThread) -> TrustDialMode {
-        let base: TrustDialMode
-        if chat.hostDeviceID == nil, let path = chat.workspacePath,
-            let canonical = resolvedCanonical(AskFolder(path: path)).path,
-            let own = folders[canonical]?.settings.dial
-        {
-            base = chat.isFolderAgents ? .strictest(own, trust.dial) : own
-        } else {
-            base = trust.dial
-        }
-        return chat.delegatedTrustCeiling.map { .strictest(base, $0) } ?? base
+        let folder = chat.hostDeviceID == nil ? chat.workspacePath.map { resolvedCanonical(AskFolder(path: $0)) } : nil
+        return chat.dial(own: folder?.path.flatMap { folders[$0]?.settings.dial }, general: trust.dial)
+    }
+
+    /// How far agents go in `chat`, saved or not, for showing: as its own Mac last said. Nil until that Mac has.
+    func shownDial(of chat: BrowserAskThread) -> TrustDialMode? {
+        let own = entry(of: AskFolder(hostID: chat.hostDeviceID, path: chat.workspacePath)).settings.dial
+        let general =
+            chat.hostDeviceID == nil ? trust.dial : settingsSnapshot(for: chat.hostDeviceID)?.permissions?.dial
+        return (general ?? own).map { chat.dial(own: own, general: $0) }
     }
 
     /// Keeps `settings` for this Mac's folder `path`: only what differs from any other folder's.
@@ -237,11 +247,15 @@ extension AskSessionStore {
     /// What tells `chat`'s group from others: its repository, or else its folder and Mac. Empty for none, and for a
     /// folder the person took off the list.
     func folderKey(of chat: BrowserAskThread) -> String {
-        let folder = resolved(AskFolder(hostID: chat.hostDeviceID, path: chat.workspacePath))
+        folderKey(of: AskFolder(hostID: chat.hostDeviceID, path: chat.workspacePath))
+    }
+
+    func folderKey(of folder: AskFolder) -> String {
+        let folder = resolved(folder)
         guard let path = folder.path else { return "" }
         let entry = entry(of: folder)
         if entry.settings.isRemoved == true { return "" }
-        return entry.repository ?? "\(chat.hostDeviceID?.uuidString ?? "")|\(path)"
+        return entry.repository ?? "\(folder.hostID?.uuidString ?? "")|\(path)"
     }
 
     /// `chats` by folder, each group where its first chat was, and those in no folder last.
@@ -268,5 +282,13 @@ extension AskSessionStore {
         let groups = folderGroups(
             of: visibleThreads.filter { $0.isListedChat && self.spaceID(of: $0) == spaceID && $0.hasTurns })
         return groups.count { $0.folder != nil } > 1 ? groups : []
+    }
+}
+
+extension BrowserAskThread {
+    /// How far its agents go where its folder says `own` and its Mac says `general`.
+    fileprivate func dial(own: TrustDialMode?, general: TrustDialMode) -> TrustDialMode {
+        let base = own.map { isFolderAgents ? .strictest($0, general) : $0 } ?? general
+        return delegatedTrustCeiling.map { .strictest(base, $0) } ?? base
     }
 }

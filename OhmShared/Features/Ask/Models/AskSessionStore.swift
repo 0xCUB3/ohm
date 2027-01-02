@@ -66,6 +66,8 @@ struct AskComposer: Equatable {
     }
 
     var destination = Destination()
+    /// The Mac Ask found for what was written, which goes on running it however busy that Mac gets.
+    var heldMac: UUID?
     var draft = ""
     var page: BrowserAskPageContext?
     var tabs: [UUID] = []
@@ -493,7 +495,7 @@ final class AskSessionStore {
     @ObservationIgnored private var providerRefreshGeneration = 0
     @ObservationIgnored private var providerRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var activeDeltaBatchers: [UUID: AskDeltaBatcher] = [:]
-    @ObservationIgnored private var clearedWorkspaces: Set<UUID> = []
+    @ObservationIgnored private(set) var clearedWorkspaces: Set<UUID> = []
     @ObservationIgnored private var leaseGates: [UUID: OhmHandLeaseGate] = [:]
     @ObservationIgnored private var lastPlacementByThreadID: [UUID: AskSurfacePlacement] = [:]
     @ObservationIgnored private var lastSurfacePlacement: AskSurfacePlacement?
@@ -1320,6 +1322,7 @@ final class AskSessionStore {
         }
         if composer != nil {
             composer?.destination = .init()
+            composer?.heldMac = nil
             composers[threadID] = composer
             persistDrafts(for: [spaceID, threadID])
         }
