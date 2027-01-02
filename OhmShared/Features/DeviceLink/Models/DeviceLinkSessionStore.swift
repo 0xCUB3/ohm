@@ -140,7 +140,7 @@ final class DeviceLinkSessionStore {
                     }
                 }
                 showing = Task { [weak self] in
-                    guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+                    guard (try? await Task.sleep(for: .seconds(1))) != nil, !Task.isCancelled else { return }
                     self?.standings[id] = .syncing
                 }
                 try await bridge.exchange(with: id)

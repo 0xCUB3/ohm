@@ -224,7 +224,8 @@ extension BrowserCloudSyncController {
             }
         case .failed: return .waiting(.iCloud(nil))
         case .disabled: return .off
-        default: return .syncing
+        case .syncing: return .syncing
+        default: return .checking
         }
     }
 }

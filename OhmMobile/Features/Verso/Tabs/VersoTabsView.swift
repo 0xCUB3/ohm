@@ -134,7 +134,7 @@ struct VersoTabsView: View {
 
     private var doneButton: some View {
         control("Done", "checkmark", tint: ohmAccent) { zoom.close(to: nil) }
-            .foregroundStyle(colorScheme == .dark ? Color.black : .white).disabled(model.shownWebTabID == nil)
+            .foregroundStyle(colorScheme == .dark ? Color.black : .white).disabled(isLocked)
             .contextMenu {
                 Button("Close All Tabs", systemImage: "xmark", role: .destructive, action: model.closeAllTabs)
                     .labelStyle(.titleAndIcon).disabled(isLocked)

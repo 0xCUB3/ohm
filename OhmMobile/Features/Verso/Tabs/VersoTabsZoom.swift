@@ -63,9 +63,15 @@ final class VersoTabsZoom {
         }
     }
 
-    /// Goes to tab `tabID`, or back to the shown one.
+    /// Goes to tab `tabID`, back to the shown one, or opens a fresh tab when the Space has none.
     func close(to tabID: UUID?) {
-        guard !isLeaving, let id = tabID ?? model.shownWebTabID else { return }
+        guard !isLeaving else { return }
+        guard let id = tabID ?? model.shownWebTabID else {
+            if !model.selectedSpaceIsLocked {
+                withAnimation(.easeOut(duration: 0.2)) { model.openNewTab() }
+            }
+            return
+        }
         grid?.reveal(id)
         let start = (id == hiddenTabID ? card?.layer.presentation()?.frame : nil) ?? cardFrame(of: id)
         finish()

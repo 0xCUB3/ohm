@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "ios-empty-tabs-done-opens-tab",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Tapping Done on an empty tab overview on iPhone and iPad now opens a new Start Page tab instead of leaving you stuck on No Open Tabs."
+    },
+    {
+      "id": "sync-status-stuck-syncing",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Fixed a sync status race where Ohm could stay stuck showing Syncing after peer sync finished."
+    },
+    {
+      "id": "model-picker-remembers-shelf-and-hover",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "The model switcher now reopens to Favorites or the last provider tab you used, previews providers on hover on Mac, and can be opened with /model in Ask."
+    }
+  ]
+}
