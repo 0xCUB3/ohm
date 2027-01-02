@@ -71,6 +71,8 @@ extension AskSessionStore {
         guard let list = try? await remote.chats(on: mac),
             folderSessionRemainsCurrent(mac, generation: generation, wasPaired: wasPaired)
         else { return }
+        noteWithheld(in: list.chats, from: mac)
+        save()
         macModels[mac, default: .init()].entries = list.folders
         macModels[mac]?.folders = Dictionary(
             list.chats.filter { !$0.thread.isDelegatedChild }.compactMap { chat in

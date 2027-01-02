@@ -211,6 +211,16 @@ final class AskFolderSuggestionTests: XCTestCase {
     /// A chat its Mac says nothing more of can still be read, and tells of neither its folder nor its Mac, even after Ohm
     /// opens again.
     func testAChatItsMacWithholdsSaysNothingOfWhereTheNextOneGoes() async throws {
+        // Looking for folders hears of it as well as reading the chats does.
+        for hears in [
+            { store, mac in _ = await store.syncChats(with: mac) },
+            { store, mac in await store.hearFolders(of: mac) },
+        ] as [(AskSessionStore, UUID) async -> Void] {
+            try await checkWithheldChat(hears)
+        }
+    }
+
+    private func checkWithheldChat(_ hear: (AskSessionStore, UUID) async -> Void) async throws {
         let remote = TestBrowserAskBackend()
         let store = makeStore(macs: [mini, studio], remote: remote)
         store.homeSpaceID = { [space] in $0 ?? space }
@@ -229,7 +239,7 @@ final class AskFolderSuggestionTests: XCTestCase {
         XCTAssertEqual(store.macForNewChat(in: nil)?.id, mini)
 
         remote.hosted = [mini: [listed(on: mini, at: 2, isWithheld: true)], studio: [listed(on: studio, at: 1)]]
-        await store.syncChats(with: mini)
+        await hear(store, mini)
         XCTAssertEqual(store.macForNewChat(in: nil)?.id, studio)
         XCTAssertEqual(suggestion(for: draft, in: store)?.folder.hostID, studio)
         let kept = try XCTUnwrap(store.threads.first { $0.id == mini })
@@ -238,9 +248,11 @@ final class AskFolderSuggestionTests: XCTestCase {
         XCTAssertTrue(
             try JSONDecoder().decode(BrowserAskThread.self, from: JSONEncoder().encode(kept)).isWithheld)
 
-        remote.hosted = [mini: [listed(on: mini, at: 2)]]
-        await store.syncChats(with: mini)
-        XCTAssertEqual(store.macForNewChat(in: nil)?.id, mini)
+        for (chats, next) in [([listed(on: mini, at: 2)], mini), ([], studio)] {
+            remote.hosted = [mini: chats]
+            await hear(store, mini)
+            XCTAssertEqual(store.macForNewChat(in: nil)?.id, next)
+        }
     }
 
     func testAFolderTakenOffTheListOrOutOfReachIsNotOffered() async {

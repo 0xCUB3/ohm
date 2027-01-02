@@ -499,22 +499,35 @@ extension AskSessionStore {
         thread.turns.last.map { running[$0.id] != nil } ?? false
     }
 
+    /// Notes which of `mac`'s chats it says nothing of any more: the ones its list withholds or leaves out. Every list it
+    /// sends tells, whatever it was asked for.
+    func noteWithheld(in chats: [BrowserAskHostedChat], from mac: UUID) {
+        let listed = Dictionary(chats.map { ($0.thread.id, $0.isWithheld) }, uniquingKeysWith: { $0 || $1 })
+        let changed = threadsSnapshot.filter { thread in
+            guard thread.hostDeviceID == mac, let session = thread.remoteSessionID else { return false }
+            // One the Mac never told of may only be too new for its list.
+            return listed[session] ?? (thread.remoteVersion != nil) != thread.isWithheld
+        }
+        guard !changed.isEmpty else { return }
+        let ids = Set(changed.map(\.id))
+        mutateThreads { threads in
+            for index in threads.indices where ids.contains(threads[index].id) { threads[index].isWithheld.toggle() }
+        }
+        for id in ids { markDirty(id, content: false) }
+    }
+
     /// Makes `mac`'s part of the list what the Mac says it is, with what it hasn't heard yet on top.
     private func take(_ chats: [BrowserAskHostedChat], from mac: UUID) {
+        noteWithheld(in: chats, from: mac)
         let changes = macModels[mac]?.changes ?? [:]
         let listed = Set(chats.map(\.thread.id))
         let listedWorking = Set(chats.filter { !$0.isWithheld && $0.thread.remoteIsWorking }.map(\.thread.id))
         let hasListedChats = chats.contains(where: { !$0.isWithheld })
-        let withheld = Set(chats.filter(\.isWithheld).map(\.thread.id))
         let snapshot = threadsSnapshot
         var removedIDs = Set<UUID>()
         var removedTurns: [BrowserAskTurn] = []
         var idleIDs = Set<UUID>()
-        var withheldIDs = Set<UUID>()
         for thread in snapshot where thread.hostDeviceID == mac {
-            if !thread.isWithheld, thread.remoteSessionID.map(withheld.contains) == true {
-                withheldIDs.insert(thread.id)
-            }
             if let session = thread.remoteSessionID, thread.remoteVersion != nil,
                 !listed.contains(session), !isFollowing(thread)
             {
@@ -584,18 +597,13 @@ extension AskSessionStore {
                 }
             }
         }
-        dirty += withheldIDs.map { ($0, false) }
-        let didMutate =
-            !removedIDs.isEmpty || !idleIDs.isEmpty || !withheldIDs.isEmpty || !updates.isEmpty || !additions.isEmpty
+        let didMutate = !removedIDs.isEmpty || !idleIDs.isEmpty || !updates.isEmpty || !additions.isEmpty
         if didMutate {
             for id in removedIDs { markDeleted(id) }
             mutateThreads { threads in
                 for item in updates { threads[item.index] = item.thread }
                 for index in threads.indices where idleIDs.contains(threads[index].id) {
                     threads[index].remoteIsWorking = false
-                }
-                for index in threads.indices where withheldIDs.contains(threads[index].id) {
-                    threads[index].isWithheld = true
                 }
                 if !removedIDs.isEmpty { threads.removeAll { removedIDs.contains($0.id) } }
                 if !additions.isEmpty { threads.append(contentsOf: additions) }
@@ -690,7 +698,6 @@ extension BrowserAskThread {
 
     /// Takes what the chat's Mac says of it, except where `change` is still on its way there.
     fileprivate mutating func adopt(_ chat: BrowserAskThread, under change: ChatChange?) {
-        isWithheld = false
         title = change?.title ?? chat.title
         isPinned = change?.isPinned ?? chat.isPinned
         // The Mac records its own time for the same settlement. Keep the one Undo was offered for.
